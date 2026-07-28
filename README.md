@@ -16,7 +16,7 @@ scanned.
 | Milestone | Scope | State |
 |---|---|---|
 | **M0** | uv workspace, Docker Compose stack, pre-commit, CI/CD, Django skeleton | ✅ complete |
-| **M1** | Domain models, snapshot contract, ingest API, diff engine, collector | 🚧 in progress |
+| **M1** | Domain models, snapshot contract, ingest API, diff engine, collector | ✅ complete |
 | M2 | Public list (anonymous, nightly regenerated) | planned |
 | M3 | Catalog browse + search | planned |
 | M4 | Version detail — man pages, binaries, environment, provenance | planned |

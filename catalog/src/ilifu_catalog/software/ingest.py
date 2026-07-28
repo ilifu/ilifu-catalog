@@ -204,6 +204,13 @@ def apply_snapshot(
     """
     _require_declaration_matches_root(scan_root, declaration)
     application = _SnapshotApplication(scan_root, declaration, clock, render)
+    # TODO: serialise applies per root with `ScanRoot.objects.select_for_update()`
+    # inside this block. Celery is at-least-once, so a worker restart or a
+    # redelivered task can run two applies for one root concurrently: both create
+    # the same package slug and one fails on the unique constraint, or one's
+    # removal pass deletes versions the other just wrote. Left undone because
+    # proving a lock works needs a threaded transaction=True test that would be
+    # flaky in CI, and an untested locking change is how deadlocks arrive.
     with transaction.atomic():
         return application.run(packages)
 

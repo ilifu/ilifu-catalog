@@ -62,6 +62,14 @@ def scan_module_root(root: Path) -> list[PackagePayload]:
     if not root.is_dir():
         raise ModuleRootNotFoundError(f'module root does not exist: {root}')
 
+    # TODO: survive an unreadable directory. Parse failures are already isolated
+    # per modulefile, but PermissionError and OSError from the directory walk and
+    # from reading man pages still propagate out of here, so one EACCES directory
+    # on shared cluster storage takes down a whole ~1400-package scan. Needs to
+    # record the unreadable path and continue, and surface the count to the admin
+    # screen so a permissions problem is visible rather than silently narrowing
+    # the catalogue.
+
     packages = []
     for package_dir in sorted(entry for entry in root.iterdir() if entry.is_dir()):
         versions = [

@@ -48,6 +48,13 @@ def _validate_kind(kind: str) -> SnapshotKind:
 def _scan_root(root: Path, kind: SnapshotKind, runtime: ContainerRuntime) -> list[PackagePayload]:
     if kind == 'module':
         return scan_module_root(root)
+    # TODO: pass `previous_versions` so the digest-skip actually engages. The
+    # parameter exists and is tested, but nothing persists a prior scan between
+    # runs, so every `watch`-triggered rescan re-execs apptainer for $PATH and
+    # $MANPATH, plus a find and a cat per man page, against every image on the
+    # root. Fixing it is a design choice: either the collector caches its last
+    # snapshot on the login node, or it fetches current digests from a new
+    # server endpoint. Deferred to M2 rather than picked unilaterally.
     return scan_container_root(root, runtime)
 
 

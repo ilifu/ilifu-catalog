@@ -38,6 +38,11 @@ class ApptainerRuntime:
     """
 
     def exec_capture(self, image_path: Path, command: Sequence[str]) -> str:
+        # TODO: pass a timeout. Without one a single hung or pathological image
+        # blocks the collector indefinitely, and `watch` never scans again.
+        # Needs a sensible value chosen against real ilifu images rather than
+        # guessed, since a cold .sif on shared storage can legitimately take a
+        # while to start.
         completed = subprocess.run(
             ['apptainer', 'exec', str(image_path), *command],
             capture_output=True,
