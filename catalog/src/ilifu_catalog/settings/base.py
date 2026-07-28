@@ -118,6 +118,7 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             'django.contrib.messages',
             'django.contrib.staticfiles',
             'django_htmx',
+            'ilifu_catalog.software',
         ],
         'MIDDLEWARE': [
             'django.middleware.security.SecurityMiddleware',
