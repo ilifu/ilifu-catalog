@@ -1,0 +1,92 @@
+[project]
+name = "ilifu-software-browser"
+version = "0.1.0"
+description = "ilifu Software Catalog — a web catalogue of software on the ilifu HPC cluster."
+requires-python = ">=3.13"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["contracts", "collector", "catalog"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1",
+    "pytest-django>=4.12",
+    "pytest-cov>=7.1",
+    # CI runs `coverage` as a command directly, so depend on it directly rather
+    # than relying on pytest-cov happening to pull it in.
+    "coverage>=7.15",
+    "factory-boy>=3.3",
+    "respx>=0.23",
+    "mypy>=2.3",
+    "django-stubs[compatible-mypy]>=6.0",
+    "ruff>=0.16",
+    "djlint>=1.43",
+    "pre-commit>=4.6",
+    # Used by CI's workflow-parse check and by local YAML validation.
+    "pyyaml>=6.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "UP",   # pyupgrade
+    "PT",   # flake8-pytest-style
+    "SIM",  # flake8-simplify
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ilifu_contracts", "ilifu_collector", "ilifu_catalog"]
+
+[tool.mypy]
+python_version = "3.13"
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+show_error_codes = true
+plugins = ["mypy_django_plugin.main"]
+
+[[tool.mypy.overrides]]
+module = ["ilifu_contracts.*", "ilifu_collector.*", "ilifu_catalog.*"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["ilifu_catalog.settings.*", "*.migrations.*"]
+strict = false
+ignore_errors = true
+
+[tool.django-stubs]
+django_settings_module = "ilifu_catalog.settings.test"
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "ilifu_catalog.settings.test"
+pythonpath = ["contracts/src", "collector/src", "catalog/src"]
+testpaths = ["contracts", "collector", "catalog"]
+addopts = "--strict-markers"
+
+[tool.coverage.run]
+source = ["catalog/src", "collector/src", "contracts/src"]
+omit = [
+    "*/migrations/*",
+    "*/settings/*",
+    "*/manage.py",
+    "*/asgi.py",
+    "*/wsgi.py",
+]
+
+[tool.coverage.report]
+fail_under = 95
