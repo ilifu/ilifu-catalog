@@ -1,0 +1,77 @@
+{% load static %}
+<!DOCTYPE html>
+{% comment %}
+  Document shell every screen extends. Owns: font preloading, the design
+  token / base / header stylesheets, theme application via `data-theme`,
+  and HTMX + Alpine — vendored under static/js/, never a CDN, so the app
+  keeps working with no external network reachable from the cluster. See
+  design_handoff_ilifu_software_catalog/README.md and CLAUDE.md for the
+  design this recreates.
+
+  Screens fill in:
+    {% block title %}      -- <title> text.
+    {% block header %}     -- usually `{% include 'partials/app_header.html' with ... %}`.
+    {% block content %}    -- the screen body, inside `.app-shell`.
+    {% block extra_css %}  -- screen-specific stylesheets, appended after the shared ones.
+    {% block extra_js %}   -- screen-specific scripts, appended after htmx/Alpine.
+
+  `theme` is expected in context as one of `ilifu_catalog.theming.VALID_THEMES`
+  (resolve it with `ilifu_catalog.theming.resolve_theme` and pass it in);
+  it defaults to the shipped default theme if a view forgets to.
+{% endcomment %}
+<html lang="en" data-theme="{{ theme|default:'dark' }}">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>{% block title %}ilifu / software{% endblock %}</title>
+        {# Preload the faces actually used before first paint; font-display:
+     swap in fonts.css means text shows immediately in a fallback face
+     regardless, but preloading avoids a visible refont for the common case. #}
+        <link rel="preload"
+              href="{% static 'fonts/JetBrainsMono-Regular.woff2' %}"
+              as="font"
+              type="font/woff2"
+              crossorigin>
+        <link rel="preload"
+              href="{% static 'fonts/JetBrainsMono-Medium.woff2' %}"
+              as="font"
+              type="font/woff2"
+              crossorigin>
+        <link rel="preload"
+              href="{% static 'fonts/JetBrainsMono-Bold.woff2' %}"
+              as="font"
+              type="font/woff2"
+              crossorigin>
+        <link rel="preload"
+              href="{% static 'fonts/IBMPlexSans-Regular.woff2' %}"
+              as="font"
+              type="font/woff2"
+              crossorigin>
+        <link rel="preload"
+              href="{% static 'fonts/IBMPlexSans-Medium.woff2' %}"
+              as="font"
+              type="font/woff2"
+              crossorigin>
+        <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
+        <link rel="stylesheet" href="{% static 'css/tokens.css' %}">
+        <link rel="stylesheet" href="{% static 'css/base.css' %}">
+        <link rel="stylesheet" href="{% static 'css/header.css' %}">
+        {% block extra_css %}{% endblock %}
+    </head>
+    {# csrf_token is always present in a RequestContext regardless of the
+   configured context processors (Django hard-codes this one), and it is
+   guaranteed alphanumeric, so it is safe to inline into this attribute
+   without an intermediate {% csrf_token %} form field. This is the
+   standard way to make htmx's non-GET requests carry Django's CSRF
+   header automatically, project-wide, without every hx-post needing its
+   own token field. #}
+    <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+        <div class="app-shell">
+            {% block header %}{% endblock %}
+            {% block content %}{% endblock %}
+        </div>
+        <script src="{% static 'js/htmx.min.js' %}" defer></script>
+        <script src="{% static 'js/alpine.min.js' %}" defer></script>
+        {% block extra_js %}{% endblock %}
+    </body>
+</html>

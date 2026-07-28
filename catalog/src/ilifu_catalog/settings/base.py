@@ -54,6 +54,19 @@ class Settings(BaseSettings):
     site_address: str = ':80'
     support_email: str = 'support@ilifu.ac.za'
 
+    # OIDC (Keycloak in production; `ilifu_catalog.devauth` in development —
+    # see its module docstring). Defaults point at devauth's own routes, so
+    # `docker compose up` authenticates out of the box exactly like every
+    # other default in this class; `ProductionSettings` below removes every
+    # one of these defaults so a real deployment cannot silently boot
+    # pointed at a fake issuer or a shared placeholder client secret.
+    oidc_rp_client_id: str = 'ilifu-catalog-dev'
+    oidc_rp_client_secret: str = 'dev-client-secret-not-for-production'
+    oidc_op_authorization_endpoint: str = 'http://localhost/dev-oidc/authorize'
+    oidc_op_token_endpoint: str = 'http://localhost/dev-oidc/token'
+    oidc_op_user_endpoint: str = 'http://localhost/dev-oidc/userinfo'
+    oidc_op_jwks_endpoint: str = 'http://localhost/dev-oidc/jwks'
+
     @field_validator('django_allowed_hosts')
     @classmethod
     def _reject_empty_host_list(cls, value: str) -> str:
@@ -117,8 +130,17 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             'django.contrib.sessions',
             'django.contrib.messages',
             'django.contrib.staticfiles',
+            # Required — not optional — by `software.Package.search_vector`,
+            # `software.Binary.search_vector` and their `GinIndex`es: Django's
+            # `postgres.E005` system check is an *error*, so without this the
+            # app refuses to boot (`manage.py check`, `manage.py migrate` in
+            # docker/entrypoint.sh, gunicorn) even though the whole test suite
+            # passes — Django creates the test database with
+            # `run_syscheck=False`.
+            'django.contrib.postgres',
             'django_htmx',
             'ilifu_catalog.software',
+            'ilifu_catalog.accounts',
         ],
         'MIDDLEWARE': [
             'django.middleware.security.SecurityMiddleware',
@@ -134,7 +156,12 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'TEMPLATES': [
             {
                 'BACKEND': 'django.template.backends.django.DjangoTemplates',
-                'DIRS': [BASE_DIR / 'templates'],
+                # ilifu_catalog itself (as opposed to ilifu_catalog.software)
+                # is never registered in INSTALLED_APPS, so Django's
+                # app_directories loader never looks inside
+                # ilifu_catalog/templates/ on its own — it has to be listed
+                # here explicitly.
+                'DIRS': [BASE_DIR / 'src' / 'ilifu_catalog' / 'templates'],
                 'APP_DIRS': True,
                 'OPTIONS': {
                     'context_processors': [
@@ -157,6 +184,26 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         },
         'SESSION_ENGINE': 'django.contrib.sessions.backends.cache',
         'SESSION_CACHE_ALIAS': 'default',
+        'AUTHENTICATION_BACKENDS': [
+            'ilifu_catalog.accounts.backends.IlifuOIDCAuthenticationBackend',
+            # Kept, in that order, so `createsuperuser`/the Django admin
+            # login form (username+password, no OIDC round trip) still
+            # works for a break-glass local account — OIDC is tried first
+            # for every login attempt, this is only a fallback.
+            'django.contrib.auth.backends.ModelBackend',
+        ],
+        # Reversed by name (`oidc_authentication_init`), not by path — see
+        # `accounts/urls.py` for why that name resolves unnamespaced.
+        'LOGIN_URL': 'oidc_authentication_init',
+        'LOGIN_REDIRECT_URL': '/',
+        'LOGOUT_REDIRECT_URL': '/',
+        'OIDC_RP_CLIENT_ID': settings.oidc_rp_client_id,
+        'OIDC_RP_CLIENT_SECRET': settings.oidc_rp_client_secret,
+        'OIDC_RP_SIGN_ALGO': 'RS256',
+        'OIDC_OP_AUTHORIZATION_ENDPOINT': settings.oidc_op_authorization_endpoint,
+        'OIDC_OP_TOKEN_ENDPOINT': settings.oidc_op_token_endpoint,
+        'OIDC_OP_USER_ENDPOINT': settings.oidc_op_user_endpoint,
+        'OIDC_OP_JWKS_ENDPOINT': settings.oidc_op_jwks_endpoint,
         'CELERY_BROKER_URL': settings.celery_broker_url,
         'CELERY_RESULT_BACKEND': settings.redis_url,
         'CELERY_ACCEPT_CONTENT': ['json'],
@@ -165,6 +212,10 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'CELERY_TIMEZONE': 'Africa/Johannesburg',
         'STATIC_URL': 'static/',
         'STATIC_ROOT': BASE_DIR / 'staticfiles',
+        # Same reasoning as TEMPLATES DIRS above: ilifu_catalog/static/ sits
+        # next to, not inside, the one registered app, so the
+        # AppDirectoriesFinder alone would never find it.
+        'STATICFILES_DIRS': [BASE_DIR / 'src' / 'ilifu_catalog' / 'static'],
         'STORAGES': {
             'default': {
                 'BACKEND': 'django.core.files.storage.FileSystemStorage',

@@ -24,6 +24,8 @@ import re
 import secrets
 from typing import Any, Self
 
+from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
 from django.db import models
 
@@ -203,12 +205,32 @@ class Package(models.Model):
     domain = models.ForeignKey(Domain, on_delete=models.PROTECT, related_name='packages')
     source = models.CharField(max_length=10, choices=SoftwareKind.choices)
     blurb = models.TextField(blank=True, default='')
+    # NOTE: maintained by a Postgres trigger (see the 0004 migration), not by
+    # application code — `search.py` only ever reads this column. Ingest
+    # writes `Binary`/`ManPage` rows via `bulk_create`, which Django
+    # deliberately does not send `post_save` for, so a signal-based approach
+    # would silently miss everything indexed through a scan. A trigger fires
+    # on the actual SQL statement regardless of how it was issued.
+    search_vector = SearchVectorField(editable=False, null=True)
 
     class Meta:
         ordering = ['name']
         indexes = [
             models.Index(fields=['domain', 'source']),
             models.Index(fields=['name']),
+            GinIndex(fields=['search_vector'], name='pkg_search_vector_gin'),
+            # NOTE: the trigram GIN index backing `search.check_name_exists`'s
+            # fuzzy lookup (`gin_trgm_ops` on `lower(name)`) is *not* declared
+            # here as a `GinIndex(OpClass(...))`: this Django version's
+            # `IndexExpression` always checks whether the *outer* `OpClass`
+            # instance resolves to a plain column (it never does — `OpClass`
+            # is itself a `Func`), so it always wraps the whole `expression
+            # opclass` pair in one parenthesis instead of just the
+            # expression, which Postgres rejects
+            # (`syntax error at or near "gin_trgm_ops"`), for both a bare
+            # field and a transform like `Lower()`. Confirmed directly
+            # against Postgres 17 rather than assumed. The 0004 migration
+            # creates that index with hand-written SQL instead.
         ]
 
     def __str__(self) -> str:
@@ -294,13 +316,24 @@ class Binary(models.Model):
     name = models.CharField(max_length=200)
     path = models.CharField(max_length=500)
     has_man = models.BooleanField(default=False)
+    # NOTE: same trigger-maintained approach as `Package.search_vector` — see
+    # the note there. This one only ever depends on `name`, its own row, so
+    # the 0004 migration wires it up with Postgres' built-in
+    # `tsvector_update_trigger` rather than a bespoke function.
+    search_vector = SearchVectorField(editable=False, null=True)
 
     class Meta:
         ordering = ['name']
         constraints = [
             models.UniqueConstraint(fields=['version', 'name'], name='unique_version_binary'),
         ]
-        indexes = [models.Index(fields=['name'])]
+        indexes = [
+            models.Index(fields=['name']),
+            GinIndex(fields=['search_vector'], name='bin_search_vector_gin'),
+            # See the identical `# NOTE:` on `Package.Meta.indexes` — the
+            # trigram index on `lower(name)` is created by hand-written SQL
+            # in the 0004 migration instead of `GinIndex(OpClass(...))`.
+        ]
 
     def __str__(self) -> str:
         return self.name

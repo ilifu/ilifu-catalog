@@ -1,0 +1,80 @@
+/*
+ * The app header — `partials/app_header.html`.
+ *
+ * Shared verbatim by the catalog and public screens with different
+ * right-hand content (see design_handoff_ilifu_software_catalog/README.md,
+ * "Catalog" and "Public list"); this stylesheet is the one place that
+ * layout is defined, so the two screens can never drift apart by accident.
+ */
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+  padding: 12px var(--space-18);
+  border-bottom: var(--border-width) solid var(--line);
+  background: var(--panel);
+}
+
+.app-header__wordmark {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8);
+  font-size: var(--fs-15);
+  white-space: nowrap;
+}
+
+.app-header__wordmark-brand {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.app-header__wordmark-product {
+  font-weight: 500;
+}
+
+.app-header__wordmark-slash {
+  color: var(--dim);
+}
+
+.app-header__stats {
+  font-size: var(--fs-11);
+  color: var(--dim);
+  padding-left: var(--space-6);
+  white-space: nowrap;
+}
+
+.app-header__nav {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+  font-size: var(--fs-11-5);
+}
+
+.app-header__user {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+  padding-left: var(--space-8);
+  border-left: var(--border-width) solid var(--line);
+}
+
+.app-header__avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  background: var(--accent2);
+  border: var(--border-width) solid var(--line2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-10);
+  color: var(--accent);
+  flex: none;
+}
+
+.app-header__username {
+  color: var(--fg2);
+  white-space: nowrap;
+}

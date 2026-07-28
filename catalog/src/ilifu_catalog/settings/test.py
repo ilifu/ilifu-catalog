@@ -22,6 +22,16 @@ settings = Settings(
 
 globals().update(django_settings_from(settings))
 
+# The production `staticfiles` backend is whitenoise's
+# CompressedManifestStaticFilesStorage, which resolves every `{% static %}`
+# reference against a manifest built by `collectstatic` — a build step the
+# test suite never runs. Tests use plain, un-hashed storage instead, so a
+# template that references a real file under STATICFILES_DIRS resolves it
+# directly without needing a manifest to exist.
+STORAGES['staticfiles'] = {  # noqa: F821 -- STORAGES comes from the globals().update() above
+    'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+}
+
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 
 CELERY_TASK_ALWAYS_EAGER = True

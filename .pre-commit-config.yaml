@@ -23,13 +23,30 @@ repos:
         # repo root is never found. Pass --configuration explicitly so the
         # ignore rules below always apply regardless of that mis-detection.
         args: [--configuration=.djlintrc]
-        files: ^catalog/src/ilifu_catalog/.*/templates/.*\.html$
+        # `(.*/)?` is load-bearing: the project's templates live at
+        # `catalog/src/ilifu_catalog/templates/`, with no directory between
+        # `ilifu_catalog/` and `templates/`. The previous `.*/templates/`
+        # required one, so this hook silently matched nothing and reported
+        # "(no files to check)" while every template in the project went
+        # unlinted.
+        files: ^catalog/src/ilifu_catalog/(.*/)?templates/.*\.html$
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
+      # Vendored third-party assets are excluded from the two hooks that
+      # *rewrite* files. `catalog/src/ilifu_catalog/static/js/` holds
+      # upstream minified bundles (htmx, Alpine) and `static/fonts/` holds
+      # upstream OFL licence texts; both must stay byte-identical to what
+      # was downloaded, or `VENDORED.md`'s version/source record can no
+      # longer be checked against upstream by hash. Rewriting a minified
+      # single-line bundle is also a live hazard in its own right —
+      # trailing-whitespace strips line-end whitespace that can be
+      # significant inside a template literal or regex.
       - id: trailing-whitespace
+        exclude: ^catalog/src/ilifu_catalog/static/(js|fonts)/
       - id: end-of-file-fixer
+        exclude: ^catalog/src/ilifu_catalog/static/(js|fonts)/
       - id: check-yaml
         # --unsafe: parse for syntax only, without resolving tags. Docker
         # Compose files use custom merge tags (e.g. `!reset` in

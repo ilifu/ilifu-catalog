@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% comment %}
+  # NOTE: SCAFFOLDING for the UI-foundation milestone, not a product screen.
+  # It exists solely so base.html, the token stylesheet and the shared
+  # header partial are exercised by an automated test and are visually
+  # checkable in a browser before any real screen exists to do that job.
+  # Delete this template, its view (`design_system_scaffold` in views.py),
+  # its URL (`/_design-system` in urls.py) and test_base_template.py once
+  # the first real screen (catalog/request/public/admin) renders base.html.
+{% endcomment %}
+{% block title %}design system scaffold (temporary){% endblock %}
+{% block header %}
+    {% include "partials/app_header.html" %}
+{% endblock %}
+{% block content %}
+    <div style="padding: var(--space-22);
+                display: flex;
+                flex-direction: column;
+                gap: var(--space-30);
+                max-width: 900px">
+        <section style="display: flex; flex-direction: column; gap: var(--space-9);">
+            <span class="u-label">scaffolding — remove before shipping a real screen</span>
+            <h1 class="u-title" style="margin: 0;">Design system scaffold</h1>
+            <p class="u-prose"
+               style="color: var(--fg2);
+                      font-size: var(--fs-13);
+                      line-height: 1.6;
+                      max-width: 640px">
+                Representative content exercising the token stylesheet, the type
+                scale, and the shared app header — not a screen from the handoff.
+                Append <code>?theme=idia</code> or <code>?theme=amber</code> to this
+                page's URL to check a different theme (the choice is remembered in
+                a cookie, the same one a real screen will read via
+                <code>ilifu_catalog.theming.resolve_theme</code>).
+            </p>
+        </section>
+        <section style="display: flex; flex-direction: column; gap: var(--space-11);">
+            <span class="u-label">type scale</span>
+            <div style="display: flex;
+                        flex-direction: column;
+                        gap: var(--space-7);
+                        border: 1px solid var(--line);
+                        border-radius: var(--radius-md);
+                        padding: var(--space-13);
+                        background: var(--panel)">
+                <div style="font-size: var(--fs-9-5);">9.5px — the smallest tag text</div>
+                <div style="font-size: var(--fs-10);">10px — uppercase labels (tracking .1em)</div>
+                <div style="font-size: var(--fs-10-5);">10.5px — dim helper text</div>
+                <div style="font-size: var(--fs-11);">11px — breadcrumbs, man SEE ALSO heading size</div>
+                <div style="font-size: var(--fs-11-5);">11.5px — nav links, chips, tab labels</div>
+                <div style="font-size: var(--fs-12);">12px — search input, empty-state title</div>
+                <div style="font-size: var(--fs-12-5);">12.5px — result names, form inputs</div>
+                <div style="font-size: var(--fs-13);">13px — base body size</div>
+                <div style="font-size: var(--fs-15);">15px — wordmark</div>
+                <div class="u-title" style="font-size: var(--fs-22);">22px — package / page titles</div>
+                <div class="u-title" style="font-size: var(--fs-24);">24px — public list title</div>
+                <div class="u-man-heading">11px / .12em — man page section heading</div>
+            </div>
+        </section>
+        <section style="display: flex; flex-direction: column; gap: var(--space-11);">
+            <span class="u-label">colour tokens — current theme</span>
+            <div style="display: grid;
+                        grid-template-columns: repeat(5, 1fr);
+                        gap: var(--space-9)">
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--bg)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--bg</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--panel)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--panel</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--panel2)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--panel2</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--accent)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--accent</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--accent2)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--accent2</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--code)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--code</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--field)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--field</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--on-accent)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--on-accent</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--sel)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--sel</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--warn)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--warn</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                    <div style="height:36px;
+                                border-radius:var(--radius-sm);
+                                border:1px solid var(--line2);
+                                background:var(--err)"></div>
+                    <span style="font-size:var(--fs-9-5);color:var(--dim);">--err</span>
+                </div>
+            </div>
+        </section>
+        <section style="display: flex; flex-direction: column; gap: var(--space-11);">
+            <span class="u-label">buttons &amp; theme switch</span>
+            <div style="display:flex;align-items:center;gap:var(--space-9);">
+                <span class="btn btn--solid">solid button</span>
+                <span class="btn btn--outline-accent">outline button</span>
+                <a href="?theme=dark">terminal</a>
+                <a href="?theme=idia">idia</a>
+                <a href="?theme=amber">amber</a>
+                <span class="u-label" style="margin-left:auto;">current: {{ theme }}</span>
+            </div>
+        </section>
+    </div>
+{% endblock %}

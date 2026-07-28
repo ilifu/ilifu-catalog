@@ -1,0 +1,81 @@
+/*
+ * Design tokens — colour.
+ *
+ * Values are the exact hex table from
+ * design_handoff_ilifu_software_catalog/README.md ("Design Tokens"). `:root`
+ * carries the `dark` theme (the handoff README calls it "terminal"; the
+ * design's own THEMES table keys it `dark`) as the default so the page has
+ * sane colours even before `[data-theme]` is set. `[data-theme="dark"]`
+ * repeats the same values explicitly so switching *back* to dark from
+ * another theme is a plain attribute-selector match rather than "falls
+ * through to :root", which would silently break if a future theme were
+ * ever nested inside another selector.
+ *
+ * `--code` (terminal/code surface), `--field` (input surface) and
+ * `--on-accent` (text drawn on accent fills) are kept distinct on purpose —
+ * collapsing them is what breaks contrast in `idia`, where the accent is a
+ * mid-tone blue but inputs and code blocks are pure white.
+ *
+ * `idia`'s accent is deliberately #0079ad rather than the IDIA brand blue
+ * #009ada: #009ada fails WCAG AA for text/icons on the white `--panel`/`--bg`
+ * this theme uses. Do not "correct" it back to the brand value — see
+ * design_handoff_ilifu_software_catalog/README.md, "Design Tokens".
+ */
+
+:root,
+[data-theme='dark'] {
+  --bg: #0c0f0e;
+  --panel: #131716;
+  --panel2: #191e1c;
+  --line: #252c29;
+  --line2: #323a36;
+  --fg: #dfe6e2;
+  --fg2: #aab5af;
+  --dim: #7d8a83;
+  --accent: #5fd39a;
+  --accent2: #1d3b30;
+  --warn: #dcb166;
+  --err: #df7a62;
+  --code: #080a09;
+  --field: #080a09;
+  --on-accent: #080a09;
+  --sel: #1c2b25;
+}
+
+[data-theme='idia'] {
+  --bg: #f4f6f8;
+  --panel: #ffffff;
+  --panel2: #eef2f5;
+  --line: #dde3e8;
+  --line2: #c2ccd4;
+  --fg: #00355e;
+  --fg2: #3c5063;
+  --dim: #6c7b8a;
+  --accent: #0079ad;
+  --accent2: #dcf0f9;
+  --warn: #8a5b0c;
+  --err: #a3301c;
+  --code: #00355e;
+  --field: #ffffff;
+  --on-accent: #ffffff;
+  --sel: #e2f2fa;
+}
+
+[data-theme='amber'] {
+  --bg: #100d08;
+  --panel: #171309;
+  --panel2: #1d180d;
+  --line: #2c2413;
+  --line2: #3d331c;
+  --fg: #f0d9a7;
+  --fg2: #c4ab7c;
+  --dim: #8d7a55;
+  --accent: #e8a33d;
+  --accent2: #3a2a10;
+  --warn: #e8c23d;
+  --err: #d9694a;
+  --code: #0a0805;
+  --field: #0a0805;
+  --on-accent: #0a0805;
+  --sel: #332510;
+}

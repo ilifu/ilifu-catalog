@@ -87,3 +87,20 @@ def test_should_route_celery_and_the_cache_to_separate_redis_databases(
 
     assert django_settings['CACHES']['default']['LOCATION'] == 'redis://redis:6379/0'
     assert django_settings['CELERY_BROKER_URL'] == 'redis://redis:6379/1'
+
+
+def test_should_pass_djangos_own_system_checks_with_no_errors() -> None:
+    """`manage.py check` must be clean, because every deploy step runs it.
+
+    `docker/entrypoint.sh` runs `manage.py migrate --noinput` and
+    `collectstatic`, and gunicorn boots the WSGI app — all of which run
+    Django's system checks and refuse to start on an `ERROR`. The test suite
+    does *not* catch that on its own: Django creates the test database with
+    `run_syscheck=False`, so a check error that makes the real application
+    unbootable leaves every test passing.
+    """
+    from django.core.checks import Error, run_checks
+
+    errors = [issue for issue in run_checks() if isinstance(issue, Error)]
+
+    assert errors == [], '\n'.join(str(error) for error in errors)
