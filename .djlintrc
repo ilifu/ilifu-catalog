@@ -1,0 +1,7 @@
+{
+  "profile": "django",
+  "extension": "html",
+  "indent": 2,
+  "ignore": "H021,H030,H031",
+  "exclude": "design_handoff_ilifu_software_catalog"
+}
