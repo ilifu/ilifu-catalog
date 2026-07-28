@@ -28,6 +28,22 @@
  * README's own warning that collapsing surface and on-surface tokens "breaks
  * contrast in light themes" — this is exactly that failure.
  *
+ * `--on-code-accent`, `--on-code-warn` and `--on-code-dim` are the same idea
+ * one step further, and exist for exactly one surface: the admin screen's
+ * watcher log, which the handoff specifies as a `--code` block carrying
+ * *four* foregrounds ("rows of `timestamp` (`--dim`, `flex: none`) +
+ * message; indexing lines in `--accent`, warnings in `--warn`"). In `dark`
+ * and `amber` the plain tokens are already fine on `--code` (10.7:1, 9.9:1,
+ * 5.5:1 and 9.3:1, 11.6:1, 4.8:1) and these are defined equal to them, so
+ * nothing changes there. In `idia`, `--code` is the same navy as `--fg` and
+ * the plain tokens measure 2.60:1, 2.14:1 and 2.90:1 against it — the log is
+ * the one thing on the screen whose whole job is to be read, and none of it
+ * passed WCAG AA. The `idia` values below are lighter tints of that theme's
+ * own accent, warn and dim hues (5.92:1, 5.93:1, 5.96:1 on `--code`), not
+ * new hues. The decorative `$` prompt in the catalog's load line stays plain
+ * `--accent` — it is `aria-hidden` and carries no information, and the notes
+ * at `.catalog-load__prompt` / `.detail-code__prompt` explain why.
+ *
  * `idia`'s accent is deliberately #0079ad rather than the IDIA brand blue
  * #009ada: #009ada fails WCAG AA for text/icons on the white `--panel`/`--bg`
  * this theme uses. Do not "correct" it back to the brand value — see
@@ -52,6 +68,9 @@
   --field: #080a09;
   --on-accent: #080a09;
   --on-code: #dfe6e2;
+  --on-code-accent: #5fd39a;
+  --on-code-warn: #dcb166;
+  --on-code-dim: #7d8a83;
   --sel: #1c2b25;
 }
 
@@ -72,6 +91,9 @@
   --field: #ffffff;
   --on-accent: #ffffff;
   --on-code: #ffffff;
+  --on-code-accent: #5cbde8;
+  --on-code-warn: #e0a93a;
+  --on-code-dim: #9db6c8;
   --sel: #e2f2fa;
 }
 
@@ -92,5 +114,8 @@
   --field: #0a0805;
   --on-accent: #0a0805;
   --on-code: #f0d9a7;
+  --on-code-accent: #e8a33d;
+  --on-code-warn: #e8c23d;
+  --on-code-dim: #8d7a55;
   --sel: #332510;
 }

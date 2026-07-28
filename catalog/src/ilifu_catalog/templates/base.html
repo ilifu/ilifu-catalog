@@ -16,7 +16,7 @@
     {% block extra_js %}   -- screen-specific scripts, appended after htmx/Alpine.
 
   `theme` is expected in context as one of `ilifu_catalog.theming.VALID_THEMES`
-  (resolve it with `ilifu_catalog.theming.resolve_theme` and pass it in);
+  (resolve it with `ilifu_catalog.theming.theme_for_request` and pass it in);
   it defaults to the shipped default theme if a view forgets to.
 {% endcomment %}
 <html lang="en" data-theme="{{ theme|default:'dark' }}">

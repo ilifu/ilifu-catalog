@@ -17,11 +17,16 @@ scanned.
 |---|---|---|
 | **M0** | uv workspace, Docker Compose stack, pre-commit, CI/CD, Django skeleton | ✅ complete |
 | **M1** | Domain models, snapshot contract, ingest API, diff engine, collector | ✅ complete |
-| M2 | Public list (anonymous, nightly regenerated) | planned |
-| M3 | Catalog browse + search | planned |
-| M4 | Version detail — man pages, binaries, environment, provenance | planned |
-| M5 | Software request form | planned |
-| M6 | Admin — scan roots, watcher status, request queue | planned |
+| **M2** | Public list (anonymous, nightly regenerated) | ✅ complete |
+| **M3** | Catalog browse + search | ✅ complete |
+| **M4** | Version detail — man pages, binaries, environment, provenance | ✅ complete |
+| **M5** | Software request form | ✅ complete |
+| **M6** | Admin — scan roots, watcher status, request queue | ✅ complete |
+
+All four screens of the handoff design are built. The one deliberate gap is a
+**theme control**: three themes ship and every authenticated screen honours
+`accounts.UserProfile.theme`, but nothing in the UI lets a user set it yet —
+the handoff calls the theme "a user preference" and never designs the control.
 
 ## Architecture
 
@@ -143,6 +148,39 @@ The deploy job skips cleanly while the `DEPLOY_HOST` secret is unset. Configure
 
 Every action is pinned to a full `vX.Y.Z` tag rather than a moving major — see the note at
 the top of `.github/workflows/ci.yml` for why.
+
+## Open
+
+Known gaps, ranked by what to fix first. Each was found by review and deliberately left
+rather than overlooked.
+
+1. **No theme control.** Three themes ship and every authenticated screen honours
+   `UserProfile.theme`, but nothing in the UI writes it — the only shipped feature a user
+   cannot reach. The handoff calls the theme "a user preference" and never designs the
+   control, so the read path was wired and the control was not invented. Smallest honest
+   step: a three-item control in the header posting to `POST /software/preferences`.
+2. **`/api/docs` and `/api/openapi.json` are anonymous in production.** They expose the
+   ingest contract's endpoint paths and payload schemas. No catalogue data leaks and the
+   endpoints themselves are bearer-token gated, so this is disclosure rather than access.
+   Fix is `docs_url=None` when `DEBUG` is off — left as a deliberate call because it changes
+   the production API surface.
+3. **The public list renders duplicate chips for same-named packages.** `Package.name` is
+   not unique (only `slug` is), so `blast` as a container and `blast` as a module are two
+   indistinguishable chips. The catalog screen disambiguates with its `mod`/`sif` tag; the
+   public page deliberately has none. Needs a product decision first — on a names-only page,
+   is that one thing the cluster has, or two?
+4. **`rescan all` records an intention, not an action.** The collector runs on a cluster
+   node and pushes; there is no server-to-collector channel. The screen says so plainly.
+   Closing it needs a poll endpoint or a queue the collector subscribes to.
+5. **`docs` and `request an account` are dead anchors** on all four screens, pending a real
+   documentation URL and an account-request flow.
+6. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
+   duration, failed jobs, job count, and live watcher liveness. Each is shown as
+   `not measured` or replaced with something real rather than estimated. Closing them means
+   the collector reporting durations and outcomes, so both sides of `contracts/` move.
+7. **Four collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
+   an unreadable directory aborts a whole scan, `apptainer exec` has no timeout, concurrent
+   applies for one root are unserialised, and the container digest-skip never engages.
 
 ## Design reference
 

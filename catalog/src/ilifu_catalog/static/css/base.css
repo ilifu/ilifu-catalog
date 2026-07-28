@@ -148,9 +148,16 @@ a:hover {
 }
 
 /* ---- Buttons -----------------------------------------------------------
- * One shared primitive. Only the solid variant is used by the app header
- * (the public screen's "Sign in with ilifu" call to action); other screens
- * are free to add further modifiers as they need them. */
+ * One shared primitive, and the only one: every button-shaped control in the
+ * app is `.btn` plus a variant, plus at most a screen-level size modifier
+ * (`.admin-btn`, `.request-submit`). A screen that wants a differently
+ * proportioned button adds a modifier here or beside its own component — it
+ * does not restate `background`/`border`/`font`, which is how two buttons
+ * end up a pixel apart for no reason.
+ *
+ * Text-only controls (`edit`, `remove`, `copy`) are deliberately not
+ * buttons in this sense: the design draws them as plain inline text, so they
+ * reset the UA button chrome instead of taking `.btn`. */
 
 .btn {
   display: inline-flex;
@@ -181,4 +188,13 @@ a:hover {
   background: transparent;
   color: var(--fg2);
   border-color: var(--line2);
+}
+
+/* "buttons and rows lift to `--panel2`/`--sel`" (handoff README,
+   "Interactions & Behavior"). Only the two transparent variants: a solid
+   accent button replacing its fill with `--panel2` would read as disabled,
+   not as hovered, so it keeps its accent. */
+.btn--outline-accent:hover,
+.btn--outline-neutral:hover {
+  background: var(--panel2);
 }

@@ -87,7 +87,7 @@ from ilifu_catalog.software.models import (
     Version,
     version_sort_key,
 )
-from ilifu_catalog.theming import THEME_COOKIE_NAME, resolve_theme
+from ilifu_catalog.theming import theme_for_request
 
 #: URL name of the shared `/software` route, mounted by the M2 public list
 #: (see the module docstring's "Where this screen is mounted"). Every
@@ -342,7 +342,7 @@ def _with_push_url(response: HttpResponse, state: CatalogState) -> HttpResponse:
 
 def _screen_context(request: HttpRequest, state: CatalogState) -> dict[str, object]:
     return {
-        'theme': resolve_theme(None, request.COOKIES.get(THEME_COOKIE_NAME)),
+        'theme': theme_for_request(request),
         'state': state,
         'left': _left_pane(state),
         'detail': _detail_pane(state),

@@ -1,8 +1,10 @@
 """Per-user preferences for the ilifu Software Catalog.
 
 Deliberately minimal: `UserProfile` stores the theme preference and nothing
-else. `ilifu_catalog.theming.resolve_theme` consumes `user.profile.theme` but
-does not define it — this module is the other half of that contract. Admin
+else. `ilifu_catalog.theming.theme_for_request` reads `user.profile.theme`
+(by duck typing, not by importing this module) and feeds it to
+`resolve_theme` as the highest-precedence input, on every authenticated
+screen — this module is the other half of that contract. Admin
 status is *not* duplicated here as a flag: it lives entirely in Django's own
 `auth.Group` membership (see `accounts.backends` and `accounts.permissions`),
 so this table never grows into a dumping ground for state that already has a
