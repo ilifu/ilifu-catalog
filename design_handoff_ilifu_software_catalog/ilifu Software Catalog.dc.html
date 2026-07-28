@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet data-dc-atomics><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet"><style>
+:root{--bg:#0c0f0e;--panel:#131716;--panel2:#191e1c;--line:#252c29;--line2:#323a36;--fg:#dfe6e2;--fg2:#aab5af;--dim:#7d8a83;--accent:#5fd39a;--accent2:#1d3b30;--warn:#dcb166;--err:#df7a62;--code:#080a09;--sel:#1c2b25;--on-accent:#080a09;--field:#080a09}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}a:hover{color:var(--fg);text-decoration:underline}
+::selection{background:var(--accent2)}
+</style></helmet>
+<div style="{{ themeVars }}" data-screen-label="app">
+<div style="min-height:100vh;min-width:1180px;background:var(--bg);color:var(--fg);font-size:13px">
+
+<div style="display:flex;align-items:center;gap:0;height:34px;padding:0 14px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:11px">
+  <span style="color:var(--dim);letter-spacing:.06em">WIREFRAME · PROTOTYPE</span>
+  <div style="display:flex;gap:2px;margin-left:18px">
+    <button onClick="{{ goCatalog }}" style="{{ tabCatalog }}">catalog</button>
+    <button onClick="{{ goRequest }}" style="{{ tabRequest }}">request</button>
+    <button onClick="{{ goPublic }}" style="{{ tabPublic }}">public</button>
+    <button onClick="{{ goAdmin }}" style="{{ tabAdmin }}">admin</button>
+  </div>
+  <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+    <span style="color:var(--dim)">theme</span>
+    <button onClick="{{ setDark }}" style="{{ thDark }}">terminal</button>
+    <button onClick="{{ setIdia }}" style="{{ thIdia }}">idia</button>
+    <button onClick="{{ setAmber }}" style="{{ thAmber }}">amber</button>
+  </div>
+</div>
+
+<sc-if value="{{ isCatalog }}" hint-placeholder-val="{{ true }}">
+<div data-screen-label="catalog">
+<div style="display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)">
+  <div style="display:flex;align-items:baseline;gap:8px">
+    <span style="font-weight:700;font-size:15px;letter-spacing:-.01em">ilifu</span>
+    <span style="color:var(--dim)">/</span>
+    <span style="font-weight:500;font-size:15px">software</span>
+  </div>
+  <span style="font-size:11px;color:var(--dim);padding-left:6px">1,412 packages · 8,930 binaries · scanned 12 min ago</span>
+  <div style="margin-left:auto;display:flex;align-items:center;gap:14px;font-size:11.5px">
+    <a href="#request" onClick="{{ goRequest }}">request software</a>
+    <a href="#docs">docs</a>
+    <a href="#support">support</a>
+    <div style="display:flex;align-items:center;gap:7px;padding-left:8px;border-left:1px solid var(--line)">
+      <div style="width:24px;height:24px;border-radius:50%;background:var(--accent2);border:1px solid var(--line2);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--accent)">nm</div>
+      <span style="color:var(--fg2)">n.mokoena</span>
+    </div>
+  </div>
+</div>
+
+<div style="display:flex;align-items:stretch;min-height:calc(100vh - 34px - 50px)">
+
+  <div style="width:326px;flex:none;border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column">
+    <div style="padding:13px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:9px">
+      <div style="display:flex;align-items:center;gap:7px;background:var(--field);border:1px solid var(--line2);border-radius:4px;padding:8px 10px">
+        <span style="color:var(--accent);font-size:12px">&#9655;</span>
+        <input onInput="{{ onQuery }}" value="{{ query }}" placeholder="search software, binaries, man pages…" style="flex:1;background:transparent;border:0;outline:0;color:var(--fg);font-family:inherit;font-size:12px" />
+        <span onClick="{{ clearQuery }}" style="font-size:11px;color:var(--dim);cursor:pointer">{{ clearGlyph }}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button onClick="{{ srcAll }}" style="{{ fAll }}">all sources</button>
+        <button onClick="{{ srcModule }}" style="{{ fModule }}">module</button>
+        <button onClick="{{ srcContainer }}" style="{{ fContainer }}">container</button>
+        <button onClick="{{ toggleMan }}" style="{{ fMan }}">has man</button>
+      </div>
+    </div>
+
+    <sc-if value="{{ showScope }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:8px 13px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--dim);background:var(--panel2)">
+        <span>{{ scopeLabel }}</span>
+        <span onClick="{{ clearAll }}" style="margin-left:auto;color:var(--accent);cursor:pointer">clear</span>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ browsing }}" hint-placeholder-val="{{ true }}">
+      <div style="padding:11px 9px;display:flex;flex-direction:column;gap:2px;overflow:auto">
+        <div style="font-size:10px;letter-spacing:.1em;color:var(--dim);padding:0 5px 6px">BROWSE BY DOMAIN</div>
+        <sc-for list="{{ domains }}" as="d" hint-placeholder-count="6">
+          <div>
+            <div onClick="{{ d.onToggle }}" style="{{ d.headStyle }}">
+              <span style="color:var(--accent);width:10px;display:inline-block">{{ d.caret }}</span>
+              <span>{{ d.name }}</span>
+              <span style="margin-left:auto;font-size:10px;color:var(--dim)">{{ d.count }}</span>
+            </div>
+            <sc-if value="{{ d.open }}" hint-placeholder-val="{{ false }}">
+              <div style="display:flex;flex-direction:column;gap:1px;padding:4px 0 8px 24px">
+                <sc-for list="{{ d.packages }}" as="p" hint-placeholder-count="4">
+                  <div onClick="{{ p.onPick }}" style="{{ p.rowStyle }}">
+                    <span>{{ p.name }}</span>
+                    <span style="font-size:9.5px;color:var(--dim);border:1px solid var(--line2);border-radius:2px;padding:0 4px">{{ p.source }}</span>
+                    <span style="margin-left:auto;font-size:9.5px;color:var(--dim)">{{ p.vcount }}</span>
+                  </div>
+                </sc-for>
+                <div style="font-size:10px;color:var(--accent);padding:5px 6px;cursor:pointer">{{ d.moreLabel }}</div>
+              </div>
+            </sc-if>
+          </div>
+        </sc-for>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ searching }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:11px 9px;display:flex;flex-direction:column;gap:2px;overflow:auto">
+        <div style="font-size:10px;letter-spacing:.1em;color:var(--dim);padding:0 5px 6px">{{ resultsLabel }}</div>
+        <sc-for list="{{ results }}" as="r" hint-placeholder-count="5">
+          <div onClick="{{ r.onPick }}" style="{{ r.rowStyle }}">
+            <div style="display:flex;align-items:baseline;gap:6px">
+              <span style="font-weight:500;font-size:12.5px">{{ r.name }}</span>
+              <span style="font-size:9.5px;color:var(--dim);border:1px solid var(--line2);border-radius:2px;padding:0 4px">{{ r.kind }}</span>
+              <span style="margin-left:auto;font-size:9.5px;color:var(--dim)">{{ r.meta }}</span>
+            </div>
+            <div style="font-size:10.5px;color:var(--dim);line-height:1.4">{{ r.blurb }}</div>
+          </div>
+        </sc-for>
+        <sc-if value="{{ noResults }}" hint-placeholder-val="{{ false }}">
+          <div style="margin:8px 5px;border:1px dashed var(--line2);border-radius:4px;padding:13px;display:flex;flex-direction:column;gap:9px;align-items:flex-start">
+            <div style="font-size:12px;font-weight:500">{{ noResultsTitle }}</div>
+            <div style="font-size:10.5px;color:var(--dim);line-height:1.5;font-family:'IBM Plex Sans',sans-serif">Nothing in the modules or containers we scan provides this. If it's free and open source, we can look at installing it.</div>
+            <button onClick="{{ requestMissing }}" style="background:var(--accent);color:var(--on-accent);border:0;border-radius:3px;padding:7px 11px;font-family:inherit;font-size:11px;font-weight:500;cursor:pointer">request it →</button>
+          </div>
+        </sc-if>
+      </div>
+    </sc-if>
+  </div>
+
+  <div style="flex:1;min-width:0;display:flex;flex-direction:column">
+    <div style="padding:15px 18px 13px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap">
+        <span style="font-size:11px;color:var(--dim)">{{ crumb }}</span>
+      </div>
+      <div style="display:flex;align-items:baseline;gap:10px">
+        <span style="font-size:22px;font-weight:700;letter-spacing:-.02em">{{ pkg.name }}</span>
+        <span style="font-size:10px;color:var(--accent);border:1px solid var(--accent);border-radius:2px;padding:1px 5px">{{ pkg.source }}</span>
+        <span style="font-size:11.5px;color:var(--fg2);font-family:'IBM Plex Sans',sans-serif">{{ pkg.blurb }}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;white-space:nowrap">
+        <span style="font-size:10px;letter-spacing:.1em;color:var(--dim)">VERSION</span>
+        <sc-for list="{{ versions }}" as="v" hint-placeholder-count="4">
+          <button onClick="{{ v.onPick }}" style="{{ v.style }}">{{ v.label }}</button>
+        </sc-for>
+        <span style="font-size:10.5px;color:var(--dim);margin-left:4px">{{ versionNote }}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;background:var(--code);border:1px solid var(--line);border-radius:4px;padding:10px 12px">
+        <span style="color:var(--accent)">$</span>
+        <span style="font-size:12px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ loadLine }}</span>
+        <button onClick="{{ copyLoad }}" style="margin-left:auto;flex:none;background:transparent;color:var(--fg2);border:1px solid var(--line2);border-radius:3px;padding:4px 9px;font-family:inherit;font-size:10.5px;cursor:pointer">{{ copyLabel }}</button>
+      </div>
+    </div>
+
+    <div style="display:flex;gap:0;padding:0 18px;border-bottom:1px solid var(--line);white-space:nowrap">
+      <button onClick="{{ tabMan }}" style="{{ sTabMan }}">{{ manTabLabel }}</button>
+      <button onClick="{{ tabBin }}" style="{{ sTabBin }}">{{ binTabLabel }}</button>
+      <button onClick="{{ tabEnv }}" style="{{ sTabEnv }}">environment</button>
+      <button onClick="{{ tabProv }}" style="{{ sTabProv }}">provenance</button>
+    </div>
+
+    <sc-if value="{{ onMan }}" hint-placeholder-val="{{ true }}">
+      <div style="display:flex;flex:1;min-height:0">
+        <div style="width:190px;flex:none;border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:1px">
+          <div style="font-size:10px;letter-spacing:.1em;color:var(--dim);padding:0 6px 6px">MAN PAGES</div>
+          <sc-for list="{{ manList }}" as="m" hint-placeholder-count="5">
+            <div onClick="{{ m.onPick }}" style="{{ m.style }}">{{ m.label }}</div>
+          </sc-for>
+          <sc-if value="{{ noMan }}" hint-placeholder-val="{{ false }}">
+            <div style="padding:6px;font-size:10.5px;color:var(--dim);line-height:1.5">No man pages found on this version's MANPATH.</div>
+          </sc-if>
+        </div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column">
+          <div style="display:flex;align-items:center;gap:10px;padding:9px 16px;border-bottom:1px solid var(--line);background:var(--panel2);font-size:10.5px;color:var(--dim)">
+            <span>{{ manHeaderLine }}</span>
+            <span style="margin-left:auto;display:flex;align-items:center;gap:9px">
+              <span style="border:1px solid var(--line2);border-radius:3px;padding:3px 7px;cursor:pointer">find in page</span>
+              <a href="#raw">view raw roff ↗</a>
+            </span>
+          </div>
+          <div style="padding:18px 22px;max-width:760px;display:flex;flex-direction:column;gap:16px">
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <div style="font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--accent)">NAME</div>
+              <div style="padding-left:18px;font-size:12.5px">{{ man.nameLine }}</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <div style="font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--accent)">SYNOPSIS</div>
+              <div style="padding-left:18px;font-size:12.5px;color:var(--fg2);line-height:1.7">{{ man.synopsis }}</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <div style="font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--accent)">DESCRIPTION</div>
+              <div style="padding-left:18px;display:flex;flex-direction:column;gap:9px;font-family:'IBM Plex Sans',sans-serif;font-size:13px;line-height:1.65;color:var(--fg2);text-wrap:pretty">
+                <sc-for list="{{ man.description }}" as="para" hint-placeholder-count="2">
+                  <p style="margin:0">{{ para }}</p>
+                </sc-for>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:9px">
+              <div style="font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--accent)">OPTIONS</div>
+              <div style="padding-left:18px;display:flex;flex-direction:column;gap:11px">
+                <sc-for list="{{ man.options }}" as="o" hint-placeholder-count="4">
+                  <div style="display:flex;flex-direction:column;gap:3px">
+                    <div style="font-size:12px;color:var(--fg)">{{ o.flag }}</div>
+                    <div style="padding-left:18px;font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;line-height:1.6;color:var(--fg2)">{{ o.text }}</div>
+                  </div>
+                </sc-for>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;padding-bottom:26px">
+              <div style="font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--accent)">SEE ALSO</div>
+              <div style="padding-left:18px;font-size:12.5px;color:var(--accent)">{{ man.seealso }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ onBin }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:16px 18px;display:flex;flex-direction:column;gap:10px;max-width:820px">
+        <div style="font-size:10.5px;color:var(--dim);font-family:'IBM Plex Sans',sans-serif">Executables found on this version's PATH. Names in the accent colour have a man page.</div>
+        <div style="border:1px solid var(--line);border-radius:4px;overflow:hidden">
+          <div style="display:grid;grid-template-columns:200px 1fr 90px;gap:10px;padding:8px 12px;background:var(--panel2);font-size:10px;letter-spacing:.08em;color:var(--dim)"><span>BINARY</span><span>PATH</span><span>MAN</span></div>
+          <sc-for list="{{ binaries }}" as="b" hint-placeholder-count="6">
+            <div style="display:grid;grid-template-columns:200px 1fr 90px;gap:10px;padding:9px 12px;border-top:1px solid var(--line);font-size:11.5px;align-items:center">
+              <span style="{{ b.nameStyle }}">{{ b.name }}</span>
+              <span style="color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ b.path }}</span>
+              <span style="{{ b.manStyle }}">{{ b.man }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ onEnv }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;max-width:820px">
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <div style="font-size:10px;letter-spacing:.1em;color:var(--dim)">HOW TO RUN — INTERACTIVE</div>
+          <div style="background:var(--code);border:1px solid var(--line);border-radius:4px;padding:11px 13px;font-size:11.5px;line-height:1.7;color:var(--fg)">{{ runInteractive }}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <div style="font-size:10px;letter-spacing:.1em;color:var(--dim)">SBATCH SNIPPET</div>
+          <div style="background:var(--code);border:1px solid var(--line);border-radius:4px;padding:11px 13px;font-size:11.5px;line-height:1.8;color:var(--fg2);white-space:pre-wrap">{{ sbatch }}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <div style="font-size:10px;letter-spacing:.1em;color:var(--dim)">VARIABLES SET BY THIS VERSION</div>
+          <div style="border:1px solid var(--line);border-radius:4px;overflow:hidden">
+            <sc-for list="{{ envVars }}" as="e" hint-placeholder-count="4">
+              <div style="display:grid;grid-template-columns:150px 1fr;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:11px">
+                <span style="color:var(--accent)">{{ e.key }}</span>
+                <span style="color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ e.val }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ onProv }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;max-width:820px">
+        <div style="font-size:10.5px;color:var(--dim);font-family:'IBM Plex Sans',sans-serif">Where this record came from, so you can verify it yourself.</div>
+        <div style="border:1px solid var(--line);border-radius:4px;overflow:hidden">
+          <sc-for list="{{ provRows }}" as="p" hint-placeholder-count="5">
+            <div style="display:grid;grid-template-columns:160px 1fr;gap:10px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:11px">
+              <span style="color:var(--dim);letter-spacing:.04em">{{ p.key }}</span>
+              <span style="color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ p.val }}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;font-size:10.5px;color:var(--dim)">
+          <span>Something wrong here?</span><a href="#report">report a problem with this entry</a>
+        </div>
+      </div>
+    </sc-if>
+  </div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ isRequest }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="request" style="max-width:1180px;margin:0 auto;padding:26px 22px 60px;display:flex;gap:30px;align-items:flex-start">
+  <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:18px">
+    <div style="display:flex;flex-direction:column;gap:7px">
+      <div style="font-size:11px;color:var(--dim)"><a href="#catalog" onClick="{{ goCatalog }}">software</a> / request</div>
+      <div style="font-size:22px;font-weight:700;letter-spacing:-.02em">Request software</div>
+      <div style="font-size:13px;color:var(--fg2);font-family:'IBM Plex Sans',sans-serif;line-height:1.6;max-width:620px">Tell us what you need and where to get it. Requests go to the ilifu support queue and you'll see the status here.</div>
+    </div>
+
+    <div style="border:1px solid var(--warn);border-radius:4px;padding:12px 14px;display:flex;gap:11px;align-items:flex-start">
+      <span style="color:var(--warn);font-size:13px">!</span>
+      <div style="font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;line-height:1.6;color:var(--fg2)"><b style="color:var(--fg)">Only free and open-source software can be requested.</b> Licensed or commercial packages can't be installed on shared cluster storage from a request — contact support@ilifu.ac.za to arrange your own licence.</div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:16px;max-width:620px">
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label style="font-size:10px;letter-spacing:.1em;color:var(--dim)">SOFTWARE NAME *</label>
+        <input onInput="{{ onReqName }}" value="{{ reqName }}" placeholder="e.g. bwa-meth" style="background:var(--field);border:1px solid var(--line2);border-radius:4px;padding:10px 12px;color:var(--fg);font-family:inherit;font-size:12.5px;outline:0" />
+        <div style="font-size:10.5px;color:var(--dim);display:flex;gap:6px"><span style="{{ nameCheckStyle }}">{{ nameCheck }}</span></div>
+      </div>
+
+      <div style="display:flex;gap:14px">
+        <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+          <label style="font-size:10px;letter-spacing:.1em;color:var(--dim)">VERSION *</label>
+          <input placeholder="e.g. 0.2.7 or latest" style="background:var(--field);border:1px solid var(--line2);border-radius:4px;padding:10px 12px;color:var(--fg);font-family:inherit;font-size:12.5px;outline:0" />
+        </div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+          <label style="font-size:10px;letter-spacing:.1em;color:var(--dim)">LICENCE</label>
+          <select style="background:var(--field);border:1px solid var(--line2);border-radius:4px;padding:10px 12px;color:var(--fg);font-family:inherit;font-size:12.5px;outline:0">
+            <option>MIT</option><option>BSD-3-Clause</option><option>GPL-3.0</option><option>Apache-2.0</option><option>Other open licence</option><option>Not sure</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label style="font-size:10px;letter-spacing:.1em;color:var(--dim)">WHERE CAN IT BE OBTAINED? *</label>
+        <input placeholder="https://github.com/… · conda package · docker://… · release tarball URL" style="background:var(--field);border:1px solid var(--line2);border-radius:4px;padding:10px 12px;color:var(--fg);font-family:inherit;font-size:12.5px;outline:0" />
+        <div style="font-size:10.5px;color:var(--dim);font-family:'IBM Plex Sans',sans-serif">A repository, release tarball, conda/PyPI package, or container registry reference. Source we can build from is best.</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <label style="font-size:10px;letter-spacing:.1em;color:var(--dim)">PREFERRED DELIVERY</label>
+        <div style="display:flex;gap:7px">
+          <button onClick="{{ delAny }}" style="{{ dAny }}">no preference</button>
+          <button onClick="{{ delModule }}" style="{{ dModule }}">lua module</button>
+          <button onClick="{{ delContainer }}" style="{{ dContainer }}">container</button>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label style="font-size:10px;letter-spacing:.1em;color:var(--dim)">WHAT DO YOU NEED IT FOR?</label>
+        <textarea placeholder="Project, research group, and roughly how many people will use it." style="background:var(--field);border:1px solid var(--line2);border-radius:4px;padding:10px 12px;color:var(--fg);font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;outline:0;min-height:88px;resize:vertical"></textarea>
+      </div>
+
+      <div onClick="{{ toggleOss }}" style="display:flex;align-items:flex-start;gap:9px;cursor:pointer;padding:2px 0">
+        <span style="{{ ossBox }}">{{ ossMark }}</span>
+        <span style="font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;line-height:1.5;color:var(--fg2)">I confirm this software is free and openly licensed.</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:10px;padding-top:2px">
+        <button style="{{ submitStyle }}">Submit request</button>
+        <button onClick="{{ goCatalog }}" style="background:transparent;color:var(--fg2);border:1px solid var(--line2);border-radius:4px;padding:10px 15px;font-family:inherit;font-size:12px;cursor:pointer">Cancel</button>
+        <span style="margin-left:auto;font-size:10.5px;color:var(--dim)">{{ submitHint }}</span>
+      </div>
+    </div>
+  </div>
+
+  <div style="width:310px;flex:none;display:flex;flex-direction:column;gap:12px;border:1px solid var(--line);border-radius:4px;padding:15px;background:var(--panel)">
+    <div style="font-size:10px;letter-spacing:.1em;color:var(--dim)">YOUR REQUESTS</div>
+    <sc-for list="{{ myRequests }}" as="r" hint-placeholder-count="4">
+      <div style="display:flex;flex-direction:column;gap:5px;padding-bottom:11px;border-bottom:1px solid var(--line)">
+        <div style="display:flex;align-items:center;gap:7px">
+          <span style="{{ r.badgeStyle }}">{{ r.status }}</span>
+          <span style="font-size:12px">{{ r.name }}</span>
+          <span style="margin-left:auto;font-size:10px;color:var(--dim)">{{ r.when }}</span>
+        </div>
+        <div style="font-size:10.5px;color:var(--dim);font-family:'IBM Plex Sans',sans-serif;line-height:1.5">{{ r.note }}</div>
+      </div>
+    </sc-for>
+    <div style="font-size:10.5px;color:var(--dim);line-height:1.5;font-family:'IBM Plex Sans',sans-serif">Median turnaround for open-source builds: about 8 working days.</div>
+  </div>
+</div>
+</sc-if>
+
+<sc-if value="{{ isPublic }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="public">
+<div style="display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)">
+  <div style="display:flex;align-items:baseline;gap:8px"><span style="font-weight:700;font-size:15px">ilifu</span><span style="color:var(--dim)">/</span><span style="font-weight:500;font-size:15px">software</span></div>
+  <div style="margin-left:auto;display:flex;align-items:center;gap:14px;font-size:11.5px">
+    <a href="#docs">docs</a><a href="#account">request an account</a>
+    <button onClick="{{ goCatalog }}" style="background:var(--accent);color:var(--on-accent);border:0;border-radius:4px;padding:8px 13px;font-family:inherit;font-size:11.5px;font-weight:500;cursor:pointer">Sign in with ilifu</button>
+  </div>
+</div>
+<div style="max-width:1060px;margin:0 auto;padding:34px 22px 60px;display:flex;flex-direction:column;gap:26px">
+  <div style="display:flex;flex-direction:column;gap:11px;max-width:660px">
+    <div style="font-size:24px;font-weight:700;letter-spacing:-.02em">Software on the ilifu cluster</div>
+    <div style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;line-height:1.65;color:var(--fg2);text-wrap:pretty">Everything below is available to ilifu users as a Lua module or a Singularity container. <a href="#signin" onClick="{{ goCatalog }}">Sign in</a> to search, see which versions are installed, read man pages, and request new software.</div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:22px">
+    <sc-for list="{{ publicGroups }}" as="g" hint-placeholder-count="5">
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <div style="display:flex;align-items:baseline;gap:9px;border-bottom:1px solid var(--line);padding-bottom:6px">
+          <span style="font-size:13px;font-weight:500;letter-spacing:.02em">{{ g.name }}</span>
+          <span style="font-size:10.5px;color:var(--dim)">{{ g.count }}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:7px">
+          <sc-for list="{{ g.items }}" as="n" hint-placeholder-count="8">
+            <span style="border:1px solid var(--line2);border-radius:3px;padding:4px 9px;font-size:11.5px;color:var(--fg2)">{{ n }}</span>
+          </sc-for>
+        </div>
+      </div>
+    </sc-for>
+  </div>
+  <div style="border:1px dashed var(--line2);border-radius:4px;padding:15px 17px;display:flex;align-items:center;gap:14px">
+    <div style="font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;line-height:1.6;color:var(--fg2);max-width:600px">Need something that isn't listed? Free and open-source software can be requested from inside the catalogue once you're signed in.</div>
+    <button onClick="{{ goCatalog }}" style="margin-left:auto;flex:none;background:transparent;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:9px 13px;font-family:inherit;font-size:11.5px;cursor:pointer">Sign in to request →</button>
+  </div>
+  <div style="font-size:10.5px;color:var(--dim)">Package names only · versions and documentation require an account · list regenerated nightly</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ isAdmin }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="admin" style="max-width:1180px;margin:0 auto;padding:26px 22px 60px;display:flex;flex-direction:column;gap:22px">
+  <div style="display:flex;align-items:baseline;gap:11px">
+    <span style="font-size:22px;font-weight:700;letter-spacing:-.02em">Scan configuration</span>
+    <span style="font-size:10px;color:var(--warn);border:1px solid var(--warn);border-radius:2px;padding:1px 6px">admin only</span>
+    <span style="margin-left:auto;font-size:11px;color:var(--dim)">keycloak group: ilifu-software-admin</span>
+  </div>
+
+  <div style="display:flex;gap:22px;align-items:flex-start">
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:22px">
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <div style="display:flex;align-items:baseline;gap:9px"><span style="font-size:10px;letter-spacing:.1em;color:var(--dim)">MODULE ROOTS</span><span style="font-size:10.5px;color:var(--dim)">scanned with `module show` — PATH / MANPATH parsed from each modulefile</span></div>
+        <div style="border:1px solid var(--line);border-radius:4px;overflow:hidden">
+          <sc-for list="{{ moduleRoots }}" as="p" hint-placeholder-count="3">
+            <div style="display:grid;grid-template-columns:12px 1fr 130px 120px 60px;gap:11px;align-items:center;padding:11px 13px;border-bottom:1px solid var(--line);font-size:11.5px">
+              <span style="{{ p.dot }}"></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ p.path }}</span>
+              <span style="color:var(--dim)">{{ p.count }}</span>
+              <span style="{{ p.statusStyle }}">{{ p.status }}</span>
+              <span style="color:var(--dim);text-align:right;cursor:pointer">edit</span>
+            </div>
+          </sc-for>
+          <div style="padding:10px 13px;display:flex;gap:9px;align-items:center">
+            <input placeholder="/path/to/modulefiles" style="flex:1;background:var(--field);border:1px solid var(--line2);border-radius:3px;padding:8px 10px;color:var(--fg);font-family:inherit;font-size:11.5px;outline:0" />
+            <button style="background:transparent;color:var(--accent);border:1px solid var(--accent);border-radius:3px;padding:8px 12px;font-family:inherit;font-size:11px;cursor:pointer">add path</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <div style="display:flex;align-items:baseline;gap:9px"><span style="font-size:10px;letter-spacing:.1em;color:var(--dim)">CONTAINER ROOTS</span><span style="font-size:10.5px;color:var(--dim)">*.sif inspected for PATH binaries and man pages; skipped when the digest is unchanged</span></div>
+        <div style="border:1px solid var(--line);border-radius:4px;overflow:hidden">
+          <sc-for list="{{ containerRoots }}" as="p" hint-placeholder-count="2">
+            <div style="display:grid;grid-template-columns:12px 1fr 130px 120px 60px;gap:11px;align-items:center;padding:11px 13px;border-bottom:1px solid var(--line);font-size:11.5px">
+              <span style="{{ p.dot }}"></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ p.path }}</span>
+              <span style="color:var(--dim)">{{ p.count }}</span>
+              <span style="{{ p.statusStyle }}">{{ p.status }}</span>
+              <span style="color:var(--dim);text-align:right;cursor:pointer">edit</span>
+            </div>
+          </sc-for>
+          <div style="padding:10px 13px;display:flex;gap:9px;align-items:center">
+            <input placeholder="/path/to/containers" style="flex:1;background:var(--field);border:1px solid var(--line2);border-radius:3px;padding:8px 10px;color:var(--fg);font-family:inherit;font-size:11.5px;outline:0" />
+            <button style="background:transparent;color:var(--accent);border:1px solid var(--accent);border-radius:3px;padding:8px 12px;font-family:inherit;font-size:11px;cursor:pointer">add path</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <div style="font-size:10px;letter-spacing:.1em;color:var(--dim)">WATCHER</div>
+        <div style="border:1px solid var(--line);border-radius:4px;padding:13px;display:flex;flex-direction:column;gap:11px">
+          <div style="display:flex;align-items:center;gap:10px;font-size:11.5px">
+            <span style="width:8px;height:8px;border-radius:50%;background:var(--accent)"></span>
+            <span style="color:var(--accent)">running</span>
+            <span style="color:var(--dim)">last event 3 min ago · 4 scan jobs today · 0 failed</span>
+            <button onClick="{{ rescan }}" style="margin-left:auto;background:transparent;color:var(--fg2);border:1px solid var(--line2);border-radius:3px;padding:6px 11px;font-family:inherit;font-size:11px;cursor:pointer">{{ rescanLabel }}</button>
+          </div>
+          <div style="background:var(--code);border:1px solid var(--line);border-radius:3px;padding:11px 13px;display:flex;flex-direction:column;gap:5px;font-size:10.5px;line-height:1.6">
+            <sc-for list="{{ log }}" as="l" hint-placeholder-count="6">
+              <div style="display:flex;gap:10px"><span style="color:var(--dim);flex:none">{{ l.t }}</span><span style="{{ l.style }}">{{ l.msg }}</span></div>
+            </sc-for>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div style="width:300px;flex:none;display:flex;flex-direction:column;gap:12px">
+      <div style="border:1px solid var(--line);border-radius:4px;padding:14px;display:flex;flex-direction:column;gap:11px;background:var(--panel)">
+        <div style="font-size:10px;letter-spacing:.1em;color:var(--dim)">INDEX</div>
+        <sc-for list="{{ indexStats }}" as="s" hint-placeholder-count="4">
+          <div style="display:flex;align-items:baseline;gap:8px;font-size:11.5px"><span style="color:var(--dim)">{{ s.k }}</span><span style="margin-left:auto">{{ s.v }}</span></div>
+        </sc-for>
+      </div>
+      <div style="border:1px solid var(--line);border-radius:4px;padding:14px;display:flex;flex-direction:column;gap:11px;background:var(--panel)">
+        <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:10px;letter-spacing:.1em;color:var(--dim)">REQUEST QUEUE</span><span style="margin-left:auto;font-size:10px;color:var(--accent)">3 new</span></div>
+        <sc-for list="{{ queue }}" as="q" hint-placeholder-count="3">
+          <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;padding-bottom:9px;border-bottom:1px solid var(--line)">
+            <span style="{{ q.badgeStyle }}">{{ q.status }}</span>
+            <span>{{ q.name }}</span>
+            <span style="margin-left:auto;font-size:10px;color:var(--dim)">{{ q.who }}</span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="border:1px solid var(--line);border-radius:4px;padding:14px;display:flex;flex-direction:column;gap:9px;background:var(--panel)">
+        <div style="font-size:10px;letter-spacing:.1em;color:var(--dim)">CATEGORY MAPPING</div>
+        <div style="font-size:10.5px;color:var(--dim);font-family:'IBM Plex Sans',sans-serif;line-height:1.55">146 packages are uncategorised. Domains come from an editable keyword map, not guesswork.</div>
+        <a href="#mapping">edit mapping rules →</a>
+      </div>
+    </div>
+  </div>
+</div>
+</sc-if>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:1440,&quot;height&quot;:900},&quot;theme&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;dark&quot;,&quot;idia&quot;,&quot;amber&quot;],&quot;default&quot;:&quot;dark&quot;,&quot;tsType&quot;:&quot;'dark'|'idia'|'amber'&quot;,&quot;section&quot;:&quot;Appearance&quot;},&quot;startScreen&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;catalog&quot;,&quot;request&quot;,&quot;public&quot;,&quot;admin&quot;],&quot;default&quot;:&quot;catalog&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Appearance&quot;}}">
+const THEMES = {
+  dark: {},
+  // matched to gateway.idia.ac.za/static/idia.css — darkblue #00355e, lightblue #009ada
+  idia: {
+    "--bg": "#f4f6f8", "--panel": "#ffffff", "--panel2": "#eef2f5", "--line": "#dde3e8", "--line2": "#c2ccd4",
+    "--fg": "#00355e", "--fg2": "#3c5063", "--dim": "#6c7b8a", "--accent": "#0079ad", "--accent2": "#dcf0f9",
+    "--warn": "#8a5b0c", "--err": "#a3301c", "--code": "#00355e", "--sel": "#e2f2fa", "--on-accent": "#ffffff", "--field": "#ffffff"
+  },
+  amber: {
+    "--bg": "#100d08", "--panel": "#171309", "--panel2": "#1d180d", "--line": "#2c2413", "--line2": "#3d331c",
+    "--fg": "#f0d9a7", "--fg2": "#c4ab7c", "--dim": "#8d7a55", "--accent": "#e8a33d", "--accent2": "#3a2a10",
+    "--warn": "#e8c23d", "--err": "#d9694a", "--code": "#0a0805", "--sel": "#332510", "--on-accent": "#0a0805", "--field": "#0a0805"
+  }
+};
+
+const PARA = {
+  casa: ["CASA is a suite of tasks and tools for calibrating, imaging and analysing radio interferometric data. Started without arguments it drops into an IPython shell with the task namespace already loaded.",
+    "On ilifu, run CASA on a compute node via sbatch or an interactive srun session rather than on the login node — imaging tasks will exhaust login node memory."],
+  blast: ["Searches a nucleotide query against a nucleotide database using the BLAST algorithm, reporting local alignments ranked by expect value.",
+    "Databases live under BLASTDB. Build your own with makeblastdb before searching; the shared reference databases are kept under /cbio/dbs/blast."],
+  generic: ["Command-line utility provided by this package. This page was rendered from the roff source found on the version's MANPATH at index time.",
+    "Options below are extracted verbatim from the installed manual, so they match the exact build available on the cluster — not upstream's latest documentation."]
+};
+
+const PKGS = [
+  { name: "casa", domain: "Radio astronomy", source: "module", blurb: "Common Astronomy Software Applications",
+    versions: ["6.6.4", "6.5.0", "6.4.1", "5.8.0"], mans: ["casa", "casaviewer", "casaplotms", "mstransform", "listobs", "importasdm"],
+    bins: ["casa", "casaviewer", "casaplotms", "mstransform", "listobs", "importasdm", "casa-config", "casapy"],
+    root: "/idia/software/casa/6.6.4", para: "casa",
+    synopsis: "casa [--nologger] [--log2term] [--nogui] [--rcdir dir] [-c script.py [args…]]",
+    options: [["--nogui", "Start without the graphical logger or plotting windows. Required for batch jobs on compute nodes."],
+      ["--log2term", "Send log output to the terminal as well as casa-<timestamp>.log. Useful in slurm output files."],
+      ["-c script.py", "Execute a Python script in the CASA namespace and exit. The standard way to run CASA under sbatch."],
+      ["--rcdir dir", "Use an alternative ~/.casa directory. Point this at scratch when running many parallel jobs."]],
+    seealso: "casaviewer(1), mstransform(1), listobs(1)" },
+  { name: "carta", domain: "Radio astronomy", source: "container", blurb: "Cube Analysis and Rendering Tool for Astronomy",
+    versions: ["4.1.0", "3.0.0"], mans: ["carta"], bins: ["carta", "carta_backend"],
+    root: "/idia/software/containers/carta-4.1.0.sif", para: "generic",
+    synopsis: "carta [--port n] [--no_browser] [top_level_folder]",
+    options: [["--port n", "Bind the backend to a specific port. Needed when several users share a node."],
+      ["--no_browser", "Do not attempt to open a browser; print the session URL instead."]],
+    seealso: "casa(1)" },
+  { name: "wsclean", domain: "Radio astronomy", source: "container", blurb: "Widefield imager for radio interferometric data",
+    versions: ["3.4", "3.1"], mans: ["wsclean"], bins: ["wsclean", "wsclean-mp", "chgcentre"],
+    root: "/idia/software/containers/wsclean-3.4.sif", para: "generic",
+    synopsis: "wsclean [options] <input.ms> [<input2.ms> …]",
+    options: [["-size <w> <h>", "Output image dimensions in pixels."],
+      ["-scale <arcsec>", "Angular size of one pixel."],
+      ["-niter <n>", "Maximum number of clean iterations."],
+      ["-parallel-gridding <n>", "Grid with n threads. Keep at or below the cpus-per-task you asked slurm for."]],
+    seealso: "casa(1), chgcentre(1)" },
+  { name: "aoflagger", domain: "Radio astronomy", source: "module", blurb: "RFI detection and flagging",
+    versions: ["3.4.0", "3.2.0"], mans: ["aoflagger"], bins: ["aoflagger", "aoquality", "rfigui"],
+    root: "/idia/software/aoflagger/3.4.0", para: "generic",
+    synopsis: "aoflagger [-strategy file.lua] [-j threads] <input.ms>",
+    options: [["-strategy file.lua", "Use a Lua flagging strategy instead of the default."], ["-j threads", "Number of threads to use."]],
+    seealso: "wsclean(1)" },
+  { name: "tricolour", domain: "Radio astronomy", source: "container", blurb: "Dask-based flagger for MeerKAT data",
+    versions: ["0.1.8"], mans: [], bins: ["tricolour"], root: "/idia/software/containers/tricolour-0.1.8.sif", para: "generic",
+    synopsis: "tricolour [options] <input.ms>", options: [], seealso: "aoflagger(1)" },
+
+  { name: "blast", domain: "Bioinformatics", source: "module", blurb: "Basic Local Alignment Search Tool",
+    versions: ["2.15.0", "2.14.1", "2.12.0", "2.9.0"], mans: ["blastn", "blastp", "blastx", "makeblastdb", "blastdbcmd"],
+    bins: ["blastn", "blastp", "blastx", "tblastn", "makeblastdb", "blastdbcmd", "makeprofiledb"],
+    root: "/cbio/soft/blast/2.15.0", para: "blast",
+    synopsis: "blastn -query <file> -db <name> [-out <file>] [-evalue <n>] [-num_threads <n>]",
+    options: [["-db <name>", "BLAST database name, resolved against BLASTDB."],
+      ["-evalue <n>", "Expectation value threshold for reporting matches. Default 10."],
+      ["-num_threads <n>", "Worker threads. Match this to --cpus-per-task in your sbatch script."],
+      ["-outfmt <n>", "Output format; 6 gives tab-separated fields suitable for downstream parsing."]],
+    seealso: "blastp(1), makeblastdb(1), blastdbcmd(1)" },
+  { name: "samtools", domain: "Bioinformatics", source: "module", blurb: "Utilities for SAM/BAM/CRAM alignment files",
+    versions: ["1.20", "1.17", "1.9"], mans: ["samtools"], bins: ["samtools"], root: "/cbio/soft/samtools/1.20", para: "generic",
+    synopsis: "samtools <command> [options]",
+    options: [["view", "Convert, filter and subset alignment files."], ["sort", "Sort alignments by coordinate or name."], ["index", "Build a .bai/.csi index."]],
+    seealso: "bcftools(1), htsfile(1)" },
+  { name: "bwa", domain: "Bioinformatics", source: "module", blurb: "Burrows-Wheeler Aligner",
+    versions: ["0.7.18", "0.7.17"], mans: ["bwa"], bins: ["bwa", "qualfa2fq.pl", "xa2multi.pl"], root: "/cbio/soft/bwa/0.7.18", para: "generic",
+    synopsis: "bwa <command> [options]",
+    options: [["mem", "Align 70bp-1Mbp query sequences with the BWA-MEM algorithm."], ["index", "Index a reference in FASTA format."], ["-t <n>", "Number of threads."]],
+    seealso: "samtools(1)" },
+  { name: "gatk", domain: "Bioinformatics", source: "container", blurb: "Genome Analysis Toolkit",
+    versions: ["4.5.0", "4.2.6"], mans: ["gatk"], bins: ["gatk", "gatk-completion.sh"], root: "/cbio/images/gatk-4.5.0.sif", para: "generic",
+    synopsis: "gatk [--java-options '…'] <ToolName> [tool arguments]",
+    options: [["--java-options", "JVM options, typically -Xmx to cap heap below your slurm memory request."], ["--tmp-dir", "Scratch directory; point at /scratch, not /home."]],
+    seealso: "samtools(1), bcftools(1)" },
+  { name: "nextflow", domain: "Bioinformatics", source: "module", blurb: "Dataflow workflow manager",
+    versions: ["24.04.4", "23.10.1"], mans: ["nextflow"], bins: ["nextflow"], root: "/cbio/soft/nextflow/24.04.4", para: "generic",
+    synopsis: "nextflow [options] run <pipeline> [pipeline args]",
+    options: [["-profile slurm", "Use the ilifu slurm executor profile."], ["-resume", "Reuse cached task results from a previous run."], ["-with-report", "Write an HTML execution report."]],
+    seealso: "snakemake(1)" },
+  { name: "spades", domain: "Bioinformatics", source: "module", blurb: "Genome assembler",
+    versions: ["4.0.0", "3.15.5"], mans: ["spades"], bins: ["spades.py", "metaspades.py", "rnaspades.py"], root: "/cbio/soft/spades/4.0.0", para: "generic",
+    synopsis: "spades.py [options] -o <output_dir>", options: [["-t <n>", "Threads."], ["-m <gb>", "Memory limit in GB; keep under your slurm request."]], seealso: "bwa(1)" },
+
+  { name: "python", domain: "Languages & compilers", source: "module", blurb: "Python interpreter (system builds)",
+    versions: ["3.12.3", "3.11.9", "3.10.14"], mans: ["python3"], bins: ["python3", "pip3", "python3-config"], root: "/software/python/3.12.3", para: "generic",
+    synopsis: "python3 [-c command | script.py] [args]", options: [["-m module", "Run a library module as a script."], ["-u", "Unbuffered stdout/stderr — recommended in slurm jobs."]], seealso: "gcc(1)" },
+  { name: "gcc", domain: "Languages & compilers", source: "module", blurb: "GNU Compiler Collection",
+    versions: ["13.2.0", "11.4.0", "9.5.0"], mans: ["gcc", "g++", "gfortran"], bins: ["gcc", "g++", "gfortran", "gcov"], root: "/software/gcc/13.2.0", para: "generic",
+    synopsis: "gcc [options] file…", options: [["-O2", "Optimise for speed without aggressive size trade-offs."], ["-march=native", "Tune for the build host — avoid on heterogeneous partitions."]], seealso: "openmpi(1)" },
+  { name: "openmpi", domain: "Languages & compilers", source: "module", blurb: "MPI implementation",
+    versions: ["5.0.3", "4.1.6"], mans: ["mpirun", "mpicc"], bins: ["mpirun", "mpicc", "mpicxx", "ompi_info"], root: "/software/openmpi/5.0.3", para: "generic",
+    synopsis: "mpirun [options] <program> [args]", options: [["-n <n>", "Number of ranks; prefer srun on slurm so the allocation is respected."]], seealso: "gcc(1)" },
+  { name: "julia", domain: "Languages & compilers", source: "module", blurb: "Julia language",
+    versions: ["1.10.4"], mans: ["julia"], bins: ["julia"], root: "/software/julia/1.10.4", para: "generic",
+    synopsis: "julia [options] [script.jl]", options: [["-t <n>", "Number of threads."], ["--project=.", "Activate the project in the current directory."]], seealso: "python3(1)" },
+
+  { name: "pytorch", domain: "ML & data science", source: "container", blurb: "Deep learning framework (CUDA build)",
+    versions: ["2.3.1", "2.1.0"], mans: [], bins: ["python", "torchrun"], root: "/idia/software/containers/pytorch-2.3.1.sif", para: "generic",
+    synopsis: "torchrun [--nproc_per_node n] script.py", options: [], seealso: "python3(1)" },
+  { name: "tensorflow", domain: "ML & data science", source: "container", blurb: "Machine learning platform (CUDA build)",
+    versions: ["2.16.1", "2.13.0"], mans: [], bins: ["python", "tensorboard"], root: "/idia/software/containers/tensorflow-2.16.1.sif", para: "generic",
+    synopsis: "python -c 'import tensorflow'", options: [], seealso: "pytorch(1)" },
+  { name: "jupyter", domain: "ML & data science", source: "module", blurb: "Notebook server",
+    versions: ["4.2.1"], mans: ["jupyter"], bins: ["jupyter", "jupyter-lab", "jupyter-notebook"], root: "/software/jupyter/4.2.1", para: "generic",
+    synopsis: "jupyter lab [--port n] [--no-browser]", options: [["--no-browser", "Do not launch a browser; use with SSH port forwarding."]], seealso: "python3(1)" },
+
+  { name: "snakemake", domain: "Workflow & utilities", source: "module", blurb: "Workflow management system",
+    versions: ["8.14.0", "7.32.4"], mans: ["snakemake"], bins: ["snakemake"], root: "/software/snakemake/8.14.0", para: "generic",
+    synopsis: "snakemake [targets] [-j n] [--executor slurm]", options: [["--executor slurm", "Submit each rule as a slurm job."], ["-j n", "Maximum concurrent jobs."]], seealso: "nextflow(1)" },
+  { name: "rclone", domain: "Workflow & utilities", source: "module", blurb: "Sync files to and from cloud storage",
+    versions: ["1.67.0"], mans: ["rclone"], bins: ["rclone"], root: "/software/rclone/1.67.0", para: "generic",
+    synopsis: "rclone [flags] <command> [source] [dest]", options: [["--transfers n", "Parallel file transfers."], ["--progress", "Show live transfer progress."]], seealso: "globus(1)" },
+  { name: "git", domain: "Workflow & utilities", source: "module", blurb: "Distributed version control",
+    versions: ["2.45.2", "2.39.2"], mans: ["git", "git-clone", "git-lfs"], bins: ["git", "git-lfs", "gitk"], root: "/software/git/2.45.2", para: "generic",
+    synopsis: "git [--version] <command> [args]", options: [["clone", "Clone a repository into a new directory."], ["lfs", "Large file storage extension."]], seealso: "rclone(1)" }
+];
+
+const DOMAIN_ORDER = ["Radio astronomy", "Bioinformatics", "Languages & compilers", "ML & data science", "Workflow & utilities", "Uncategorised"];
+const DOMAIN_TOTALS = { "Radio astronomy": 214, "Bioinformatics": 386, "Languages & compilers": 97, "ML & data science": 128, "Workflow & utilities": 241, "Uncategorised": 146 };
+
+class Component extends DCLogic {
+  state = {
+    screen: "catalog", theme: "dark", query: "", srcFilter: "all", manOnly: false,
+    openDomain: "Radio astronomy", pkg: "casa", version: null, tab: "man", man: null,
+    copied: false, reqName: "", delivery: "any", oss: false, rescanned: false
+  };
+
+  componentDidMount() {
+    if (this.props.theme) this.setState({ theme: this.props.theme });
+    if (this.props.startScreen) this.setState({ screen: this.props.startScreen });
+  }
+
+  pkg() { return PKGS.find(p => p.name === this.state.pkg) || PKGS[0]; }
+  version() { const p = this.pkg(); return this.state.version && p.versions.includes(this.state.version) ? this.state.version : p.versions[0]; }
+  manName() { const p = this.pkg(); return this.state.man && p.mans.includes(this.state.man) ? this.state.man : p.mans[0]; }
+
+  pick(name) { this.setState({ pkg: name, version: null, man: null, tab: "man" }); }
+
+  btn(active, extra) {
+    return "background:" + (active ? "var(--accent)" : "transparent") + ";color:" + (active ? "var(--code)" : "var(--fg2)") +
+      ";border:1px solid " + (active ? "var(--accent)" : "var(--line2)") + ";border-radius:3px;padding:4px 9px;font-family:inherit;font-size:10.5px;cursor:pointer;font-weight:" + (active ? "500" : "400") + ";" + (extra || "");
+  }
+  topTab(active) {
+    return "background:" + (active ? "var(--panel)" : "transparent") + ";color:" + (active ? "var(--fg)" : "var(--dim)") +
+      ";border:1px solid " + (active ? "var(--line2)" : "transparent") + ";border-radius:3px;padding:3px 9px;font-family:inherit;font-size:10.5px;cursor:pointer";
+  }
+  secTab(active) {
+    return "background:transparent;border:0;border-bottom:2px solid " + (active ? "var(--accent)" : "transparent") +
+      ";color:" + (active ? "var(--fg)" : "var(--dim)") + ";padding:11px 14px;font-family:inherit;font-size:11.5px;cursor:pointer;font-weight:" + (active ? "500" : "400");
+  }
+  badge(color) { return "font-size:9.5px;color:" + color + ";border:1px solid " + color + ";border-radius:2px;padding:1px 6px;flex:none"; }
+
+  matches() {
+    const q = this.state.query.trim().toLowerCase();
+    if (!q) return [];
+    const out = [];
+    PKGS.forEach(p => {
+      if (this.state.srcFilter !== "all" && p.source !== this.state.srcFilter) return;
+      if (this.state.manOnly && !p.mans.length) return;
+      if (p.name.includes(q) || p.blurb.toLowerCase().includes(q)) {
+        out.push({ name: p.name, kind: p.source, meta: p.versions.length + (p.versions.length === 1 ? " version" : " versions"), blurb: p.blurb, pkgName: p.name });
+      }
+      p.bins.forEach(b => {
+        if (b.toLowerCase().includes(q) && b !== p.name && out.length < 14) {
+          out.push({ name: b, kind: "binary", meta: "in " + p.name + "/" + p.versions[0], blurb: "provided by " + p.name, pkgName: p.name });
+        }
+      });
+    });
+    return out.slice(0, 14);
+  }
+
+  renderVals() {
+    const s = this.state, p = this.pkg(), v = this.version(), mn = this.manName();
+    const isContainer = p.source === "container";
+    const q = s.query.trim();
+    const results = this.matches();
+    const themeVars = THEMES[s.theme] || {};
+
+    const domains = DOMAIN_ORDER.map(name => {
+      const pkgs = PKGS.filter(x => x.domain === name);
+      const open = s.openDomain === name;
+      return {
+        name, count: DOMAIN_TOTALS[name], open, caret: open ? "▾" : "▸",
+        moreLabel: "show all " + DOMAIN_TOTALS[name] + " →",
+        headStyle: "display:flex;align-items:center;gap:7px;padding:8px 6px;border-radius:3px;cursor:pointer;font-size:12.5px;font-weight:" +
+          (open ? "500" : "400") + ";color:var(--fg);background:" + (open ? "var(--panel2)" : "transparent"),
+        onToggle: () => this.setState({ openDomain: open ? null : name }),
+        packages: pkgs.map(x => ({
+          name: x.name, source: x.source === "module" ? "mod" : "sif",
+          vcount: x.versions.length + "v",
+          rowStyle: "display:flex;align-items:center;gap:7px;padding:6px 7px;border-radius:3px;cursor:pointer;font-size:11.5px;color:" +
+            (x.name === s.pkg ? "var(--fg)" : "var(--fg2)") + ";background:" + (x.name === s.pkg ? "var(--sel)" : "transparent") +
+            ";border-left:2px solid " + (x.name === s.pkg ? "var(--accent)" : "transparent"),
+          onPick: () => this.pick(x.name)
+        }))
+      };
+    });
+
+    const loadLine = isContainer
+      ? "singularity exec " + p.root + " " + p.bins[0]
+      : "module load " + p.name + "/" + v;
+
+    const manBody = PARA[p.para] || PARA.generic;
+    const man = {
+      nameLine: mn ? mn + " — " + p.blurb : "",
+      synopsis: p.synopsis,
+      description: manBody,
+      options: (p.options.length ? p.options : [["--help", "Print usage and exit."], ["--version", "Print the version string and exit."]])
+        .map(o => ({ flag: o[0], text: o[1] })),
+      seealso: p.seealso
+    };
+
+    const nameQ = s.reqName.trim().toLowerCase();
+    const hit = nameQ ? PKGS.find(x => x.name.includes(nameQ) || x.bins.some(b => b.toLowerCase() === nameQ)) : null;
+
+    return {
+      themeVars,
+      isCatalog: s.screen === "catalog", isRequest: s.screen === "request", isPublic: s.screen === "public", isAdmin: s.screen === "admin",
+      goCatalog: () => this.setState({ screen: "catalog" }), goRequest: () => this.setState({ screen: "request" }),
+      goPublic: () => this.setState({ screen: "public" }), goAdmin: () => this.setState({ screen: "admin" }),
+      tabCatalog: this.topTab(s.screen === "catalog"), tabRequest: this.topTab(s.screen === "request"),
+      tabPublic: this.topTab(s.screen === "public"), tabAdmin: this.topTab(s.screen === "admin"),
+      setDark: () => this.setState({ theme: "dark" }), setIdia: () => this.setState({ theme: "idia" }), setAmber: () => this.setState({ theme: "amber" }),
+      thDark: this.topTab(s.theme === "dark"), thIdia: this.topTab(s.theme === "idia"), thAmber: this.topTab(s.theme === "amber"),
+
+      query: s.query,
+      onQuery: e => this.setState({ query: e.target.value }),
+      clearQuery: () => this.setState({ query: "" }),
+      clearGlyph: q ? "✕" : "⌘K",
+      srcAll: () => this.setState({ srcFilter: "all" }), srcModule: () => this.setState({ srcFilter: "module" }), srcContainer: () => this.setState({ srcFilter: "container" }),
+      toggleMan: () => this.setState({ manOnly: !s.manOnly }),
+      fAll: this.btn(s.srcFilter === "all"), fModule: this.btn(s.srcFilter === "module"), fContainer: this.btn(s.srcFilter === "container"), fMan: this.btn(s.manOnly),
+
+      browsing: !q, searching: !!q,
+      showScope: !q && !!s.openDomain,
+      scopeLabel: s.openDomain ? "browsing " + s.openDomain : "",
+      clearAll: () => this.setState({ openDomain: null, query: "" }),
+      domains,
+      resultsLabel: results.length + " result" + (results.length === 1 ? "" : "s") + " for \"" + q + "\"",
+      results: results.map(r => ({
+        name: r.name, kind: r.kind, meta: r.meta, blurb: r.blurb,
+        rowStyle: "display:flex;flex-direction:column;gap:3px;padding:8px 8px;border-radius:3px;cursor:pointer;background:" +
+          (r.pkgName === s.pkg ? "var(--sel)" : "transparent") + ";border-left:2px solid " + (r.pkgName === s.pkg ? "var(--accent)" : "transparent"),
+        onPick: () => this.pick(r.pkgName)
+      })),
+      noResults: !!q && results.length === 0,
+      noResultsTitle: "No software matching \"" + q + "\"",
+      requestMissing: () => this.setState({ screen: "request", reqName: s.query.trim() }),
+
+      crumb: (p.domain + " / " + p.name + " / " + v),
+      pkg: { name: p.name, source: p.source, blurb: p.blurb },
+      versions: p.versions.map(x => ({
+        label: x, onPick: () => this.setState({ version: x, man: null }),
+        style: this.btn(x === v, "padding:4px 10px;font-size:11px")
+      })),
+      versionNote: p.versions.length > 1 ? "· newest first" : "· only version installed",
+      loadLine,
+      copyLoad: () => { this.setState({ copied: true }); setTimeout(() => this.setState({ copied: false }), 1400); },
+      copyLabel: s.copied ? "copied ✓" : "copy",
+
+      tabMan: () => this.setState({ tab: "man" }), tabBin: () => this.setState({ tab: "bin" }),
+      tabEnv: () => this.setState({ tab: "env" }), tabProv: () => this.setState({ tab: "prov" }),
+      sTabMan: this.secTab(s.tab === "man"), sTabBin: this.secTab(s.tab === "bin"),
+      sTabEnv: this.secTab(s.tab === "env"), sTabProv: this.secTab(s.tab === "prov"),
+      manTabLabel: "man pages (" + p.mans.length + ")", binTabLabel: "binaries (" + p.bins.length + ")",
+      onMan: s.tab === "man", onBin: s.tab === "bin", onEnv: s.tab === "env", onProv: s.tab === "prov",
+
+      manList: p.mans.map(m => ({
+        label: m + "(1)", onPick: () => this.setState({ man: m }),
+        style: "padding:6px 7px;border-radius:3px;cursor:pointer;font-size:11.5px;color:" + (m === mn ? "var(--fg)" : "var(--fg2)") +
+          ";background:" + (m === mn ? "var(--sel)" : "transparent") + ";font-weight:" + (m === mn ? "500" : "400")
+      })),
+      noMan: p.mans.length === 0,
+      manHeaderLine: mn ? mn.toUpperCase() + "(1) · rendered from roff · " + p.name + "/" + v : "no manual available",
+      man,
+
+      binaries: p.bins.map(b => ({
+        name: b, path: (isContainer ? p.root + " → /opt/bin/" + b : p.root + "/bin/" + b),
+        man: p.mans.includes(b) ? "yes" : "—",
+        nameStyle: p.mans.includes(b) ? "color:var(--accent)" : "color:var(--fg)",
+        manStyle: p.mans.includes(b) ? "color:var(--accent)" : "color:var(--dim)"
+      })),
+
+      runInteractive: isContainer ? "$ singularity exec " + p.root + " " + p.bins[0] : "$ module load " + p.name + "/" + v + " && " + p.bins[0],
+      sbatch: isContainer
+        ? "#!/bin/bash\n#SBATCH --job-name=" + p.name + "\n#SBATCH --cpus-per-task=8 --mem=32G --time=04:00:00\n\nsrun singularity exec " + p.root + " \\\n  " + p.bins[0] + " [args]"
+        : "#!/bin/bash\n#SBATCH --job-name=" + p.name + "\n#SBATCH --cpus-per-task=8 --mem=32G --time=04:00:00\n\nmodule load " + p.name + "/" + v + "\nsrun " + p.bins[0] + " [args]",
+      envVars: isContainer
+        ? [{ key: "SIF", val: p.root }, { key: "PATH (in container)", val: "/opt/bin:/usr/local/bin:/usr/bin" }, { key: "MANPATH (in container)", val: "/usr/local/share/man:/usr/share/man" }, { key: "BINDS", val: "/scratch, /idia, /cbio (site default)" }]
+        : [{ key: "PATH", val: p.root + "/bin" }, { key: "MANPATH", val: p.root + "/share/man" }, { key: "LD_LIBRARY_PATH", val: p.root + "/lib" }, { key: p.name.toUpperCase() + "_HOME", val: p.root }],
+
+      provRows: isContainer
+        ? [{ key: "record type", val: "singularity container" }, { key: "image", val: p.root },
+          { key: "digest", val: "sha256:4f1c9a…e73b" }, { key: "binaries from", val: "singularity exec … sh -c 'echo $PATH'" },
+          { key: "man pages from", val: "MANPATH walk inside image, roff → HTML" }, { key: "last scanned", val: "12 min ago (digest changed 4 days ago)" }]
+        : [{ key: "record type", val: "lua module" }, { key: "modulefile", val: p.root.replace(/\/[^/]+$/, "") + "/" + p.name + "/" + v + ".lua" },
+          { key: "prefix", val: p.root }, { key: "binaries from", val: "prepend_path(\"PATH\", …) → directory walk" },
+          { key: "man pages from", val: "prepend_path(\"MANPATH\", …) → man*/**, roff → HTML" }, { key: "last scanned", val: "12 min ago" }],
+
+      reqName: s.reqName,
+      onReqName: e => this.setState({ reqName: e.target.value }),
+      nameCheck: !nameQ ? "Checked against the catalogue as you type." : hit ? "⚠ " + hit.name + " already exists on the cluster — check it before requesting." : "✓ no match on the cluster — this looks like a genuine gap.",
+      nameCheckStyle: !nameQ ? "color:var(--dim)" : hit ? "color:var(--warn)" : "color:var(--accent)",
+      delAny: () => this.setState({ delivery: "any" }), delModule: () => this.setState({ delivery: "module" }), delContainer: () => this.setState({ delivery: "container" }),
+      dAny: this.btn(s.delivery === "any", "padding:7px 12px;font-size:11.5px"), dModule: this.btn(s.delivery === "module", "padding:7px 12px;font-size:11.5px"), dContainer: this.btn(s.delivery === "container", "padding:7px 12px;font-size:11.5px"),
+      toggleOss: () => this.setState({ oss: !s.oss }),
+      ossBox: "width:15px;height:15px;flex:none;border:1px solid " + (s.oss ? "var(--accent)" : "var(--line2)") + ";border-radius:3px;background:" +
+        (s.oss ? "var(--accent)" : "transparent") + ";color:var(--on-accent);font-size:10px;line-height:14px;text-align:center;margin-top:2px",
+      ossMark: s.oss ? "✓" : "",
+      submitStyle: "background:" + (s.oss ? "var(--accent)" : "var(--line)") + ";color:" + (s.oss ? "var(--code)" : "var(--dim)") +
+        ";border:0;border-radius:4px;padding:11px 17px;font-family:inherit;font-size:12.5px;font-weight:500;cursor:" + (s.oss ? "pointer" : "not-allowed"),
+      submitHint: s.oss ? "goes to the ilifu support queue" : "confirm the licence to submit",
+      myRequests: [
+        { status: "building", name: "salmon 1.10.3", when: "6 days ago", note: "Container build in progress — you'll be emailed when it lands.", badgeStyle: this.badge("var(--warn)") },
+        { status: "installed", name: "nextflow 24.04", when: "3 weeks ago", note: "Available as nextflow/24.04.4.", badgeStyle: this.badge("var(--accent)") },
+        { status: "declined", name: "idl 8.9", when: "2 months ago", note: "Commercial licence — bring your own via support@ilifu.ac.za.", badgeStyle: this.badge("var(--err)") }
+      ],
+
+      publicGroups: DOMAIN_ORDER.filter(d => d !== "Uncategorised").map(d => ({
+        name: d, count: DOMAIN_TOTALS[d] + " packages",
+        items: PKGS.filter(x => x.domain === d).map(x => x.name).concat(d === "Radio astronomy" ? ["kern", "meqtrees", "rfinder", "casacore"] : d === "Bioinformatics" ? ["bcftools", "star", "trimmomatic", "fastqc", "bismark"] : d === "ML & data science" ? ["dask", "scikit-learn", "keras"] : d === "Workflow & utilities" ? ["globus", "singularity", "parallel"] : ["cmake", "R", "intel-oneapi"])
+      })),
+
+      moduleRoots: [
+        { path: "/idia/software/modules", count: "412 modulefiles", status: "healthy", dot: "width:8px;height:8px;border-radius:50%;background:var(--accent)", statusStyle: "color:var(--accent)" },
+        { path: "/cbio/soft/modules", count: "288 modulefiles", status: "healthy", dot: "width:8px;height:8px;border-radius:50%;background:var(--accent)", statusStyle: "color:var(--accent)" },
+        { path: "/users/shared/modules", count: "—", status: "unreadable", dot: "width:8px;height:8px;border-radius:50%;background:var(--err)", statusStyle: "color:var(--err)" }
+      ],
+      containerRoots: [
+        { path: "/idia/software/containers", count: "96 .sif", status: "healthy", dot: "width:8px;height:8px;border-radius:50%;background:var(--accent)", statusStyle: "color:var(--accent)" },
+        { path: "/cbio/images", count: "212 .sif", status: "14 queued", dot: "width:8px;height:8px;border-radius:50%;background:var(--warn)", statusStyle: "color:var(--warn)" }
+      ],
+      rescan: () => { this.setState({ rescanned: true }); setTimeout(() => this.setState({ rescanned: false }), 1600); },
+      rescanLabel: s.rescanned ? "queued ✓" : "rescan all",
+      log: [
+        { t: "12:04:11", msg: "inotify: modulefile changed → casa/6.6.4.lua", style: "color:var(--fg2)" },
+        { t: "12:04:11", msg: "parsed prepend_path PATH(2) MANPATH(1)", style: "color:var(--fg2)" },
+        { t: "12:04:13", msg: "indexed 12 binaries, 6 man pages (roff → html)", style: "color:var(--accent)" },
+        { t: "12:04:40", msg: "new image /cbio/images/gatk-4.5.0.sif — digest changed", style: "color:var(--fg2)" },
+        { t: "12:05:02", msg: "singularity exec: resolved PATH inside image", style: "color:var(--fg2)" },
+        { t: "12:05:09", msg: "warning: /users/shared/modules not readable by scanner uid", style: "color:var(--warn)" }
+      ],
+      indexStats: [
+        { k: "packages", v: "1,412" }, { k: "versions", v: "3,806" }, { k: "binaries", v: "8,930" },
+        { k: "man pages", v: "4,271" }, { k: "index size", v: "218 MB" }, { k: "full rescan", v: "~19 min" }
+      ],
+      queue: [
+        { status: "new", name: "bwa-meth 0.2.7", who: "n.mokoena", badgeStyle: this.badge("var(--accent)") },
+        { status: "new", name: "casacore 3.5", who: "t.davids", badgeStyle: this.badge("var(--accent)") },
+        { status: "building", name: "salmon 1.10.3", who: "a.pillay", badgeStyle: this.badge("var(--warn)") }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

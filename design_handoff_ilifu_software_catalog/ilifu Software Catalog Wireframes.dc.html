@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet data-dc-atomics><meta name="design_doc_mode" content="canvas"><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Architects+Daughter&display=swap" rel="stylesheet"><style>
+body{margin:0;background:#eceae4;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace}
+.dv-turn{padding:40px 44px 32px;border-bottom:1px solid rgba(0,0,0,.08);scroll-margin-top:16px}
+.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 20px}
+.dv-tid{font:600 10px "JetBrains Mono",monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none}
+.dv-tname{font:500 13px/1.2 "JetBrains Mono",monospace;color:#1a1a1a}
+.dv-opts{display:flex;flex-wrap:wrap;gap:36px;align-items:flex-start}
+.dv-opt{flex:none;display:flex;flex-direction:column;gap:9px;scroll-margin-top:16px}
+.dv-oid{font:600 10.5px "JetBrains Mono",monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none}
+.dv-olabel{display:flex;align-items:baseline;gap:8px;font:400 11px/1.3 "JetBrains Mono",monospace;color:rgba(0,0,0,.55)}
+.dv-card{max-width:100%;background:#fff;border:1px solid rgba(0,0,0,.16);border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.06);overflow:hidden}
+.dv-opt:target .dv-oid{background:#2a78d6;color:#fff}
+.dv-next{margin:22px 0 0;font:12px/1.5 "JetBrains Mono",monospace;color:rgba(0,0,0,.5)}
+.row{display:flex;gap:20px;align-items:flex-start}
+.scr{width:660px;background:#fff;border:1.5px solid #1a1a1a;border-radius:5px;overflow:hidden;display:flex;flex-direction:column}
+.scr.sm{width:420px}
+.chrome{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1.5px solid #1a1a1a;background:#f3f2ee;font-size:10px;color:#666}
+.dot{width:8px;height:8px;border-radius:50%;border:1px solid #1a1a1a}
+.scrlabel{font:500 10px "JetBrains Mono",monospace;letter-spacing:.06em;text-transform:uppercase;color:#1a1a1a}
+.gb{background:repeating-linear-gradient(135deg,#e6e4de 0 5px,#f2f1ec 5px 10px);border:1px dashed #b6b3ab}
+.ph{height:9px;border-radius:2px;background:#dcdad3}
+.ann{font-family:"Architects Daughter",cursive;font-size:12.5px;line-height:1.35;color:#0a6b4f;border-left:2px solid #0a6b4f;padding:2px 0 2px 8px}
+.ann.be{color:#8a4b13;border-color:#8a4b13}
+.annwrap{display:flex;flex-direction:column;gap:8px;width:280px;padding-top:26px}
+.btn{border:1.2px solid #1a1a1a;border-radius:3px;padding:6px 10px;font:500 11px "JetBrains Mono",monospace;background:#fff}
+.btn.pri{background:#1a1a1a;color:#fff}
+.tag{border:1px solid #999;border-radius:2px;padding:1px 5px;font-size:9.5px;color:#444}
+.hd{font:500 11px "JetBrains Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:#777}
+</style></helmet>
+
+<section class="dv-turn" id="t2">
+<div class="dv-thd"><a class="dv-tid" href="#t2">2</a><span class="dv-tname"><a class="dv-oid" href="#1a">1a</a> + domain browse — three ways to fold it in · plus the request form</span></div>
+<div class="dv-opts">
+
+<div class="dv-opt" id="2a">
+<div class="dv-olabel"><a class="dv-oid" href="#2a">2a</a>Domains live in the left pane — it browses until you type</div>
+<div class="row">
+<div class="dv-card">
+<div class="scr">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span>ilifu.ac.za/software</span><span style="margin-left:auto" class="scrlabel">authed · idle (no query)</span></div>
+<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #ddd">
+<span style="font-weight:700;font-size:13px">ilifu&nbsp;/&nbsp;software</span>
+<div style="margin-left:auto;display:flex;gap:8px;align-items:center"><span class="tag">request software</span><span class="tag">docs</span><div style="width:22px;height:22px;border-radius:50%;border:1.2px solid #1a1a1a"></div></div>
+</div>
+<div style="display:flex;min-height:430px">
+  <div style="width:300px;border-right:1px solid #ddd;display:flex;flex-direction:column">
+    <div style="padding:12px;border-bottom:1px solid #eee;display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;align-items:center;gap:6px;border:1.2px solid #1a1a1a;border-radius:3px;padding:7px 9px;font-size:12px"><span style="color:#0a6b4f">&#9655;</span><span style="color:#aaa">search software, binaries, man…</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="tag" style="border-color:#1a1a1a;background:#f0efea">all sources</span><span class="tag">module</span><span class="tag">container</span><span class="tag">has man</span></div>
+    </div>
+    <div style="padding:10px 12px;display:flex;flex-direction:column;gap:3px">
+      <div class="hd" style="margin-bottom:4px">browse by domain</div>
+      <div style="border:1.2px solid #1a1a1a;background:#f6f5f1;border-radius:3px;padding:7px 9px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="color:#0a6b4f">&#9662;</span><span style="font-weight:700">Radio astronomy</span><span style="margin-left:auto;font-size:10px;color:#777">214</span></div>
+        <div style="display:flex;flex-direction:column;gap:5px;padding-left:14px;font-size:11px;color:#444">
+          <div style="display:flex;gap:6px"><span>casa</span><span class="tag" style="margin-left:auto">4 v</span></div>
+          <div style="display:flex;gap:6px"><span>carta</span><span class="tag" style="margin-left:auto">2 v</span></div>
+          <div style="display:flex;gap:6px"><span>wsclean</span><span class="tag" style="margin-left:auto">2 v</span></div>
+          <div style="display:flex;gap:6px"><span>aoflagger</span><span class="tag" style="margin-left:auto">1 v</span></div>
+          <div style="color:#0a6b4f;font-size:10.5px">show all 214 →</div>
+        </div>
+      </div>
+      <div style="padding:8px 9px;display:flex;align-items:center;gap:6px;font-size:12px;border-bottom:1px solid #f0f0f0"><span style="color:#999">&#9656;</span><span>Bioinformatics</span><span style="margin-left:auto;font-size:10px;color:#777">386</span></div>
+      <div style="padding:8px 9px;display:flex;align-items:center;gap:6px;font-size:12px;border-bottom:1px solid #f0f0f0"><span style="color:#999">&#9656;</span><span>Languages &amp; compilers</span><span style="margin-left:auto;font-size:10px;color:#777">97</span></div>
+      <div style="padding:8px 9px;display:flex;align-items:center;gap:6px;font-size:12px;border-bottom:1px solid #f0f0f0"><span style="color:#999">&#9656;</span><span>ML &amp; data science</span><span style="margin-left:auto;font-size:10px;color:#777">128</span></div>
+      <div style="padding:8px 9px;display:flex;align-items:center;gap:6px;font-size:12px;border-bottom:1px solid #f0f0f0"><span style="color:#999">&#9656;</span><span>Workflow &amp; utilities</span><span style="margin-left:auto;font-size:10px;color:#777">241</span></div>
+      <div style="padding:8px 9px;display:flex;align-items:center;gap:6px;font-size:12px;color:#888"><span>&#9656;</span><span>Uncategorised</span><span style="margin-left:auto;font-size:10px">146</span></div>
+    </div>
+  </div>
+  <div style="flex:1;display:flex;flex-direction:column">
+    <div style="padding:12px 14px;border-bottom:1px solid #eee;display:flex;flex-direction:column;gap:9px">
+      <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:16px;font-weight:700">casa</span><span class="tag">module</span><span class="tag">container ×1</span><span style="margin-left:auto"><span class="btn" style="font-size:10px">copy load line</span></span></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;white-space:nowrap">
+        <span class="hd">version</span><span class="btn pri" style="padding:3px 8px;font-size:10.5px">6.6.4</span><span class="btn" style="padding:3px 8px;font-size:10.5px">6.5.0</span><span class="btn" style="padding:3px 8px;font-size:10.5px">6.4.1</span><span class="btn" style="padding:3px 8px;font-size:10.5px">5.8.0</span>
+      </div>
+      <div style="background:#1a1a1a;color:#e8e6df;border-radius:3px;padding:8px 10px;font-size:11px">$ module load casa/6.6.4</div>
+    </div>
+    <div style="display:flex;gap:14px;padding:9px 14px;border-bottom:1px solid #eee;font-size:11px;white-space:nowrap">
+      <span style="font-weight:700;border-bottom:2px solid #1a1a1a;padding-bottom:5px">man pages (6)</span><span style="color:#888">binaries (12)</span><span style="color:#888">environment</span><span style="color:#888">provenance</span>
+    </div>
+    <div style="flex:1;display:flex">
+      <div style="width:130px;border-right:1px solid #f0f0f0;padding:10px;display:flex;flex-direction:column;gap:7px;font-size:11px">
+        <span style="font-weight:700">casa(1)</span><span style="color:#777">casaviewer(1)</span><span style="color:#777">casaplotms(1)</span><span style="color:#777">mstransform(1)</span><div class="ph" style="width:70%"></div><div class="ph" style="width:52%"></div>
+      </div>
+      <div style="flex:1;padding:12px;display:flex;flex-direction:column;gap:9px">
+        <div style="display:flex;align-items:center;gap:8px;font-size:10px;color:#999"><span>CASA(1) — rendered from roff</span><span style="margin-left:auto;border:1px solid #ddd;border-radius:2px;padding:2px 5px;color:#666">find in page</span><span style="color:#0a6b4f">raw ↗</span></div>
+        <div style="font-weight:700;font-size:11.5px">NAME</div>
+        <div style="font-size:11px;color:#444;padding-left:14px">casa — Common Astronomy Software Applications</div>
+        <div style="font-weight:700;font-size:11.5px">SYNOPSIS</div>
+        <div style="padding-left:14px;display:flex;flex-direction:column;gap:5px"><div class="ph" style="width:78%"></div><div class="ph" style="width:58%"></div></div>
+        <div style="font-weight:700;font-size:11.5px">OPTIONS</div>
+        <div style="padding-left:14px;display:flex;flex-direction:column;gap:5px"><div class="ph"></div><div class="ph" style="width:88%"></div><div class="ph" style="width:94%"></div><div class="ph" style="width:70%"></div></div>
+        <div style="font-weight:700;font-size:11.5px">SEE ALSO</div><div style="padding-left:14px;font-size:11px;color:#0a6b4f">casaviewer(1), mstransform(1)</div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+<div class="annwrap">
+<sc-if value="{{ showAnnotations }}" hint-placeholder-val="{{ true }}">
+<div class="ann">One pane, two modes: with no query it's the domain tree from <a class="dv-oid" href="#1c">1c</a>; the moment you type it becomes the match list from <a class="dv-oid" href="#1a">1a</a>. No extra navigation, no separate landing page.</div>
+<div class="ann">Expanding a domain reveals its packages inline with version counts — browsing and picking happen in the same column, detail always stays on the right.</div>
+<div class="ann">A crumb ("in Radio astronomy · clear") appears above matches when a domain is active, so search can be scoped to a domain instead of replacing it.</div>
+<div class="ann">Man pages are roff → HTML so terms highlight and SEE ALSO cross-links are clickable; "raw ↗" still serves the original for purists.</div>
+</sc-if>
+<sc-if value="{{ showBackendNotes }}" hint-placeholder-val="{{ true }}">
+<div class="ann be">GET /api/domains (counts, cached) + GET /api/search?q=&amp;domain=&amp;source=&amp;has_man=. Domain is just another facet, so one endpoint serves browse and search.</div>
+<div class="ann be">roff → HTML at index time (mandoc -T html or groff), sanitised and stored; man text also feeds the search index.</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="2b">
+<div class="dv-olabel"><a class="dv-oid" href="#2b">2b</a>Domains as a filter rail — third column, always visible</div>
+<div class="row">
+<div class="dv-card">
+<div class="scr">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span>ilifu.ac.za/software?domain=bio</span><span style="margin-left:auto" class="scrlabel">authed · scoped</span></div>
+<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #ddd">
+<span style="font-weight:700;font-size:13px">ilifu&nbsp;/&nbsp;software</span>
+<div style="margin-left:auto;display:flex;align-items:center;gap:6px;border:1.2px solid #1a1a1a;border-radius:3px;padding:6px 9px;font-size:11px;width:250px"><span style="color:#0a6b4f">&#9655;</span><span style="color:#333">bwa</span><span style="width:1px;height:12px;background:#1a1a1a"></span></div>
+<span class="tag">request software</span><div style="width:22px;height:22px;border-radius:50%;border:1.2px solid #1a1a1a"></div>
+</div>
+<div style="display:flex;min-height:410px">
+  <div style="width:140px;border-right:1px solid #ddd;padding:11px 10px;display:flex;flex-direction:column;gap:4px">
+    <div class="hd" style="margin-bottom:3px">domain</div>
+    <div style="font-size:10.5px;padding:5px 6px;border-radius:2px;color:#666">All (1,412)</div>
+    <div style="font-size:10.5px;padding:5px 6px;border-radius:2px;color:#666">Radio astro (214)</div>
+    <div style="font-size:10.5px;padding:5px 6px;border-radius:2px;background:#1a1a1a;color:#fff;font-weight:700">Bioinformatics (386)</div>
+    <div style="font-size:10.5px;padding:5px 6px;color:#666">Languages (97)</div>
+    <div style="font-size:10.5px;padding:5px 6px;color:#666">ML &amp; data (128)</div>
+    <div style="font-size:10.5px;padding:5px 6px;color:#666">Workflow (241)</div>
+    <div style="font-size:10.5px;padding:5px 6px;color:#888">Uncategorised (146)</div>
+    <div style="border-top:1px solid #eee;margin-top:6px;padding-top:8px;display:flex;flex-direction:column;gap:4px">
+      <div class="hd" style="margin-bottom:3px">source</div>
+      <div style="font-size:10.5px;color:#666">module (912)</div><div style="font-size:10.5px;color:#666">container (500)</div>
+      <div class="hd" style="margin:6px 0 3px">docs</div><div style="font-size:10.5px;color:#666">has man page</div>
+    </div>
+  </div>
+  <div style="width:220px;border-right:1px solid #ddd;display:flex;flex-direction:column">
+    <div style="padding:9px 11px;border-bottom:1px solid #eee;display:flex;align-items:center;gap:6px;font-size:10px;color:#666"><span>7 in Bioinformatics</span><span style="margin-left:auto;color:#0a6b4f">clear</span></div>
+    <div style="padding:8px 11px;display:flex;flex-direction:column;gap:2px">
+      <div style="border:1.2px solid #1a1a1a;background:#f6f5f1;border-radius:3px;padding:7px 8px;display:flex;flex-direction:column;gap:3px"><div style="display:flex;gap:5px;align-items:baseline"><span style="font-weight:700;font-size:12px">bwa</span><span class="tag">module</span></div><div style="font-size:10px;color:#666">Burrows-Wheeler Aligner</div></div>
+      <div style="padding:7px 8px;border-bottom:1px solid #f0f0f0;display:flex;gap:5px;align-items:baseline"><span style="font-size:11.5px">bwa-mem2</span><span class="tag">container</span></div>
+      <div style="padding:7px 8px;border-bottom:1px solid #f0f0f0;display:flex;gap:5px;align-items:baseline"><span style="font-size:11.5px">bwakit</span><span class="tag">module</span></div>
+      <div style="padding:7px 8px;border-bottom:1px solid #f0f0f0;display:flex;gap:5px;align-items:baseline"><span style="font-size:11.5px;color:#555">bwameth</span><span class="tag">binary</span></div>
+      <div style="padding:7px 8px"><div class="ph" style="width:55%"></div></div>
+      <div style="padding:7px 8px"><div class="ph" style="width:70%"></div></div>
+    </div>
+  </div>
+  <div style="flex:1;display:flex;flex-direction:column">
+    <div style="padding:11px 13px;border-bottom:1px solid #eee;display:flex;flex-direction:column;gap:8px">
+      <div style="font-size:10px;color:#888">Bioinformatics / bwa</div>
+      <div style="display:flex;align-items:baseline;gap:7px"><span style="font-size:15px;font-weight:700">bwa</span><span class="tag">module</span></div>
+      <div style="display:flex;gap:5px;align-items:center;white-space:nowrap"><span class="hd">version</span><span class="btn pri" style="padding:3px 7px;font-size:10px">0.7.18</span><span class="btn" style="padding:3px 7px;font-size:10px">0.7.17</span></div>
+      <div style="background:#1a1a1a;color:#e8e6df;border-radius:3px;padding:7px 9px;font-size:10.5px">$ module load bwa/0.7.18</div>
+    </div>
+    <div style="display:flex;gap:12px;padding:8px 13px;border-bottom:1px solid #eee;font-size:10.5px;white-space:nowrap"><span style="font-weight:700;border-bottom:2px solid #1a1a1a;padding-bottom:5px">man (1)</span><span style="color:#888">binaries (3)</span><span style="color:#888">env</span><span style="color:#888">provenance</span></div>
+    <div style="padding:11px 13px;display:flex;flex-direction:column;gap:8px">
+      <div style="font-size:10px;color:#999">BWA(1) — rendered from roff</div>
+      <div style="font-weight:700;font-size:11px">NAME</div><div style="font-size:10.5px;color:#444;padding-left:12px">bwa — Burrows-Wheeler Alignment tool</div>
+      <div style="font-weight:700;font-size:11px">SYNOPSIS</div><div style="padding-left:12px;display:flex;flex-direction:column;gap:4px"><div class="ph" style="width:80%"></div><div class="ph" style="width:62%"></div></div>
+      <div style="font-weight:700;font-size:11px">DESCRIPTION</div><div style="padding-left:12px;display:flex;flex-direction:column;gap:4px"><div class="ph"></div><div class="ph" style="width:92%"></div><div class="ph" style="width:75%"></div><div class="ph" style="width:85%"></div></div>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+<div class="annwrap">
+<sc-if value="{{ showAnnotations }}" hint-placeholder-val="{{ true }}">
+<div class="ann">Domain becomes a permanent facet rail alongside source and docs — most legible model, and the scope is always visible rather than implied by mode.</div>
+<div class="ann">Costs a third column: on a laptop the man pane gets tight, so the rail collapses to a dropdown under ~1100px.</div>
+<div class="ann">Search box moves to the header since the left column is no longer the search column. Every state is a URL (?domain=&amp;q=) — shareable in a support ticket.</div>
+</sc-if>
+<sc-if value="{{ showBackendNotes }}" hint-placeholder-val="{{ true }}">
+<div class="ann be">Facet counts should come back with the search response (single aggregate query) so numbers reflect the current query, not global totals.</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="2c">
+<div class="dv-olabel"><a class="dv-oid" href="#2c">2c</a>Request software form (logged-in only) + entry point</div>
+<div class="row">
+<div class="dv-card">
+<div class="scr sm">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span>/software/request</span><span style="margin-left:auto" class="scrlabel">authed only</span></div>
+<div style="padding:15px;display:flex;flex-direction:column;gap:13px">
+  <div style="font-size:10px;color:#888">software / <span style="color:#1a1a1a">request</span></div>
+  <div style="font-size:14px;font-weight:700">Request software</div>
+  <div style="border:1.2px solid #8a4b13;border-radius:3px;padding:9px 10px;font-size:10.5px;line-height:1.55;color:#5c3410;background:#fdf8f2">Only <b>free / open-source</b> software can be requested. Licensed or commercial packages must be arranged with ilifu support and your own licence.</div>
+  <div style="display:flex;flex-direction:column;gap:5px">
+    <div class="hd">Software name *</div>
+    <div style="border:1.2px solid #1a1a1a;border-radius:3px;padding:7px 9px;font-size:11px;color:#333">bwa-meth<span style="margin-left:6px;color:#0a6b4f;font-size:10px">— no match on cluster ✓</span></div>
+    <div style="font-size:9.5px;color:#999">Checked against the catalogue as you type — tells you if it already exists.</div>
+  </div>
+  <div style="display:flex;gap:9px">
+    <div style="flex:1;display:flex;flex-direction:column;gap:5px"><div class="hd">Version *</div><div style="border:1.2px solid #1a1a1a;border-radius:3px;padding:7px 9px;font-size:11px;color:#333">0.2.7</div></div>
+    <div style="flex:1;display:flex;flex-direction:column;gap:5px"><div class="hd">Licence</div><div style="border:1px solid #bbb;border-radius:3px;padding:7px 9px;font-size:11px;color:#666">MIT &#9662;</div></div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:5px">
+    <div class="hd">Where can it be obtained? *</div>
+    <div style="border:1.2px solid #1a1a1a;border-radius:3px;padding:7px 9px;font-size:10.5px;color:#333">https://github.com/brentp/bwa-meth</div>
+    <div style="font-size:9.5px;color:#999">Repo, release tarball, conda/PyPI package, or a container registry ref.</div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:5px">
+    <div class="hd">Preferred delivery</div>
+    <div style="display:flex;gap:6px"><span class="btn pri" style="font-size:10px">no preference</span><span class="btn" style="font-size:10px">module</span><span class="btn" style="font-size:10px">container</span></div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:5px">
+    <div class="hd">What do you need it for?</div>
+    <div class="gb" style="height:52px;border-radius:3px"></div>
+    <div style="font-size:9.5px;color:#999">Project / research group helps us prioritise and pick a build target.</div>
+  </div>
+  <div style="display:flex;align-items:center;gap:7px;font-size:10.5px;color:#444"><span style="width:12px;height:12px;border:1.2px solid #1a1a1a;border-radius:2px;display:inline-block"></span><span>I confirm this software is free and openly licensed</span></div>
+  <div style="display:flex;gap:8px;align-items:center"><span class="btn pri">Submit request</span><span class="btn">Cancel</span><span style="margin-left:auto;font-size:9.5px;color:#999">goes to ilifu support queue</span></div>
+</div>
+</div>
+</div>
+<div class="dv-card">
+<div class="scr sm">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span style="margin-left:auto" class="scrlabel">no results → request</span></div>
+<div style="padding:15px;display:flex;flex-direction:column;gap:14px;min-height:250px">
+  <div style="display:flex;align-items:center;gap:6px;border:1.2px solid #1a1a1a;border-radius:3px;padding:7px 9px;font-size:12px"><span style="color:#0a6b4f">&#9655;</span><span style="color:#333">bwa-meth</span></div>
+  <div style="border:1px dashed #bbb;border-radius:4px;padding:14px;display:flex;flex-direction:column;gap:9px;align-items:flex-start">
+    <div style="font-size:12px;font-weight:700">No software matching "bwa-meth"</div>
+    <div style="font-size:10.5px;color:#666;line-height:1.55">Nothing in the modules or containers we scan provides this binary. If it's free and open source, we can look at installing it.</div>
+    <span class="btn pri" style="font-size:10.5px">Request bwa-meth →</span>
+    <div style="font-size:10px;color:#888">Did you mean: <span style="color:#0a6b4f">bwa</span> · <span style="color:#0a6b4f">bwa-mem2</span> · <span style="color:#0a6b4f">bismark</span></div>
+  </div>
+  <div style="border-top:1px solid #eee;padding-top:11px;display:flex;flex-direction:column;gap:7px">
+    <div class="hd">your requests</div>
+    <div style="display:flex;align-items:center;gap:7px;font-size:10.5px"><span class="tag" style="border-color:#c99a1e;color:#8a6a10">building</span><span>salmon 1.10.3</span><span style="margin-left:auto;color:#999;font-size:9.5px">6 days ago</span></div>
+    <div style="display:flex;align-items:center;gap:7px;font-size:10.5px"><span class="tag" style="border-color:#0a6b4f;color:#0a6b4f">installed</span><span>nextflow 24.04</span><span style="margin-left:auto;color:#999;font-size:9.5px">3 weeks ago</span></div>
+    <div style="display:flex;align-items:center;gap:7px;font-size:10.5px"><span class="tag">declined</span><span>idl 8.9</span><span style="margin-left:auto;color:#999;font-size:9.5px">licensed — see note</span></div>
+  </div>
+</div>
+</div>
+</div>
+<div class="annwrap">
+<sc-if value="{{ showAnnotations }}" hint-placeholder-val="{{ true }}">
+<div class="ann">Request lives behind login, so every request carries a real identity and research group — no anonymous noise, and you can reply to the person.</div>
+<div class="ann">Name field checks the catalogue live: the commonest "request" is software that already exists under another name.</div>
+<div class="ann">The open-source rule is stated twice — as a notice and as a checkbox you must tick — so a declined licensed request is never a surprise.</div>
+<div class="ann">Best entry point is the empty search result, not a nav item: the moment of "it's not here" is exactly when someone will ask for it. "Your requests" with status closes the loop.</div>
+</sc-if>
+<sc-if value="{{ showBackendNotes }}" hint-placeholder-val="{{ true }}">
+<div class="ann be">Model: SoftwareRequest(user, name, version, source_url, licence, delivery_pref, justification, status, admin_note). Status enum: new / accepted / building / installed / declined; on installed, link to the catalogue entry the scanner created.</div>
+<div class="ann be">POST /api/requests (django-ninja schema does URL + required-field validation); notify support by email/Slack webhook on create.</div>
+<div class="ann be">Live "already exists?" check reuses the same search endpoint with a fuzzy/trigram match, debounced.</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Try next: "go with <a class="dv-oid" href="#2a">2a</a> and show the mobile layout" · "make <a class="dv-oid" href="#2a">2a</a>'s domain tree collapsible into <a class="dv-oid" href="#2b">2b</a>'s rail on wide screens" · "show the admin view of incoming requests" · "build <a class="dv-oid" href="#2a">2a</a> at higher fidelity"</p>
+</section>
+
+<section class="dv-turn" id="t1">
+<div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">ilifu software catalog — four IA / interaction directions</span></div>
+<div class="dv-opts">
+
+<div class="dv-opt" id="1a">
+<div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Two-pane browser — man-page reader on the right</div>
+<div class="row">
+<div class="dv-card">
+<div class="scr">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span>ilifu.ac.za/software</span><span style="margin-left:auto" class="scrlabel">authed · catalog</span></div>
+<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #ddd">
+<span style="font-weight:700;font-size:13px">ilifu&nbsp;/&nbsp;software</span>
+<div style="margin-left:auto;display:flex;gap:8px;align-items:center"><span class="tag">docs</span><span class="tag">support</span><div style="width:22px;height:22px;border-radius:50%;border:1.2px solid #1a1a1a"></div></div>
+</div>
+<div style="display:flex;gap:0;min-height:430px">
+  <div style="width:300px;border-right:1px solid #ddd;display:flex;flex-direction:column">
+    <div style="padding:12px;border-bottom:1px solid #eee;display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;align-items:center;gap:6px;border:1.2px solid #1a1a1a;border-radius:3px;padding:7px 9px;font-size:12px"><span style="color:#0a6b4f">&#9655;</span><span style="color:#333">blast</span><span style="width:1px;height:13px;background:#1a1a1a;margin-left:1px"></span><span style="margin-left:auto;color:#999;font-size:10px">142 results</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="tag" style="border-color:#1a1a1a;background:#f0efea">all sources</span><span class="tag">module</span><span class="tag">container</span><span class="tag">has man</span></div>
+    </div>
+    <div style="padding:10px 12px;display:flex;flex-direction:column;gap:2px">
+      <div class="hd" style="margin-bottom:4px">matches</div>
+      <div style="border:1.2px solid #1a1a1a;background:#f6f5f1;border-radius:3px;padding:8px 9px;display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:700;font-size:12.5px">blast</span><span class="tag">module</span><span style="margin-left:auto;font-size:10px;color:#666">4 versions</span></div>
+        <div style="font-size:10.5px;color:#666">Basic Local Alignment Search Tool</div>
+      </div>
+      <div style="padding:8px 9px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid #f0f0f0">
+        <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:500;font-size:12px">blastn</span><span class="tag">binary</span><span style="margin-left:auto;font-size:10px;color:#999">in blast/2.15.0</span></div>
+      </div>
+      <div style="padding:8px 9px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid #f0f0f0">
+        <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:500;font-size:12px">rmblastn</span><span class="tag">container</span><span style="margin-left:auto;font-size:10px;color:#999">repeatmasker.sif</span></div>
+      </div>
+      <div style="padding:8px 9px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid #f0f0f0">
+        <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:500;font-size:12px">magicblast</span><span class="tag">module</span><span style="margin-left:auto;font-size:10px;color:#999">2 versions</span></div>
+      </div>
+      <div style="padding:8px 9px"><div class="ph" style="width:60%"></div></div>
+      <div style="padding:8px 9px"><div class="ph" style="width:45%"></div></div>
+      <div style="padding:8px 9px"><div class="ph" style="width:70%"></div></div>
+    </div>
+  </div>
+  <div style="flex:1;display:flex;flex-direction:column">
+    <div style="padding:12px 14px;border-bottom:1px solid #eee;display:flex;flex-direction:column;gap:9px">
+      <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:16px;font-weight:700">blast</span><span class="tag">module</span><span style="margin-left:auto"><span class="btn" style="font-size:10px">copy load line</span></span></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <span class="hd">version</span>
+        <span class="btn pri" style="padding:3px 8px;font-size:10.5px">2.15.0</span>
+        <span class="btn" style="padding:3px 8px;font-size:10.5px">2.14.1</span>
+        <span class="btn" style="padding:3px 8px;font-size:10.5px">2.12.0</span>
+        <span class="btn" style="padding:3px 8px;font-size:10.5px">2.9.0</span>
+      </div>
+      <div style="background:#1a1a1a;color:#e8e6df;border-radius:3px;padding:8px 10px;font-size:11px">$ module load blast/2.15.0</div>
+    </div>
+    <div style="display:flex;gap:14px;padding:9px 14px;border-bottom:1px solid #eee;font-size:11px;white-space:nowrap">
+      <span style="font-weight:700;border-bottom:2px solid #1a1a1a;padding-bottom:5px">man pages (17)</span><span style="color:#888">binaries (31)</span><span style="color:#888">environment</span><span style="color:#888">provenance</span>
+    </div>
+    <div style="flex:1;display:flex">
+      <div style="width:130px;border-right:1px solid #f0f0f0;padding:10px;display:flex;flex-direction:column;gap:7px;font-size:11px">
+        <span style="font-weight:700">blastn(1)</span><span style="color:#777">blastp(1)</span><span style="color:#777">blastx(1)</span><span style="color:#777">makeblastdb(1)</span><span style="color:#777">blastdbcmd(1)</span><div class="ph" style="width:70%"></div><div class="ph" style="width:55%"></div>
+      </div>
+      <div style="flex:1;padding:12px;display:flex;flex-direction:column;gap:9px">
+        <div style="font-size:11px;color:#999">BLASTN(1)&nbsp;&nbsp;&nbsp;&nbsp;User Commands&nbsp;&nbsp;&nbsp;&nbsp;BLASTN(1)</div>
+        <div style="font-weight:700;font-size:11.5px">NAME</div>
+        <div style="font-size:11px;color:#444;padding-left:14px">blastn — nucleotide-nucleotide BLAST</div>
+        <div style="font-weight:700;font-size:11.5px">SYNOPSIS</div>
+        <div style="padding-left:14px;display:flex;flex-direction:column;gap:5px"><div class="ph" style="width:82%"></div><div class="ph" style="width:64%"></div></div>
+        <div style="font-weight:700;font-size:11.5px">DESCRIPTION</div>
+        <div style="padding-left:14px;display:flex;flex-direction:column;gap:5px"><div class="ph"></div><div class="ph"></div><div class="ph" style="width:90%"></div><div class="ph" style="width:72%"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+<div class="annwrap">
+<sc-if value="{{ showAnnotations }}" hint-placeholder-val="{{ true }}">
+<div class="ann">Search is a normal text field with live results — no command syntax. Facets replace flags.</div>
+<div class="ann">Results mix three record types: package, binary, container. Binaries are what people actually search for ("I need blastn"), so they rank as first-class hits.</div>
+<div class="ann">Version is a pill row, not a dropdown — you can see at a glance what's installed. Selecting one re-renders the man list + load line.</div>
+<div class="ann">Man page renders in-app (roff → HTML) rather than linking out, so search terms can be highlighted.</div>
+</sc-if>
+<sc-if value="{{ showBackendNotes }}" hint-placeholder-val="{{ true }}">
+<div class="ann be">API: GET /api/search?q=&amp;source=&amp;has_man= → django-ninja, paginated. GET /api/pkg/{slug}/versions, GET /api/man/{id}.</div>
+<div class="ann be">"provenance" tab exposes where the record came from (modulefile path / .sif digest + last scan time) — cheap trust-builder for expert users.</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="1b">
+<div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Search-first — one field, results expand in place</div>
+<div class="row">
+<div class="dv-card">
+<div class="scr">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span>ilifu.ac.za/software</span><span style="margin-left:auto" class="scrlabel">authed · empty state</span></div>
+<div style="padding:44px 60px;display:flex;flex-direction:column;gap:16px;align-items:center;min-height:170px;justify-content:center;border-bottom:1px solid #ddd">
+  <div style="font-size:11px;color:#777;letter-spacing:.1em">ILIFU SOFTWARE — 1,412 packages · 8,930 binaries</div>
+  <div style="width:100%;display:flex;align-items:center;gap:8px;border:1.5px solid #1a1a1a;border-radius:4px;padding:12px 14px;font-size:15px">
+    <span style="color:#0a6b4f">&#9655;</span><span style="color:#aaa">search software, binaries or man pages…</span><span style="margin-left:auto;font-size:10px;color:#999">&#8984;K</span>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+    <span class="tag">casa</span><span class="tag">samtools</span><span class="tag">nextflow</span><span class="tag">gatk</span><span class="tag">wsclean</span><span class="tag">python</span>
+    <span class="tag" style="border-style:dashed">recently updated →</span>
+  </div>
+</div>
+<div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-height:290px">
+  <div class="hd">results for "samtools"</div>
+  <div style="border:1.2px solid #1a1a1a;border-radius:4px">
+    <div style="padding:10px 12px;display:flex;align-items:center;gap:8px;background:#f6f5f1;border-bottom:1px solid #ddd">
+      <span style="font-weight:700;font-size:13px">samtools</span><span class="tag">module</span><span class="tag">container ×2</span>
+      <span style="margin-left:auto;font-size:10px;color:#666">&#9660; collapse</span>
+    </div>
+    <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+      <div style="display:grid;grid-template-columns:90px 1fr 150px 90px;gap:8px;font-size:10px;color:#888"><span>VERSION</span><span>PROVIDED BY</span><span>BINARIES</span><span>MAN</span></div>
+      <div style="display:grid;grid-template-columns:90px 1fr 150px 90px;gap:8px;font-size:11px;align-items:center;padding:5px 0;border-top:1px solid #f0f0f0"><span style="font-weight:700">1.20</span><span style="color:#555">module: samtools/1.20</span><span style="color:#555">samtools</span><span style="color:#0a6b4f">samtools(1) →</span></div>
+      <div style="display:grid;grid-template-columns:90px 1fr 150px 90px;gap:8px;font-size:11px;align-items:center;padding:5px 0;border-top:1px solid #f0f0f0"><span style="font-weight:700">1.17</span><span style="color:#555">bio-tools_1.17.sif</span><span style="color:#555">samtools, bcftools</span><span style="color:#0a6b4f">samtools(1) →</span></div>
+      <div style="display:grid;grid-template-columns:90px 1fr 150px 90px;gap:8px;font-size:11px;align-items:center;padding:5px 0;border-top:1px solid #f0f0f0"><span style="font-weight:700">1.9</span><span style="color:#555">module: samtools/1.9</span><span style="color:#555">samtools</span><span style="color:#bbb">none found</span></div>
+      <div style="background:#1a1a1a;color:#e8e6df;border-radius:3px;padding:7px 9px;font-size:10.5px;margin-top:4px">$ singularity exec /idia/software/containers/bio-tools_1.17.sif samtools --version</div>
+    </div>
+  </div>
+  <div style="border:1px solid #ddd;border-radius:4px;padding:10px 12px;display:flex;align-items:center;gap:8px"><span style="font-weight:500;font-size:12px">bcftools</span><span class="tag">container</span><span style="margin-left:auto;font-size:10px;color:#999">3 versions · 1 man page</span></div>
+  <div style="border:1px solid #ddd;border-radius:4px;padding:10px 12px;display:flex;align-items:center;gap:8px"><span style="font-weight:500;font-size:12px">htslib</span><span class="tag">module</span><span style="margin-left:auto;font-size:10px;color:#999">2 versions</span></div>
+  <div style="border:1px solid #eee;border-radius:4px;padding:10px 12px"><div class="ph" style="width:35%"></div></div>
+</div>
+</div>
+</div>
+<div class="dv-card">
+<div class="scr sm">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span style="margin-left:auto" class="scrlabel">man slide-over</span></div>
+<div style="background:rgba(0,0,0,.25);padding:0 0 0 40px;min-height:520px;display:flex">
+  <div style="flex:1;background:#fff;border-left:1.5px solid #1a1a1a;display:flex;flex-direction:column">
+    <div style="padding:10px 12px;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px"><span style="font-weight:700;font-size:12px">samtools(1)</span><span class="tag">v1.20</span><span style="margin-left:auto;font-size:12px">✕</span></div>
+    <div style="padding:9px 12px;border-bottom:1px solid #eee;display:flex;align-items:center;gap:6px;font-size:10.5px"><span style="border:1px solid #ccc;border-radius:2px;padding:3px 6px;color:#888">find in page</span><span style="margin-left:auto;color:#0a6b4f">open raw ↗</span></div>
+    <div style="padding:12px;display:flex;flex-direction:column;gap:8px;font-size:10.5px">
+      <div style="color:#999">SAMTOOLS(1)&nbsp;&nbsp;Bioinformatics&nbsp;&nbsp;SAMTOOLS(1)</div>
+      <div style="font-weight:700">NAME</div><div style="padding-left:12px;color:#444">samtools — utilities for SAM/BAM/CRAM</div>
+      <div style="font-weight:700">SYNOPSIS</div><div style="padding-left:12px"><div class="ph" style="width:80%"></div></div>
+      <div style="font-weight:700">COMMANDS AND OPTIONS</div>
+      <div style="padding-left:12px;display:flex;flex-direction:column;gap:5px"><div class="ph"></div><div class="ph" style="width:92%"></div><div class="ph" style="width:78%"></div><div class="ph"></div><div class="ph" style="width:66%"></div><div class="ph" style="width:88%"></div><div class="ph" style="width:40%"></div></div>
+      <div style="font-weight:700">SEE ALSO</div><div style="padding-left:12px;color:#0a6b4f">bcftools(1), htsfile(1)</div>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+<div class="annwrap">
+<sc-if value="{{ showAnnotations }}" hint-placeholder-val="{{ true }}">
+<div class="ann">Zero navigation: the page IS the search. Best fit if most visits are "does the cluster have X, and how do I load it?"</div>
+<div class="ann">Versions live in a compact table inside the result card — beginners see the whole story without a second click; experts copy the exec line straight out.</div>
+<div class="ann">Man page as a slide-over keeps the result list in place, so you can flip between blastn / blastp without losing your search.</div>
+<div class="ann">"none found" is stated explicitly instead of hidden — absence of a man page is useful information.</div>
+</sc-if>
+<sc-if value="{{ showBackendNotes }}" hint-placeholder-val="{{ true }}">
+<div class="ann be">Needs one denormalised search index (package + version + binary + man title) so a single query can rank across all four.</div>
+<div class="ann be">Container rows must carry the resolved .sif path so the exec snippet is copy-pasteable verbatim.</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="1c">
+<div class="dv-olabel"><a class="dv-oid" href="#1c">1c</a>Browse by domain — catalogue for people who don't know the package name</div>
+<div class="row">
+<div class="dv-card">
+<div class="scr">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span>ilifu.ac.za/software</span><span style="margin-left:auto" class="scrlabel">authed · landing</span></div>
+<div style="padding:14px;display:flex;flex-direction:column;gap:14px">
+  <div style="display:flex;align-items:center;gap:10px"><span style="font-weight:700;font-size:13px">ilifu software</span><div style="margin-left:auto;display:flex;align-items:center;gap:6px;border:1.2px solid #1a1a1a;border-radius:3px;padding:6px 9px;font-size:11px;width:230px"><span style="color:#0a6b4f">&#9655;</span><span style="color:#aaa">search…</span></div></div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+    <div style="border:1.2px solid #1a1a1a;border-radius:4px;padding:12px;display:flex;flex-direction:column;gap:7px">
+      <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:700;font-size:12.5px">Radio astronomy</span><span style="margin-left:auto;font-size:10px;color:#777">214</span></div>
+      <div style="font-size:10.5px;color:#666;line-height:1.5">casa · wsclean · carta · kern · aoflagger · tricolour</div>
+    </div>
+    <div style="border:1.2px solid #1a1a1a;border-radius:4px;padding:12px;display:flex;flex-direction:column;gap:7px">
+      <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:700;font-size:12.5px">Bioinformatics</span><span style="margin-left:auto;font-size:10px;color:#777">386</span></div>
+      <div style="font-size:10.5px;color:#666;line-height:1.5">blast · samtools · gatk · bwa · nextflow · star</div>
+    </div>
+    <div style="border:1px solid #ccc;border-radius:4px;padding:12px;display:flex;flex-direction:column;gap:7px">
+      <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:500;font-size:12.5px">Languages &amp; compilers</span><span style="margin-left:auto;font-size:10px;color:#777">97</span></div>
+      <div style="font-size:10.5px;color:#666;line-height:1.5">python · R · julia · gcc · openmpi</div>
+    </div>
+    <div style="border:1px solid #ccc;border-radius:4px;padding:12px;display:flex;flex-direction:column;gap:7px">
+      <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:500;font-size:12.5px">ML &amp; data science</span><span style="margin-left:auto;font-size:10px;color:#777">128</span></div>
+      <div style="font-size:10.5px;color:#666;line-height:1.5">pytorch · tensorflow · jupyter · dask</div>
+    </div>
+    <div style="border:1px solid #ccc;border-radius:4px;padding:12px;display:flex;flex-direction:column;gap:7px">
+      <div style="display:flex;align-items:baseline;gap:6px"><span style="font-weight:500;font-size:12.5px">Workflow &amp; utilities</span><span style="margin-left:auto;font-size:10px;color:#777">241</span></div>
+      <div style="font-size:10.5px;color:#666;line-height:1.5">snakemake · slurm tools · rclone · git</div>
+    </div>
+    <div style="border:1px dashed #bbb;border-radius:4px;padding:12px;display:flex;align-items:center;justify-content:center;font-size:10.5px;color:#888">uncategorised (146)</div>
+  </div>
+  <div style="border-top:1px solid #eee;padding-top:10px;display:flex;flex-direction:column;gap:7px">
+    <div class="hd">changed this week</div>
+    <div style="display:flex;gap:8px;font-size:10.5px;align-items:center"><span class="tag" style="border-color:#0a6b4f;color:#0a6b4f">new</span><span>casa/6.6.4</span><span style="color:#999">module · 2 days ago</span></div>
+    <div style="display:flex;gap:8px;font-size:10.5px;align-items:center"><span class="tag">updated</span><span>bio-tools_1.20.sif</span><span style="color:#999">container · 4 days ago</span></div>
+  </div>
+</div>
+</div>
+</div>
+<div class="dv-card">
+<div class="scr sm">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span style="margin-left:auto" class="scrlabel">detail · tabs</span></div>
+<div style="padding:12px;display:flex;flex-direction:column;gap:10px">
+  <div style="font-size:10px;color:#888">software / radio astronomy / <span style="color:#1a1a1a">wsclean</span></div>
+  <div style="display:flex;align-items:baseline;gap:7px"><span style="font-size:15px;font-weight:700">wsclean</span><span class="tag">container</span></div>
+  <div style="font-size:10.5px;color:#555;line-height:1.5">Widefield imager for radio interferometric data. Provided inside the IDIA imaging containers.</div>
+  <div style="display:flex;flex-direction:column;gap:0;border:1px solid #ddd;border-radius:3px">
+    <div style="display:grid;grid-template-columns:70px 1fr 60px;gap:6px;padding:6px 8px;font-size:9.5px;color:#888;background:#f6f5f1"><span>VERSION</span><span>SOURCE</span><span>MAN</span></div>
+    <div style="display:grid;grid-template-columns:70px 1fr 60px;gap:6px;padding:7px 8px;font-size:10.5px;border-top:1px solid #eee"><span style="font-weight:700">3.4</span><span style="color:#555">wsclean-3.4.sif</span><span style="color:#0a6b4f">yes</span></div>
+    <div style="display:grid;grid-template-columns:70px 1fr 60px;gap:6px;padding:7px 8px;font-size:10.5px;border-top:1px solid #eee"><span style="font-weight:700">3.1</span><span style="color:#555">wsclean-3.1.sif</span><span style="color:#0a6b4f">yes</span></div>
+  </div>
+  <div style="display:flex;gap:12px;border-bottom:1px solid #ddd;font-size:10.5px;padding-bottom:5px"><span style="font-weight:700;border-bottom:2px solid #1a1a1a;padding-bottom:5px">how to run</span><span style="color:#888">man</span><span style="color:#888">binaries</span><span style="color:#888">env</span></div>
+  <div style="display:flex;flex-direction:column;gap:7px">
+    <div style="font-size:10px;color:#888">INTERACTIVE</div>
+    <div style="background:#1a1a1a;color:#e8e6df;border-radius:3px;padding:7px 9px;font-size:10px">$ singularity exec /idia/software/\<br>&nbsp;&nbsp;containers/wsclean-3.4.sif wsclean</div>
+    <div style="font-size:10px;color:#888">SBATCH SNIPPET</div>
+    <div style="background:#1a1a1a;color:#e8e6df;border-radius:3px;padding:7px 9px;font-size:10px;display:flex;flex-direction:column;gap:3px"><span>#SBATCH --ntasks=1 --mem=64G</span><span>srun singularity exec … wsclean …</span></div>
+    <div style="display:flex;gap:7px"><span class="btn pri" style="font-size:10px">copy</span><span class="btn" style="font-size:10px">report a problem</span></div>
+  </div>
+</div>
+</div>
+</div>
+<div class="annwrap">
+<sc-if value="{{ showAnnotations }}" hint-placeholder-val="{{ true }}">
+<div class="ann">Domain cards serve the beginner who doesn't know what to type — the two flagship domains lead, the rest are secondary weight.</div>
+<div class="ann">"Changed this week" is the reason experts would return to the page at all. Cheap to compute from the watcher's events.</div>
+<div class="ann">Detail page leads with "how to run", not metadata — the actual question being asked. Man page is one tab over.</div>
+<div class="ann">"Report a problem" gives you a feedback loop on bad/missing scan results.</div>
+</sc-if>
+<sc-if value="{{ showBackendNotes }}" hint-placeholder-val="{{ true }}">
+<div class="ann be">Categories can't be inferred reliably — needs an editable mapping table (regex/keyword → category) plus an "uncategorised" bucket admins triage.</div>
+<div class="ann be">Watcher writes ChangeEvent rows (added/updated/removed) which feed this feed and an optional weekly digest.</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="1d">
+<div class="dv-olabel"><a class="dv-oid" href="#1d">1d</a>Public (not logged in) + admin scan config</div>
+<div class="row">
+<div class="dv-card">
+<div class="scr sm">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span style="margin-left:auto" class="scrlabel">public · static</span></div>
+<div style="padding:16px;display:flex;flex-direction:column;gap:14px">
+  <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:700;font-size:12.5px">ilifu software</span><span class="btn" style="margin-left:auto;font-size:10px">Sign in with ilifu</span></div>
+  <div style="font-size:11px;line-height:1.6;color:#444">Software available on the ilifu cluster, provided as Lua modules and Singularity containers. <span style="color:#0a6b4f">Sign in</span> to search, see versions and read man pages.</div>
+  <div style="display:flex;flex-direction:column;gap:12px">
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="hd">Radio astronomy</div>
+      <div style="font-size:11px;line-height:1.8;color:#333">casa · carta · wsclean · aoflagger · tricolour · kern · meqtrees · rfinder</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="hd">Bioinformatics</div>
+      <div style="font-size:11px;line-height:1.8;color:#333">blast · samtools · bcftools · bwa · gatk · star · nextflow · trimmomatic · spades</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="hd">Languages, ML &amp; utilities</div>
+      <div style="font-size:11px;line-height:1.8;color:#333">python · R · julia · gcc · openmpi · pytorch · tensorflow · jupyter · snakemake</div>
+    </div>
+  </div>
+  <div style="border:1px dashed #bbb;border-radius:4px;padding:10px;display:flex;align-items:center;gap:8px;font-size:10.5px;color:#666"><span>Need something that isn't here?</span><span style="margin-left:auto;color:#0a6b4f">Request software →</span></div>
+  <div style="font-size:9.5px;color:#999">Names only · no versions · updated nightly</div>
+</div>
+</div>
+</div>
+<div class="dv-card">
+<div class="scr sm">
+<div class="chrome"><div class="dot"></div><div class="dot"></div><div class="dot"></div><span style="margin-left:auto" class="scrlabel">admin · scan roots</span></div>
+<div style="padding:14px;display:flex;flex-direction:column;gap:12px">
+  <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:700;font-size:12.5px">Scan configuration</span><span class="tag" style="margin-left:auto">admin only</span></div>
+  <div style="display:flex;flex-direction:column;gap:7px">
+    <div class="hd">Module roots (MODULEPATH)</div>
+    <div style="border:1px solid #ddd;border-radius:3px;display:flex;flex-direction:column">
+      <div style="padding:8px;display:flex;align-items:center;gap:7px;font-size:10.5px;border-bottom:1px solid #f0f0f0"><span style="width:7px;height:7px;border-radius:50%;background:#0a6b4f"></span><span>/idia/software/modules</span><span style="margin-left:auto;color:#999;font-size:9.5px">412 · 12m ago</span></div>
+      <div style="padding:8px;display:flex;align-items:center;gap:7px;font-size:10.5px;border-bottom:1px solid #f0f0f0"><span style="width:7px;height:7px;border-radius:50%;background:#0a6b4f"></span><span>/cbio/soft/modules</span><span style="margin-left:auto;color:#999;font-size:9.5px">288 · 12m ago</span></div>
+      <div style="padding:8px;display:flex;align-items:center;gap:7px;font-size:10.5px"><span style="width:7px;height:7px;border-radius:50%;background:#b0410f"></span><span>/users/shared/modules</span><span style="margin-left:auto;color:#b0410f;font-size:9.5px">unreadable</span></div>
+    </div>
+    <span class="btn" style="align-self:flex-start;font-size:10px">+ add path</span>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:7px">
+    <div class="hd">Container roots</div>
+    <div style="border:1px solid #ddd;border-radius:3px;display:flex;flex-direction:column">
+      <div style="padding:8px;display:flex;align-items:center;gap:7px;font-size:10.5px;border-bottom:1px solid #f0f0f0"><span style="width:7px;height:7px;border-radius:50%;background:#0a6b4f"></span><span>/idia/software/containers</span><span style="margin-left:auto;color:#999;font-size:9.5px">96 .sif</span></div>
+      <div style="padding:8px;display:flex;align-items:center;gap:7px;font-size:10.5px"><span style="width:7px;height:7px;border-radius:50%;background:#c99a1e"></span><span>/cbio/images</span><span style="margin-left:auto;color:#c99a1e;font-size:9.5px">14 queued</span></div>
+    </div>
+    <span class="btn" style="align-self:flex-start;font-size:10px">+ add path</span>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid #eee;padding-top:10px">
+    <div class="hd">Watcher</div>
+    <div style="display:flex;align-items:center;gap:8px;font-size:10.5px"><span style="color:#0a6b4f">running</span><span style="color:#999">· last event 3m ago · 4 jobs today</span><span class="btn" style="margin-left:auto;font-size:10px">rescan all</span></div>
+    <div style="background:#1a1a1a;color:#e8e6df;border-radius:3px;padding:8px;font-size:9.5px;line-height:1.7">[12:04] modulefile changed casa/6.6.4<br>[12:04] parsed PATH(2) MANPATH(1)<br>[12:05] indexed 31 binaries, 17 man pages</div>
+  </div>
+</div>
+</div>
+</div>
+<div class="annwrap">
+<sc-if value="{{ showAnnotations }}" hint-placeholder-val="{{ true }}">
+<div class="ann">Public page is deliberately dead-simple: names, grouped, no versions, no man pages — cacheable static HTML, safe to expose.</div>
+<div class="ann">"Request software" is the only interaction — turns anonymous traffic into a signal you can act on.</div>
+<div class="ann">Admin screen exists because scan roots are the one thing only you can supply. Per-path health (green / warn / error) matters more than counts.</div>
+<div class="ann">Live watcher log makes the scan trustworthy — you can see it parse PATH/MANPATH and index the result.</div>
+</sc-if>
+<sc-if value="{{ showBackendNotes }}" hint-placeholder-val="{{ true }}">
+<div class="ann be">Keycloak OIDC gate: public view = anonymous, everything else login-required. Admin flag from a Keycloak group/role claim.</div>
+<div class="ann be">Scan pipeline per module: `module show` → parse prepend_path PATH/MANPATH → walk dirs → executables + man/man*/*.gz. Per container: `singularity exec … sh -c 'echo $PATH'` → list dirs → same man walk. Store digest so unchanged .sif files are skipped.</div>
+<div class="ann be">Watcher: watchdog/inotify on the roots, debounce, push jobs onto a queue (django-q or celery) so a big rescan doesn't block the API.</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Try next: "build out <a class="dv-oid" href="#1b">1b</a> as the real thing" · "combine the domain landing from <a class="dv-oid" href="#1c">1c</a> with <a class="dv-oid" href="#1a">1a</a>'s reader" · "show the mobile layout for <a class="dv-oid" href="#1a">1a</a>" · "add a compare-versions screen"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;showAnnotations&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;,&quot;section&quot;:&quot;Annotations&quot;},&quot;showBackendNotes&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;,&quot;section&quot;:&quot;Annotations&quot;}}">
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      showAnnotations: this.props.showAnnotations ?? true,
+      showBackendNotes: this.props.showBackendNotes ?? true,
+    };
+  }
+}
+</script>
+</body>
+</html>
