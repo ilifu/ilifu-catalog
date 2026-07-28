@@ -1,0 +1,372 @@
+"""Tests for the shared snapshot payload schema.
+
+These models are the contract boundary between the collector and the server:
+every rejection case here is a payload shape the diff engine must never see.
+"""
+
+import json
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import pytest
+from pydantic import ValidationError
+
+from ilifu_contracts.snapshot import (
+    BinaryPayload,
+    ManPagePayload,
+    PackagePayload,
+    SnapshotAccepted,
+    SnapshotBatch,
+    SnapshotComplete,
+    SnapshotOpen,
+    SnapshotOpened,
+    SnapshotResult,
+    VersionPayload,
+)
+
+SCANNED_AT = datetime(2026, 7, 28, 9, 0, 0, tzinfo=UTC)
+
+
+# NOTE: these helpers return `dict[str, Any]` (not a precise TypedDict) because
+# every test in this module needs to override a *different* subset of fields
+# to construct a deliberately-invalid payload (e.g. `modulefile=None` alone).
+# A TypedDict with all-optional keys would give the same `Any`-at-the-value
+# level result with more ceremony; plain `Any` keeps the rejection tests short
+# without weakening the model's own field types, which are what's under test.
+def _module_version(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        'version': '1.2.3',
+        'prefix': '/cvmfs/soft.ilifu.ac.za/modules/example/1.2.3',
+        'modulefile': '/cvmfs/soft.ilifu.ac.za/modules/example/1.2.3.lua',
+        'image_path': None,
+        'image_digest': None,
+        'env': {'PATH': ['/example/1.2.3/bin'], 'MANPATH': ['/example/1.2.3/man']},
+        'binaries': [],
+        'manpages': [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _container_version(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        'version': '2.0.0',
+        'prefix': None,
+        'modulefile': None,
+        'image_path': '/cvmfs/singularity/example_2.0.0.sif',
+        'image_digest': 'sha256:' + 'a' * 64,
+        'env': {'PATH': ['/usr/bin', '/usr/local/bin']},
+        'binaries': [],
+        'manpages': [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+class TestVersionPayloadDiscriminator:
+    def test_should_accept_version_when_module_fields_are_set(self) -> None:
+        version = VersionPayload(**_module_version())
+
+        assert version.prefix is not None
+        assert version.modulefile is not None
+        assert version.image_path is None
+        assert version.image_digest is None
+
+    def test_should_accept_version_when_container_fields_are_set(self) -> None:
+        version = VersionPayload(**_container_version())
+
+        assert version.image_path is not None
+        assert version.image_digest is not None
+        assert version.prefix is None
+        assert version.modulefile is None
+
+    def test_should_reject_version_when_both_module_and_container_fields_set(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one of'):
+            VersionPayload(
+                **_module_version(
+                    image_path='/cvmfs/singularity/example_2.0.0.sif',
+                    image_digest='sha256:' + 'a' * 64,
+                )
+            )
+
+    def test_should_reject_version_when_neither_module_nor_container_fields_set(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one of'):
+            VersionPayload(**_module_version(prefix=None, modulefile=None))
+
+    def test_should_reject_version_when_prefix_set_without_modulefile(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one of'):
+            VersionPayload(**_module_version(modulefile=None))
+
+    def test_should_reject_version_when_modulefile_set_without_prefix(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one of'):
+            VersionPayload(**_module_version(prefix=None))
+
+    def test_should_reject_version_when_image_path_set_without_digest(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one of'):
+            VersionPayload(**_container_version(image_digest=None))
+
+    def test_should_reject_version_when_image_digest_set_without_path(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one of'):
+            VersionPayload(**_container_version(image_path=None))
+
+
+class TestVersionPayloadVersionString:
+    def test_should_reject_version_when_version_string_is_empty(self) -> None:
+        with pytest.raises(ValidationError, match='version must not be empty'):
+            VersionPayload(**_module_version(version=''))
+
+    def test_should_reject_version_when_version_string_is_whitespace_only(self) -> None:
+        with pytest.raises(ValidationError, match='version must not be empty'):
+            VersionPayload(**_module_version(version='   '))
+
+
+class TestManPagePayloadSection:
+    @pytest.mark.parametrize('section', [1, 3, 8, 9])
+    def test_should_accept_manpage_when_section_is_a_standard_man_section(
+        self, section: int
+    ) -> None:
+        manpage = ManPagePayload(name='ls', section=section, roff='.TH LS 1')
+
+        assert manpage.section == section
+
+    def test_should_reject_manpage_when_section_is_below_minimum(self) -> None:
+        with pytest.raises(ValidationError):
+            ManPagePayload(name='ls', section=0, roff='.TH LS 1')
+
+    def test_should_reject_manpage_when_section_is_above_maximum(self) -> None:
+        with pytest.raises(ValidationError):
+            ManPagePayload(name='ls', section=10, roff='.TH LS 1')
+
+
+class TestBinaryPayload:
+    def test_should_accept_binary_when_name_and_path_are_set(self) -> None:
+        binary = BinaryPayload(name='ls', path='/usr/bin/ls')
+
+        assert binary.name == 'ls'
+        assert binary.path == '/usr/bin/ls'
+
+
+class TestPackagePayloadName:
+    def test_should_reject_package_when_name_is_empty(self) -> None:
+        with pytest.raises(ValidationError, match='name must not be empty'):
+            PackagePayload(name='', blurb=None, versions=[VersionPayload(**_module_version())])
+
+    def test_should_reject_package_when_name_is_whitespace_only(self) -> None:
+        with pytest.raises(ValidationError, match='name must not be empty'):
+            PackagePayload(name='   ', blurb=None, versions=[VersionPayload(**_module_version())])
+
+    def test_should_accept_package_when_name_is_non_empty(self) -> None:
+        package = PackagePayload(
+            name='example', blurb=None, versions=[VersionPayload(**_module_version())]
+        )
+
+        assert package.name == 'example'
+
+
+class TestPackagePayloadVersionUniqueness:
+    def test_should_reject_package_when_versions_have_duplicate_version_strings(self) -> None:
+        duplicated = [
+            VersionPayload(**_module_version(version='1.2.3')),
+            VersionPayload(**_container_version(version='1.2.3')),
+        ]
+
+        with pytest.raises(ValidationError, match='duplicate version'):
+            PackagePayload(name='example', blurb=None, versions=duplicated)
+
+    def test_should_accept_package_when_versions_have_distinct_version_strings(self) -> None:
+        distinct = [
+            VersionPayload(**_module_version(version='1.2.3')),
+            VersionPayload(**_container_version(version='2.0.0')),
+        ]
+
+        package = PackagePayload(name='example', blurb=None, versions=distinct)
+
+        assert len(package.versions) == 2
+
+
+class TestExtraFieldsForbidden:
+    # NOTE: these calls pass a kwarg no field declares, purely to exercise the
+    # runtime `extra='forbid'` behaviour under test; mypy is right that no
+    # such parameter exists statically, so each gets a scoped ignore rather
+    # than loosening the model's real signature.
+    def test_should_reject_unknown_field_on_manpage_payload(self) -> None:
+        with pytest.raises(ValidationError):
+            ManPagePayload(name='ls', section=1, roff='.TH LS 1', extra_field='nope')  # type: ignore[call-arg]
+
+    def test_should_reject_unknown_field_on_binary_payload(self) -> None:
+        with pytest.raises(ValidationError):
+            BinaryPayload(name='ls', path='/usr/bin/ls', extra_field='nope')  # type: ignore[call-arg]
+
+    def test_should_reject_unknown_field_on_version_payload(self) -> None:
+        with pytest.raises(ValidationError):
+            VersionPayload(**_module_version(extra_field='nope'))
+
+    def test_should_reject_unknown_field_on_package_payload(self) -> None:
+        with pytest.raises(ValidationError):
+            PackagePayload(
+                name='example',
+                blurb=None,
+                versions=[VersionPayload(**_module_version())],
+                extra_field='nope',  # type: ignore[call-arg]
+            )
+
+    def test_should_reject_unknown_field_on_snapshot_open(self) -> None:
+        with pytest.raises(ValidationError):
+            SnapshotOpen(
+                root='/cvmfs/soft.ilifu.ac.za/modules',
+                kind='module',
+                scanned_at=SCANNED_AT,
+                collector_version='0.1.0',
+                extra_field='nope',  # type: ignore[call-arg]
+            )
+
+
+class TestModelsAreFrozen:
+    def test_should_reject_mutation_when_version_payload_is_frozen(self) -> None:
+        version = VersionPayload(**_module_version())
+
+        with pytest.raises(ValidationError):
+            version.version = '9.9.9'
+
+    def test_should_reject_mutation_when_package_payload_is_frozen(self) -> None:
+        package = PackagePayload(
+            name='example', blurb=None, versions=[VersionPayload(**_module_version())]
+        )
+
+        with pytest.raises(ValidationError):
+            package.name = 'renamed'
+
+
+class TestSnapshotOpenKind:
+    def test_should_reject_snapshot_open_when_kind_is_not_module_or_container(self) -> None:
+        with pytest.raises(ValidationError):
+            SnapshotOpen(
+                root='/cvmfs/soft.ilifu.ac.za/modules',
+                kind='wat',  # type: ignore[arg-type]  # NOTE: deliberately invalid, under test.
+                scanned_at=SCANNED_AT,
+                collector_version='0.1.0',
+            )
+
+    @pytest.mark.parametrize('kind', ['module', 'container'])
+    def test_should_accept_snapshot_open_when_kind_is_valid(
+        self, kind: Literal['module', 'container']
+    ) -> None:
+        snapshot_open = SnapshotOpen(
+            root='/cvmfs/soft.ilifu.ac.za/modules',
+            kind=kind,
+            scanned_at=SCANNED_AT,
+            collector_version='0.1.0',
+        )
+
+        assert snapshot_open.kind == kind
+
+
+class TestRoundTripThroughJson:
+    def test_should_round_trip_snapshot_open_through_json(self) -> None:
+        original = SnapshotOpen(
+            root='/cvmfs/soft.ilifu.ac.za/modules',
+            kind='module',
+            scanned_at=SCANNED_AT,
+            collector_version='0.1.0',
+        )
+
+        restored = SnapshotOpen.model_validate(json.loads(original.model_dump_json()))
+
+        assert restored == original
+
+    def test_should_round_trip_package_payload_through_json(self) -> None:
+        original = PackagePayload(
+            name='example',
+            blurb='An example package.',
+            versions=[
+                VersionPayload(
+                    **_module_version(
+                        binaries=[BinaryPayload(name='example', path='/example/1.2.3/bin/example')],
+                        manpages=[ManPagePayload(name='example', section=1, roff='.TH EXAMPLE 1')],
+                    )
+                )
+            ],
+        )
+
+        restored = PackagePayload.model_validate(json.loads(original.model_dump_json()))
+
+        assert restored == original
+        assert restored.versions[0].env['PATH'] == ['/example/1.2.3/bin']
+
+    def test_should_round_trip_snapshot_opened_through_json(self) -> None:
+        original = SnapshotOpened(snapshot_id=42)
+
+        restored = SnapshotOpened.model_validate(json.loads(original.model_dump_json()))
+
+        assert restored == original
+
+    def test_should_round_trip_snapshot_batch_through_json(self) -> None:
+        original = SnapshotBatch(
+            packages=[
+                PackagePayload(
+                    name='example', blurb=None, versions=[VersionPayload(**_module_version())]
+                )
+            ]
+        )
+
+        restored = SnapshotBatch.model_validate(json.loads(original.model_dump_json()))
+
+        assert restored == original
+
+    def test_should_round_trip_snapshot_complete_through_json(self) -> None:
+        original = SnapshotComplete(package_count=1400)
+
+        restored = SnapshotComplete.model_validate(json.loads(original.model_dump_json()))
+
+        assert restored == original
+
+    def test_should_round_trip_snapshot_result_through_json(self) -> None:
+        original = SnapshotResult(added=10, updated=5, removed=1)
+
+        restored = SnapshotResult.model_validate(json.loads(original.model_dump_json()))
+
+        assert restored == original
+
+    def test_should_round_trip_snapshot_accepted_through_json(self) -> None:
+        original = SnapshotAccepted(snapshot_id=42)
+
+        restored = SnapshotAccepted.model_validate(json.loads(original.model_dump_json()))
+
+        assert restored == original
+        assert restored.status == 'accepted'
+
+
+class TestCompletionResponseIsDistinctFromTheApplyResult:
+    """`/complete` acknowledges; it does not report counts.
+
+    These two models were once conflated — the server replied with the
+    acknowledgement while the collector parsed a `SnapshotResult` — so each
+    is pinned here to refuse the other's payload outright rather than
+    silently coercing it.
+    """
+
+    def test_should_reject_a_snapshot_result_body_when_parsed_as_accepted(self) -> None:
+        with pytest.raises(ValidationError):
+            SnapshotAccepted.model_validate({'added': 1, 'updated': 0, 'removed': 0})
+
+    def test_should_reject_an_accepted_body_when_parsed_as_a_snapshot_result(self) -> None:
+        with pytest.raises(ValidationError):
+            SnapshotResult.model_validate({'snapshot_id': 1, 'status': 'accepted'})
+
+    def test_should_reject_a_status_other_than_accepted(self) -> None:
+        with pytest.raises(ValidationError):
+            SnapshotAccepted.model_validate({'snapshot_id': 1, 'status': 'applied'})
+
+
+class TestEnvIsMultiValued:
+    def test_should_accept_multiple_path_entries_for_a_single_env_var(self) -> None:
+        version = VersionPayload(
+            **_module_version(env={'PATH': ['/opt/example/bin', '/opt/example/sbin']})
+        )
+
+        assert version.env['PATH'] == ['/opt/example/bin', '/opt/example/sbin']
+
+    def test_should_accept_single_element_list_for_single_valued_env_var(self) -> None:
+        version = VersionPayload(**_module_version(env={'EXAMPLE_HOME': ['/opt/example']}))
+
+        assert version.env['EXAMPLE_HOME'] == ['/opt/example']
