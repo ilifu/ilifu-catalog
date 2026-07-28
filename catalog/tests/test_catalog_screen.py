@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from django.contrib.auth.models import AnonymousUser, User
 from django.test import Client, RequestFactory
+from django.urls import reverse
 from django.utils import timezone
 
 from ilifu_catalog.software import views_catalog
@@ -610,7 +611,7 @@ def test_should_prefill_the_request_form_with_the_query_when_the_empty_state_is_
 
     body = client.get(CATALOG_URL, {'q': 'bwa meth'}).content.decode()
 
-    assert f'{views_catalog.REQUEST_FORM_PATH}?name=bwa+meth' in body
+    assert f'{reverse(views_catalog.REQUEST_FORM_ROUTE)}?name=bwa+meth' in body
 
 
 def test_should_not_render_the_empty_state_when_the_query_matches(client: Client) -> None:

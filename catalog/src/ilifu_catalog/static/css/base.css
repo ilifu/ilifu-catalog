@@ -176,3 +176,9 @@ a:hover {
   color: var(--accent);
   border-color: var(--accent);
 }
+
+.btn--outline-neutral {
+  background: transparent;
+  color: var(--fg2);
+  border-color: var(--line2);
+}

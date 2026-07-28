@@ -5,6 +5,7 @@ from django.urls import URLPattern, URLResolver, include, path
 
 from ilifu_catalog.software.api import api
 from ilifu_catalog.software.views_catalog import catalog_detail, catalog_results
+from ilifu_catalog.software.views_manpage import manpage_raw
 from ilifu_catalog.software.views_public import software_route
 from ilifu_catalog.views import design_system_scaffold, healthz
 
@@ -27,6 +28,15 @@ urlpatterns: list[URLPattern | URLResolver] = [
     # `ilifu_catalog.software.views_catalog`'s module docstring.
     path('software/results', catalog_results, name='catalog_results'),
     path('software/detail', catalog_detail, name='catalog_detail'),
+    # The man reader's `view raw roff ↗`. Login-gated like the screen it is
+    # reached from — see `ilifu_catalog.software.views_manpage`.
+    path('software/manpage/<int:manpage_id>/raw', manpage_raw, name='manpage_raw'),
+    # M5's request screen, its own app (`requests_app`) — mounted under the
+    # same `software/` prefix as the two fragment routes above so its
+    # resolved paths are `/software/request` and
+    # `/software/request/name-check` with no trailing slash, matching the
+    # rest of this prefix.
+    path('software/', include('ilifu_catalog.requests_app.urls')),
     # NOTE: scaffolding for the UI-foundation milestone — see the NOTE on
     # `design_system_scaffold` in views.py. Remove once a real screen exists.
     path('_design-system', design_system_scaffold, name='design_system_scaffold'),

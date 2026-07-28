@@ -143,6 +143,7 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             'django.contrib.postgres',
             'django_htmx',
             'ilifu_catalog.software',
+            'ilifu_catalog.requests_app',
             'ilifu_catalog.accounts',
         ],
         'MIDDLEWARE': [
