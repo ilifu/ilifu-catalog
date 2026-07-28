@@ -18,6 +18,11 @@
 {% block title %}{% if detail %}{{ detail.package_name }} · {% endif %}ilifu / software{% endblock %}
 {% block extra_css %}
     <link rel="stylesheet" href="{% static 'css/catalog.css' %}">
+    {# The four tab panels below the tab bar. A separate sheet because they #}
+    {# are a self-contained part of the screen with their own vocabulary; #}
+    {# it loads with the page, so an htmx swap of the detail pane never #}
+    {# needs to bring styling with it. #}
+    <link rel="stylesheet" href="{% static 'css/detail.css' %}">
 {% endblock %}
 {% block header %}
     {% include "partials/app_header.html" %}

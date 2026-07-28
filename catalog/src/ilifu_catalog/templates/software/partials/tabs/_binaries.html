@@ -1,0 +1,34 @@
+{% comment %}
+  Tab 2 — binaries: what this version actually puts on PATH.
+
+  A CSS grid, not a `<table>`: the three columns are fixed by the design
+  (200px / 1fr / 90px) and the rows carry no row/column relationships a
+  screen reader would gain anything from. The header row is a real heading
+  row all the same, so the columns are labelled.
+
+  The accent colour is the only thing distinguishing a documented binary, so
+  `data-documented` carries the same fact for anything that cannot see
+  colour — including the tests.
+{% endcomment %}
+<div class="detail-panel detail-panel--bin" data-panel="bin">
+    <p class="detail-intro u-prose">{{ panel.intro }}</p>
+    <div class="detail-table">
+        <div class="detail-table__head">
+            <span>BINARY</span>
+            <span>PATH</span>
+            <span>MAN</span>
+        </div>
+        {% for row in panel.rows %}
+            <div class="detail-table__row"
+                 data-binary="{{ row.name }}"
+                 data-documented="{{ row.documented|yesno:"yes,no" }}">
+                <span class="detail-table__cell detail-table__cell--name{% if row.documented %} detail-table__cell--documented{% endif %}">{{ row.name }}</span>
+                {# `title` because the cell ellipsises: a container's path is #}
+                {# the .sif plus the path inside the image, and the second #}
+                {# half is exactly the part that gets cut off. #}
+                <span class="detail-table__cell detail-table__cell--path" title="{{ row.path }}">{{ row.path }}</span>
+                <span class="detail-table__cell{% if row.documented %} detail-table__cell--documented{% else %} detail-table__cell--undocumented{% endif %}">{{ row.man_label }}</span>
+            </div>
+        {% endfor %}
+    </div>
+</div>

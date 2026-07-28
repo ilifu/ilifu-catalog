@@ -1,0 +1,442 @@
+/*
+ * The catalog screen's four tab panels — man pages, binaries, environment,
+ * provenance.
+ *
+ * Every measurement is the one the handoff README states for these four
+ * "Tab:" sections; nothing is rounded. Every colour comes from a token in
+ * tokens.css — there is no hex literal in this file, and adding one would
+ * break the three shipped themes.
+ *
+ * Desktop only, no media query. No shadows. Borders 1px only. Nothing here
+ * animates: hover is an instant swap to `--panel2` / `--sel`, matching
+ * catalog.css.
+ */
+
+:root {
+  /* NOTE: two tracking values the design uses only in these panels — the
+     binaries table's column heads (.08em) and the provenance key column
+     (.04em). They belong beside `--tracking-label` and friends in base.css,
+     but this milestone does not own that file; move them there the next time
+     it is opened, and delete this block. */
+  --tracking-table-head: 0.08em;
+  --tracking-kv-key: 0.04em;
+}
+
+/* ---- Shared panel frame ------------------------------------------------
+ * Three of the four tabs are a padded column capped at the design's 820px.
+ * The man tab is the exception: it is a full-height two-column split, so it
+ * resets the padding and takes the height instead. */
+
+.detail-panel {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-16) var(--space-18);
+  max-width: 820px;
+}
+
+.detail-panel--bin {
+  gap: 10px;
+}
+
+.detail-panel--env {
+  gap: var(--space-14);
+}
+
+.detail-panel--prov {
+  gap: 12px;
+}
+
+.detail-panel--man {
+  flex-direction: row;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  max-width: none;
+  /* `height: 100%` as well as `flex: 1`, because this element's parent
+     (`.catalog-tab-panel`) is a plain block, not a flex container — the
+     `flex: 1` only applies if a later change makes it one. Without the
+     explicit height the index column's 1px right border stops at the last
+     man page in the list instead of running the height of the pane, which
+     is the one place this tab visibly differs from the design. */
+  height: 100%;
+}
+
+.detail-intro {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.55;
+}
+
+/* ---- Man tab: the 190px index ------------------------------------------ */
+
+.man-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 190px;
+  flex: none;
+  padding: var(--space-13) var(--space-8);
+  border-right: var(--border-width) solid var(--line);
+}
+
+.man-list__label {
+  padding: 0 var(--space-6) var(--space-6);
+}
+
+.man-list__entry {
+  padding: var(--space-6) var(--space-7);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-11-5);
+  color: var(--fg2);
+  cursor: pointer;
+}
+
+.man-list__entry:hover {
+  background: var(--panel2);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.man-list__entry--is-selected,
+.man-list__entry--is-selected:hover {
+  background: var(--sel);
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.man-list__empty {
+  margin: 0;
+  padding: var(--space-6);
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+/* ---- Man tab: the reader ----------------------------------------------- */
+
+.man-reader {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.man-reader__meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: var(--space-9) var(--space-16);
+  background: var(--panel2);
+  border-bottom: var(--border-width) solid var(--line);
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+}
+
+.man-reader__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-9);
+  margin-left: auto;
+}
+
+.man-reader__find {
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  padding: 3px var(--space-7);
+}
+
+.man-reader__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  padding: var(--space-18) var(--space-22) var(--space-26);
+  max-width: 760px;
+}
+
+.man-reader__note {
+  margin: 0;
+  font-size: var(--fs-12-5);
+  color: var(--dim);
+}
+
+/* ---- Man tab: one section of a rendered page ---------------------------
+ * The body of each section is a slice of the stored, already-sanitised
+ * mandoc output (see tabs/_man.html for why rendering it unescaped is
+ * sound), so these rules style ELEMENTS rather than classes: nh3 strips
+ * mandoc's own classes and ids, leaving `<p>`, `<dl>`, `<b>` and friends. */
+
+.man-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.man-section__heading {
+  margin: 0;
+}
+
+.man-section__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding-left: var(--space-18);
+  font-size: var(--fs-12-5);
+  color: var(--fg);
+  line-height: 1.7;
+}
+
+.man-section__body p {
+  margin: 0;
+}
+
+.man-section--synopsis .man-section__body {
+  color: var(--fg2);
+}
+
+/* mandoc gives every OPTIONS flag and sub-heading its own permalink anchor
+   (`<dt><a href="#nologger">--nologger</a></dt>`), and nh3 strips the `id`
+   those anchors point at — so they are dead links. base.css's global `a`
+   rule would otherwise draw them in `--accent` and underline them on hover,
+   which both contradicts the design (OPTIONS flags are `--fg`, and the
+   accent is what marks a SEE ALSO cross-link) and offers a click that goes
+   nowhere. Scoped to `href="#…"` so a real external link in a man page —
+   `.UR`/`.Lk` produce those — keeps its link treatment. */
+.man-section__body a[href^='#'],
+.man-section__body a[href^='#']:hover {
+  color: inherit;
+  text-decoration: none;
+  cursor: text;
+}
+
+.man-section--description .man-section__body,
+.man-section--other .man-section__body {
+  gap: var(--space-9);
+  font-family: var(--font-sans);
+  font-size: var(--fs-13);
+  line-height: 1.65;
+  color: var(--fg2);
+  /* The handoff asks for this by name on man prose: it stops a rendered
+     paragraph ending in a one-word line, which happens often at 760px with
+     the long identifiers man pages are full of. */
+  text-wrap: pretty;
+}
+
+.man-section--see-also .man-section__body {
+  color: var(--accent);
+}
+
+/* OPTIONS arrives as mandoc's `<dl>` of flag/description pairs. The design's
+   gap 11px sits BETWEEN pairs and 3px within one, which a flex `gap` cannot
+   express on a flat dt/dd list — hence margins. */
+.man-section--options .man-section__body dl {
+  margin: 0;
+}
+
+.man-section--options .man-section__body dt {
+  margin-top: var(--space-11);
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  color: var(--fg);
+}
+
+.man-section--options .man-section__body dt:first-child {
+  margin-top: 0;
+}
+
+.man-section--options .man-section__body dd {
+  margin: 3px 0 0;
+  padding-left: var(--space-18);
+  font-family: var(--font-sans);
+  font-size: var(--fs-12-5);
+  line-height: 1.6;
+  color: var(--fg2);
+}
+
+/* ---- Binaries tab: the table ------------------------------------------- */
+
+.detail-table {
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.detail-table__head,
+.detail-table__row {
+  display: grid;
+  grid-template-columns: 200px 1fr 90px;
+  gap: 10px;
+  align-items: center;
+}
+
+.detail-table__head {
+  padding: var(--space-8) 12px;
+  background: var(--panel2);
+  font-size: var(--fs-10);
+  letter-spacing: var(--tracking-table-head);
+  color: var(--dim);
+}
+
+.detail-table__row {
+  padding: var(--space-9) 12px;
+  border-top: var(--border-width) solid var(--line);
+  font-size: var(--fs-11-5);
+}
+
+.detail-table__cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-table__cell--name {
+  color: var(--fg);
+}
+
+.detail-table__cell--path {
+  color: var(--dim);
+}
+
+.detail-table__cell--documented {
+  color: var(--accent);
+}
+
+.detail-table__cell--undocumented {
+  color: var(--dim);
+}
+
+/* ---- Environment tab: blocks and code ---------------------------------- */
+
+.detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-7);
+}
+
+.detail-block__label {
+  margin: 0;
+  font-weight: 400;
+}
+
+.detail-code {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-7);
+  background: var(--code);
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-md);
+  padding: var(--space-11) var(--space-13);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11-5);
+  line-height: 1.7;
+  /* `--on-code`, never `--fg`/`--fg2`: in the idia theme `--code` and `--fg`
+     are the same navy, so a command drawn in `--fg` is invisible against its
+     own block. Same reasoning as `.catalog-load__command` — see tokens.css. */
+  color: var(--on-code);
+}
+
+.detail-code__prompt {
+  /* NOTE: catalog.css's `.catalog-load__prompt` asks M4 to revisit whether an
+     accent `$` on the `--code` surface needs a ninth token, because in idia
+     it measures 2.56:1 (#0079ad on #00355e). Revisited and kept as the
+     handoff specifies. The glyph is `aria-hidden`, purely decorative, and
+     repeats nothing the command beside it does not already say, so WCAG's
+     text-contrast minimum does not apply to it; an `--on-code-accent` token
+     would be a ninth colour the handoff's table does not define, added for a
+     character that carries no information. Verified against a rendered idia
+     page, not assumed. */
+  color: var(--accent);
+  flex: none;
+}
+
+/* Wraps, and deliberately does NOT ellipsise. The header's load line does
+   (the design writes `overflow:hidden;text-overflow:ellipsis` on that one
+   and on nothing else), because a copy button beside it means the whole
+   command is still obtainable. Here there is no copy button, and a
+   `singularity exec <long .sif path> <binary>` line silently cut in half is
+   the one thing this block exists to prevent. `overflow-wrap: anywhere` so
+   a path with no spaces in it still breaks inside the box. */
+.detail-code__command {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.detail-code--script {
+  display: block;
+  margin: 0;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+/* ---- Key/value grids: environment variables and provenance ------------- */
+
+.detail-kv {
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.detail-kv__row {
+  display: grid;
+  gap: 10px;
+  padding: var(--space-8) 12px;
+  border-bottom: var(--border-width) solid var(--line);
+  font-size: var(--fs-11);
+}
+
+/* NOTE: the design draws a bottom border on every row including the last,
+   which inside a bordered, overflow-hidden box reads as a 2px line at the
+   foot of the block — the one place this design would have a 2px border.
+   Dropped deliberately rather than reproduced. */
+.detail-kv__row:last-child {
+  border-bottom: 0;
+}
+
+.detail-kv--env .detail-kv__row {
+  grid-template-columns: 150px 1fr;
+}
+
+.detail-kv--prov .detail-kv__row {
+  grid-template-columns: 160px 1fr;
+  padding: var(--space-9) 12px;
+}
+
+.detail-kv__key {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-kv--env .detail-kv__key {
+  color: var(--accent);
+}
+
+.detail-kv--prov .detail-kv__key {
+  color: var(--dim);
+  letter-spacing: var(--tracking-kv-key);
+}
+
+.detail-kv__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-kv--env .detail-kv__value {
+  color: var(--fg2);
+}
+
+.detail-kv--prov .detail-kv__value {
+  color: var(--fg);
+}
+
+/* ---- Provenance tab: the report line ----------------------------------- */
+
+.detail-report {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+}

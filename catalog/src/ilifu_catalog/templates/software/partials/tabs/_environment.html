@@ -1,0 +1,42 @@
+{% comment %}
+  Tab 3 — environment: the two commands worth copying, and what this version
+  changes about the shell.
+
+  The `$` is a separate accent span rather than part of the command text, the
+  same way the load line in `_detail.html` draws it — so selecting the line
+  and pasting it into a terminal does not carry a prompt character with it.
+  The sbatch block has no prompt at all: it is a file, not a command.
+
+  The variables come from the `EnvVar` rows ingest stored. When a scan
+  recorded none, the block says so instead of showing an empty bordered box —
+  "nothing was recorded" and "nothing is set" are different claims and only
+  the first one is ours to make.
+{% endcomment %}
+<div class="detail-panel detail-panel--env" data-panel="env">
+    <section class="detail-block">
+        <h2 class="detail-block__label u-label">HOW TO RUN — INTERACTIVE</h2>
+        <div class="detail-code">
+            <span class="detail-code__prompt" aria-hidden="true">$</span>
+            <span class="detail-code__command">{{ panel.interactive_command }}</span>
+        </div>
+    </section>
+    <section class="detail-block">
+        <h2 class="detail-block__label u-label">SBATCH SNIPPET</h2>
+        <pre class="detail-code detail-code--script">{{ panel.sbatch_snippet }}</pre>
+    </section>
+    <section class="detail-block">
+        <h2 class="detail-block__label u-label">VARIABLES SET BY THIS VERSION</h2>
+        {% if panel.variables %}
+            <div class="detail-kv detail-kv--env">
+                {% for row in panel.variables %}
+                    <div class="detail-kv__row" data-env-key="{{ row.key }}">
+                        <span class="detail-kv__key">{{ row.key }}</span>
+                        <span class="detail-kv__value" title="{{ row.value }}">{{ row.value }}</span>
+                    </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="detail-intro u-prose">{{ panel.variables_note }}</p>
+        {% endif %}
+    </section>
+</div>

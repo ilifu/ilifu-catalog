@@ -1,43 +1,33 @@
 {% comment %}
-  ============================ M4 SEAM ============================
+  The four tab panels of the detail pane.
 
-  This file is the whole handover. M3 renders the detail header and the tab
-  bar above it; M4 replaces the contents of this element with the four
-  panels the handoff specifies (man pages, binaries, environment,
-  provenance) and touches nothing else.
+  Everything the M3 seam promised still holds: `detail.tab` is validated,
+  `detail.version_id` names the version, and `detail.man` is a man page that
+  belongs to THIS version or the empty string. The tab bar above already
+  pushes `tab` into the URL and swaps `#catalog-detail`, so this file only
+  branches — there is no wiring here to keep in step with the bar.
 
-  What is already true when this renders:
+  One tab renders, and `detail.panel` holds only that tab's data:
+  `software.detail_panels.build_panel` returns a single panel object rather
+  than all four, so the tabs that are not on screen cost no queries. The
+  `{% if %}` chain below and that builder are the same decision expressed
+  twice; a test asserts the two agree on which tabs exist.
 
-    * `detail.tab` is one of `man` / `bin` / `env` / `prov`, already
-      validated — an unknown value in the URL has been replaced by `man`.
-    * `detail.version_id` is the primary key of the `Version` the panels
-      describe. `detail.version_label` is its version string.
-    * `detail.man` is the selected man page's name, already validated
-      against THIS version's man pages, and empty when the version has none.
-      Selecting a version clears it, so it is never a page from another
-      version.
-    * The tab bar's links already push `tab` into the URL and swap
-      `#catalog-detail`. A tab click therefore re-renders this element with
-      the new `detail.tab` for free — M4 does not need to add any wiring to
-      make the tabs work, only to branch on `detail.tab` below.
-    * `data-tab`, `data-version-id` and `data-selected-man` are exposed on
-      the element so a narrower swap is possible later: if re-rendering the
-      whole detail pane per tab click becomes too coarse (a long man page
-      re-fetching its header), point the tab links at `#catalog-tab-panel`
-      instead and move the active-underline state onto the bar.
-
-  What M4 still owns: the man list + reader columns, the binaries table, the
-  environment blocks and the provenance rows — plus the `?raw=1` roff view
-  the man reader's "view raw roff ↗" link needs.
-
-  ==================================================================
+  `data-panel` is the hook the tests key on, and it is also what tells you at
+  a glance in devtools which branch you are looking at.
 {% endcomment %}
 <div id="catalog-tab-panel"
      class="catalog-tab-panel"
      data-tab="{{ detail.tab }}"
      data-version-id="{{ detail.version_id }}"
      data-selected-man="{{ detail.man }}">
-    <p class="catalog-tab-panel__pending u-prose">
-        The {{ detail.tab }} panel for {{ detail.package_name }}/{{ detail.version_label }} lands in M4.
-    </p>
+    {% if detail.tab == "man" %}
+        {% include "software/partials/tabs/_man.html" with panel=detail.panel %}
+    {% elif detail.tab == "bin" %}
+        {% include "software/partials/tabs/_binaries.html" with panel=detail.panel %}
+    {% elif detail.tab == "env" %}
+        {% include "software/partials/tabs/_environment.html" with panel=detail.panel %}
+    {% else %}
+        {% include "software/partials/tabs/_provenance.html" with panel=detail.panel %}
+    {% endif %}
 </div>

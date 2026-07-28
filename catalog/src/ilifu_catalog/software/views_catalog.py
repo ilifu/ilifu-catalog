@@ -75,6 +75,7 @@ from django.urls import reverse
 from django.utils.timesince import timesince
 
 from ilifu_catalog.accounts.permissions import login_required
+from ilifu_catalog.software import detail_panels
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.models import (
     Binary,
@@ -93,12 +94,11 @@ from ilifu_catalog.theming import THEME_COOKIE_NAME, resolve_theme
 #: canonical, pasteable URL this screen builds points at it.
 CATALOG_ROUTE: Final[str] = 'software_list'
 
-# TODO: replace with `{% url 'software_request' %}` once M5 lands — the
-# request form owns that route and does not exist yet. The handoff fixes the
-# path (`/software/request`), so the empty state's `request it →` button and
-# the header's `request software` link point at it by literal path in the
-# meantime rather than being inert.
-REQUEST_FORM_PATH: Final[str] = '/software/request'
+#: URL name of M5's request screen — the target of the header's
+#: `request software` link and of the empty state's `request it →` button.
+#: This was a literal `/software/request` with a TODO while that route was
+#: unmounted; it exists now, so the path is resolved rather than repeated.
+REQUEST_FORM_ROUTE: Final[str] = 'software_request'
 
 # TODO: the ilifu documentation site's real URL is not recorded anywhere in
 # the handoff (the prototype links `#docs`). Point this at it once known.
@@ -267,10 +267,11 @@ class TabLink:
 
 @dataclass(frozen=True)
 class DetailPane:
-    """The detail pane's header and tab bar. The panels themselves are M4.
+    """The detail pane's header, its tab bar, and the one panel below them.
 
-    `version_id`, `tab` and `man` are the seam: `partials/_tab_panel.html`
-    receives this object and is the one file M4 replaces.
+    `version_id`, `tab` and `man` were the M4 seam. `panel` is what came
+    through it: exactly one of the four panel objects, built by
+    `software.detail_panels`, which owns everything under the tab bar.
     """
 
     breadcrumb: str
@@ -285,6 +286,7 @@ class DetailPane:
     version_label: str
     tab: str
     man: str
+    panel: detail_panels.TabPanel
 
 
 # --------------------------------------------------------------------------
@@ -354,7 +356,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
     return {
         'header_stats': _index_stats(),
         'header_nav_links': [
-            {'label': 'request software', 'url': REQUEST_FORM_PATH},
+            {'label': 'request software', 'url': reverse(REQUEST_FORM_ROUTE)},
             {'label': 'docs', 'url': DOCS_URL},
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],
@@ -562,7 +564,7 @@ def _left_pane(state: CatalogState) -> LeftPane:
         results_label=f'{len(results)} result{plural} for "{state.query}"',
         results=results,
         empty_title=f'No software matching "{state.query}"' if is_search and not results else '',
-        request_url=f'{REQUEST_FORM_PATH}?{urlencode({"name": state.query})}',
+        request_url=f'{reverse(REQUEST_FORM_ROUTE)}?{urlencode({"name": state.query})}',
     )
 
 
@@ -814,6 +816,19 @@ def _detail_pane(state: CatalogState) -> DetailPane | None:
         version_label=version.version,
         tab=state.tab,
         man=state.man,
+        # `binaries` is handed over already fetched: the load line above
+        # needs the same list, and the binaries panel would otherwise pay for
+        # it a second time on every detail render. The man link builder goes
+        # with it so URL construction stays in this module — see
+        # `detail_panels.ManLinkBuilder`.
+        panel=detail_panels.build_panel(
+            package=package,
+            version=version,
+            binaries=binaries,
+            tab=state.tab,
+            selected_man=state.man,
+            man_link=lambda name: _detail_link(state, man=name),
+        ),
     )
 
 

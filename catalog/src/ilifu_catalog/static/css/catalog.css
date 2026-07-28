@@ -524,13 +524,6 @@
   min-height: 0;
 }
 
-.catalog-tab-panel__pending {
-  margin: 0;
-  padding: var(--space-16) var(--space-18);
-  font-size: var(--fs-12-5);
-  color: var(--dim);
-}
-
 .catalog-detail__empty {
   display: flex;
   flex-direction: column;
