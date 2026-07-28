@@ -53,6 +53,13 @@ select = [
 known-first-party = ["ilifu_contracts", "ilifu_collector", "ilifu_catalog"]
 
 [tool.mypy]
+# Without this a bare `uv run mypy` exits 2 with "Missing target module,
+# package, files, or command" — so the command the docs and the review
+# checklist both name does nothing, and only the pre-commit hook (which
+# passes these same three paths explicitly) ever type-checks anything.
+# Scoped to the source trees, matching what that hook enforces; the test
+# suites are not yet clean under strict mode.
+files = ["contracts/src", "collector/src", "catalog/src"]
 python_version = "3.13"
 warn_unused_configs = true
 warn_redundant_casts = true

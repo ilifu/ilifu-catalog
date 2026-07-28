@@ -101,6 +101,15 @@ jobs:
         # workspace members themselves.
         run: uv sync --locked --all-packages
 
+      - name: Install mandoc
+        # ilifu_catalog.software.manpages shells out to mandoc to render roff
+        # man pages (also installed in docker/django.Dockerfile's runtime
+        # stage). ubuntu-latest runners don't ship it, and its one
+        # real-subprocess test (as opposed to the fake-runner unit tests)
+        # skips gracefully when mandoc is absent — installing it here is what
+        # turns that skip into a real run in CI.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mandoc
+
       - name: Run tests under coverage
         run: uv run coverage run -m pytest
 
