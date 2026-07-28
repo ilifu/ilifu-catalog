@@ -1,0 +1,50 @@
+{% comment %}
+  Proof the scanner is working — or honest silence where there is no proof.
+
+  The status word is derived from the freshest snapshot that actually landed
+  (`views_admin._watcher_state`), never a flat "running": this server cannot
+  observe the collector's process, because the collector pushes to the
+  ingest API and nothing goes the other way.
+
+  The log is `ChangeEvent` rows and nothing else. When there are none it
+  says so — a plausible-looking invented log on the screen whose purpose is
+  proof would be worse than an empty one.
+
+  `rescan all` flags every enabled root QUEUED. That is the whole of what
+  the server can do (see the NOTE on `views_admin.admin_rescan`), and the
+  line under the button says so rather than letting the label imply a scan
+  starts.
+{% endcomment %}
+<div id="admin-watcher-card" class="admin-card admin-watcher__card">
+  <div class="admin-watcher__status">
+    <span class="admin-dot admin-dot--{{ watcher.token }}" aria-hidden="true"></span>
+    <span class="admin-watcher__state admin-watcher__state--{{ watcher.token }}">{{ watcher.state }}</span>
+    <span class="admin-watcher__detail">{{ watcher.detail }}</span>
+    <button class="btn btn--outline-neutral admin-btn admin-watcher__rescan"
+            type="button"
+            hx-post="{% url 'admin_rescan' %}"
+            hx-target="#admin-watcher-card"
+            hx-swap="outerHTML"
+            @click="queued = true; setTimeout(() => queued = false, 1600)"
+            x-text="queued ? 'queued ✓' : 'rescan all'">rescan all</button>
+  </div>
+  <p class="admin-watcher__caveat">
+    rescan all flags every enabled root as queued — the cluster-side collector uploads on
+    its own schedule, so this records the request rather than starting a scan.
+  </p>
+  <div class="admin-log">
+    {% for line in watcher.log %}
+      <div class="admin-log__row">
+        <span class="admin-log__time">{{ line.stamp }}</span>
+        <span class="admin-log__message admin-log__message--{{ line.tone }}">{{ line.message }}</span>
+      </div>
+    {% empty %}
+      <div class="admin-log__row">
+        <span class="admin-log__message admin-log__message--dim">
+          No scan activity recorded yet — every line here is a change the diff engine wrote
+          when a snapshot landed.
+        </span>
+      </div>
+    {% endfor %}
+  </div>
+</div>

@@ -1,0 +1,47 @@
+{% comment %}
+  REQUEST QUEUE — real `SoftwareRequest` rows, and where staff triage them.
+
+  The design draws the rows only; triage is what makes the card useful, so
+  each row opens an inline form that moves the request through
+  new / accepted / building / installed / declined and records the
+  `admin_note` the requester sees on their own sidebar. Saving swaps this
+  whole card, so the badge, the count and the note can never drift apart.
+{% endcomment %}
+<div id="admin-queue" class="admin-card">
+  <div class="admin-card__head">
+    <span class="u-label">Request queue</span>
+    <span class="admin-queue__new">{{ queue_new_label }}</span>
+  </div>
+  {% for row in queue %}
+    <div class="admin-queue__item" x-data="{ open: false }">
+      <button type="button" class="admin-queue__row" @click="open = !open">
+        <span class="admin-badge admin-badge--{{ row.badge_token }}">{{ row.status }}</span>
+        <span class="admin-queue__name">{{ row.name }} {{ row.version }}</span>
+        <span class="admin-queue__who">{{ row.requester }}</span>
+      </button>
+      <form class="admin-queue__triage"
+            x-show="open"
+            x-cloak
+            hx-post="{% url 'admin_request_update' row.id %}"
+            hx-target="#admin-queue"
+            hx-swap="outerHTML">
+        <select class="admin-select"
+                name="status"
+                aria-label="status of this request">
+          {% for value, label in request_statuses %}
+            <option value="{{ value }}" {% if value == row.status %}selected{% endif %}>{{ label|lower }}</option>
+          {% endfor %}
+        </select>
+        <input class="admin-input"
+               type="text"
+               name="admin_note"
+               value="{{ row.admin_note }}"
+               placeholder="note the requester will see"
+               aria-label="note the requester will see">
+        <button class="btn btn--outline-accent admin-btn" type="submit">save</button>
+      </form>
+    </div>
+  {% empty %}
+    <p class="admin-empty u-prose">Nothing has been requested yet.</p>
+  {% endfor %}
+</div>

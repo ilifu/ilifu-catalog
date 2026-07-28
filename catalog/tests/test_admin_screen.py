@@ -1,0 +1,991 @@
+"""Tests for the admin scan-configuration screen — screen 4 of the handoff.
+
+Two properties are load-bearing here and get tests of their own rather than
+being asserted in passing:
+
+- **The gate.** The screen exists to let staff supply the one thing only
+  staff can (where to scan), so every route — the screen *and* every
+  mutating endpoint behind it — must refuse a signed-in non-admin outright,
+  not merely leave it un-linked. `test_should_refuse_*` covers each route by
+  name via `ADMIN_ROUTES`, so a route added without a gate fails here. The
+  same table also drives
+  `test_should_refuse_a_get_on_every_post_only_admin_route`: `CsrfViewMiddleware`
+  exempts safe methods, so a state-changing route that answers GET is
+  reachable cross-site with no token at all.
+- **Nothing on the screen is fabricated.** The watcher log, the index
+  numbers and the request queue all come from real rows, and the two numbers
+  this system cannot honestly measure (a full-rescan estimate, a count of
+  failed scan jobs) are marked as unmeasured rather than filled with the
+  design's sample values. `test_should_not_*` pins that down.
+
+Everything needs a real Postgres: the index card measures the catalogue's
+on-disk size with `pg_total_relation_size`, and the screen's counts run
+against real rows.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+from django.contrib.auth.models import Group, User
+from django.db import connection
+from django.test import Client
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django.utils import timezone
+
+from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
+from ilifu_catalog.software import views_admin
+from ilifu_catalog.software.models import (
+    UNCATEGORISED_DOMAIN_SLUG,
+    BinaryDiscoveryMethod,
+    CategoryRule,
+    CategoryRuleType,
+    ChangeEvent,
+    ChangeEventKind,
+    Domain,
+    ManPageDiscoveryMethod,
+    Package,
+    ScanRoot,
+    ScanRootStatus,
+    SoftwareKind,
+    Version,
+)
+
+pytestmark = pytest.mark.django_db
+
+SCAN_URL = '/admin/software/scan'
+ROOT_CREATE_URL = '/admin/software/scan/roots'
+RESCAN_URL = '/admin/software/scan/rescan'
+RULES_URL = '/admin/software/rules'
+RECATEGORISE_URL = '/admin/software/recategorise'
+
+#: Every route this screen owns, as (method, url-builder, refuses_get). Used
+#: by the three gate tests so a new admin route cannot be added without being
+#: covered by all of them.
+#:
+#: `refuses_get` marks a POST-only route — one that changes stored state and
+#: has no read to serve, so it must answer 405 to GET (see
+#: `test_should_refuse_a_get_on_every_post_only_admin_route` for why that is
+#: a security property, not tidiness). `RULES_URL` is the one route that
+#: appears twice: its GET lists the mapping rules and its POST adds one, so
+#: it is the single entry here that mutates and still answers GET.
+ADMIN_ROUTES: tuple[tuple[str, str, bool], ...] = (
+    ('get', SCAN_URL, False),
+    ('post', ROOT_CREATE_URL, True),
+    ('post', '/admin/software/scan/roots/{root_id}', True),
+    ('post', RESCAN_URL, True),
+    ('post', '/admin/software/requests/{request_id}', True),
+    ('get', RULES_URL, False),
+    ('post', RULES_URL, False),
+    ('post', '/admin/software/rules/{rule_id}/delete', True),
+    ('post', RECATEGORISE_URL, True),
+)
+
+#: The subset of `ADMIN_ROUTES` that must answer 405 to GET.
+POST_ONLY_ADMIN_ROUTES: tuple[str, ...] = tuple(
+    url_template for _, url_template, refuses_get in ADMIN_ROUTES if refuses_get
+)
+
+HTMX_HEADERS = {'HTTP_HX_REQUEST': 'true'}
+
+#: Every query one full render of the screen may issue: the signed-in user,
+#: their group check and their stored theme preference, the header's three
+#: stats queries, the roots, the change-event log, four index counts, the
+#: index size, the request queue and its "N new" count, and the
+#: uncategorised-package count. Deliberately a literal here rather than a
+#: constant the view exports — see
+#: `test_should_render_the_screen_within_a_fixed_query_budget`.
+SCREEN_QUERY_BUDGET = 16
+
+
+# --------------------------------------------------------------------------
+# fixtures and builders
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def admin_user() -> User:
+    user = User.objects.create_user(username='s.staff', password='irrelevant')
+    user.groups.add(Group.objects.create(name=ADMIN_GROUP_NAME))
+    return user
+
+
+@pytest.fixture
+def plain_user() -> User:
+    return User.objects.create_user(username='n.mokoena', password='irrelevant')
+
+
+@pytest.fixture
+def client(admin_user: User) -> Client:
+    """A client signed in as a member of `ilifu-software-admin`."""
+    signed_in = Client()
+    signed_in.force_login(admin_user)
+    return signed_in
+
+
+@pytest.fixture
+def plain_client(plain_user: User) -> Client:
+    """A client signed in as an ordinary catalogue user — never an admin."""
+    signed_in = Client()
+    signed_in.force_login(plain_user)
+    return signed_in
+
+
+@pytest.fixture
+def domains() -> dict[str, Domain]:
+    """The seeded domains, keyed by slug (the seed migration creates them)."""
+    return {domain.slug: domain for domain in Domain.objects.all()}
+
+
+def _root(
+    path: str,
+    *,
+    kind: str = SoftwareKind.MODULE,
+    status: str = ScanRootStatus.HEALTHY,
+    item_count: int = 0,
+    enabled: bool = True,
+    last_scanned: dt.datetime | None = None,
+) -> ScanRoot:
+    return ScanRoot.objects.create(
+        path=path,
+        kind=kind,
+        status=status,
+        item_count=item_count,
+        enabled=enabled,
+        last_scanned=last_scanned,
+    )
+
+
+def _package(name: str, *, domain_slug: str = 'radio-astronomy') -> Package:
+    return Package.objects.create(
+        slug=name.lower().replace(' ', '-'),
+        name=name,
+        domain=Domain.objects.get(slug=domain_slug),
+        source=SoftwareKind.MODULE,
+        blurb=f'{name} blurb',
+    )
+
+
+def _version(package: Package, scan_root: ScanRoot, version: str = '1.0') -> Version:
+    return Version.objects.create(
+        package=package,
+        scan_root=scan_root,
+        version=version,
+        prefix=f'/opt/{package.name}/{version}',
+        modulefile=f'/modules/{package.name}/{version}.lua',
+        record_type=SoftwareKind.MODULE,
+        binaries_discovered_via=BinaryDiscoveryMethod.MODULE_PATH_WALK,
+        manpages_discovered_via=ManPageDiscoveryMethod.MODULE_MANPATH_WALK,
+        last_scanned=timezone.now(),
+    )
+
+
+def _event(
+    scan_root: ScanRoot,
+    *,
+    kind: str = ChangeEventKind.ADDED,
+    description: str = 'casa/6.6.4',
+    at: dt.datetime | None = None,
+) -> ChangeEvent:
+    event = ChangeEvent.objects.create(
+        scan_root=scan_root, kind=kind, target_description=description
+    )
+    if at is not None:
+        # `timestamp` is `auto_now_add`, so it can only be moved afterwards.
+        ChangeEvent.objects.filter(pk=event.pk).update(timestamp=at)
+        event.refresh_from_db()
+    return event
+
+
+def _software_request(
+    user: User,
+    *,
+    name: str = 'bwa-meth',
+    version: str = '0.2.7',
+    status: str = RequestStatus.NEW,
+) -> SoftwareRequest:
+    return SoftwareRequest.objects.create(
+        user=user,
+        name=name,
+        version=version,
+        source_url='https://github.com/example/example',
+        status=status,
+    )
+
+
+def _rule(pattern: str, *, domain_slug: str = 'bioinformatics', priority: int = 10) -> CategoryRule:
+    return CategoryRule.objects.create(
+        pattern=pattern,
+        rule_type=CategoryRuleType.KEYWORD,
+        domain=Domain.objects.get(slug=domain_slug),
+        priority=priority,
+    )
+
+
+def _query_count(call: object) -> int:
+    """How many queries `call` (a zero-argument callable) issues."""
+    with CaptureQueriesContext(connection) as captured:
+        call()  # type: ignore[operator]
+    return len(captured)
+
+
+@pytest.fixture
+def seeded(admin_user: User) -> ScanRoot:
+    """One of everything the screen renders, so a bare GET has real data."""
+    scanned_at = timezone.now() - dt.timedelta(minutes=12)
+    module_root = _root('/idia/software/modules', item_count=412, last_scanned=scanned_at)
+    container_root = _root(
+        '/idia/software/containers',
+        kind=SoftwareKind.CONTAINER,
+        item_count=96,
+        last_scanned=scanned_at,
+    )
+    package = _package('casa')
+    _version(package, module_root, '6.6.4')
+    _event(module_root)
+    _event(container_root, kind=ChangeEventKind.REMOVED, description='gatk/4.5.0')
+    _software_request(admin_user)
+    _rule('casa', domain_slug='radio-astronomy')
+    return module_root
+
+
+# --------------------------------------------------------------------------
+# the gate — the whole security premise of the screen
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(('method', 'url_template', 'refuses_get'), ADMIN_ROUTES)
+def test_should_redirect_to_login_when_an_anonymous_visitor_hits_an_admin_route(
+    api_client: Client, admin_user: User, method: str, url_template: str, refuses_get: bool
+) -> None:
+    url = url_template.format(root_id=_root('/a').pk, request_id=1, rule_id=1)
+
+    response = getattr(api_client, method)(url)
+
+    assert response.status_code == 302
+    assert reverse('oidc_authentication_init') in response['Location']
+
+
+@pytest.mark.parametrize(('method', 'url_template', 'refuses_get'), ADMIN_ROUTES)
+def test_should_refuse_a_signed_in_non_admin_when_they_hit_an_admin_route(
+    plain_client: Client, plain_user: User, method: str, url_template: str, refuses_get: bool
+) -> None:
+    """A logged-in ordinary user is refused outright, not merely un-linked."""
+    root = _root('/a')
+    software_request = _software_request(plain_user)
+    rule = _rule('bwa')
+    url = url_template.format(root_id=root.pk, request_id=software_request.pk, rule_id=rule.pk)
+
+    response = getattr(plain_client, method)(url)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize('url_template', POST_ONLY_ADMIN_ROUTES)
+def test_should_refuse_a_get_on_every_post_only_admin_route(
+    client: Client, admin_user: User, seeded: ScanRoot, url_template: str
+) -> None:
+    """A mutating route must answer 405 to GET, and change nothing.
+
+    `CsrfViewMiddleware` exempts safe methods, so a mutating view that also
+    answers GET is reachable cross-site with no token: an `<img src>` in a
+    page an admin merely opens would delete a mapping rule, re-queue every
+    scan root, or start a recategorise. Asserted per route from the same
+    table the gate tests walk, so a new mutating route cannot be added
+    without `require_POST`.
+    """
+    software_request = SoftwareRequest.objects.get()
+    rule = CategoryRule.objects.get(pattern='casa')
+    url = url_template.format(root_id=seeded.pk, request_id=software_request.pk, rule_id=rule.pk)
+    before = (
+        sorted(ScanRoot.objects.values_list('pk', 'path', 'status', 'enabled')),
+        sorted(CategoryRule.objects.values_list('pk', 'pattern', 'domain_id')),
+        sorted(SoftwareRequest.objects.values_list('pk', 'status', 'admin_note')),
+        sorted(Package.objects.values_list('pk', 'domain_id')),
+    )
+
+    response = client.get(url)
+
+    assert response.status_code == 405
+    assert before == (
+        sorted(ScanRoot.objects.values_list('pk', 'path', 'status', 'enabled')),
+        sorted(CategoryRule.objects.values_list('pk', 'pattern', 'domain_id')),
+        sorted(SoftwareRequest.objects.values_list('pk', 'status', 'admin_note')),
+        sorted(Package.objects.values_list('pk', 'domain_id')),
+    )
+
+
+def test_should_never_mutate_anything_when_a_non_admin_posts_to_a_root_route(
+    plain_client: Client,
+) -> None:
+    plain_client.post(ROOT_CREATE_URL, {'path': '/evil/modules', 'kind': SoftwareKind.MODULE})
+
+    assert not ScanRoot.objects.filter(path='/evil/modules').exists()
+
+
+def test_should_render_the_screen_when_the_user_carries_the_admin_group(
+    client: Client, seeded: ScanRoot
+) -> None:
+    response = client.get(SCAN_URL)
+
+    assert response.status_code == 200
+    body = response.content.decode()
+    assert 'Scan configuration' in body
+    assert 'admin only' in body
+    assert 'keycloak group: ilifu-software-admin' in body
+
+
+# --------------------------------------------------------------------------
+# module and container roots
+# --------------------------------------------------------------------------
+
+
+def test_should_list_module_and_container_roots_in_separate_tables(
+    client: Client, seeded: ScanRoot
+) -> None:
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'MODULE ROOTS' in body.upper()
+    assert 'CONTAINER ROOTS' in body.upper()
+    assert '/idia/software/modules' in body
+    assert '412 modulefiles' in body
+    assert '96 .sif' in body
+
+
+def test_should_dash_the_count_when_a_root_has_never_been_scanned(client: Client) -> None:
+    """`item_count` is 0 until a snapshot lands; "0 modulefiles" would lie."""
+    _root('/users/shared/modules', status=ScanRootStatus.UNREADABLE, last_scanned=None)
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'unreadable' in body
+    assert '—' in body
+    assert '0 modulefiles' not in body
+
+
+def test_should_create_a_scan_root_when_an_admin_adds_a_path(client: Client) -> None:
+    response = client.post(
+        ROOT_CREATE_URL,
+        {'path': '/cbio/soft/modules', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert response.status_code == 200
+    created = ScanRoot.objects.get(path='/cbio/soft/modules')
+    assert created.kind == SoftwareKind.MODULE
+    assert created.enabled is True
+    # A freshly added root has never been scanned: queued is the truthful
+    # starting status, and it is what the collector's next snapshot clears.
+    assert created.status == ScanRootStatus.QUEUED
+
+
+def test_should_create_a_container_root_when_the_container_form_is_used(client: Client) -> None:
+    client.post(
+        ROOT_CREATE_URL,
+        {'path': '/cbio/images', 'kind': SoftwareKind.CONTAINER},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.get(path='/cbio/images').kind == SoftwareKind.CONTAINER
+
+
+def test_should_refuse_a_relative_path_when_adding_a_root(client: Client) -> None:
+    response = client.post(
+        ROOT_CREATE_URL, {'path': 'relative/modules', 'kind': SoftwareKind.MODULE}, **HTMX_HEADERS
+    )
+
+    assert not ScanRoot.objects.filter(path='relative/modules').exists()
+    assert 'absolute' in response.content.decode()
+
+
+def test_should_refuse_an_empty_path_when_adding_a_root(client: Client) -> None:
+    client.post(ROOT_CREATE_URL, {'path': '   ', 'kind': SoftwareKind.MODULE}, **HTMX_HEADERS)
+
+    assert ScanRoot.objects.count() == 0
+
+
+def test_should_refuse_an_unknown_kind_when_adding_a_root(client: Client) -> None:
+    client.post(ROOT_CREATE_URL, {'path': '/some/path', 'kind': 'wishful'}, **HTMX_HEADERS)
+
+    assert not ScanRoot.objects.filter(path='/some/path').exists()
+
+
+def test_should_refuse_a_duplicate_path_when_adding_a_root(client: Client) -> None:
+    _root('/idia/software/modules')
+
+    response = client.post(
+        ROOT_CREATE_URL,
+        {'path': '/idia/software/modules', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.filter(path='/idia/software/modules').count() == 1
+    assert 'already' in response.content.decode()
+
+
+def test_should_redirect_back_to_the_screen_when_a_root_is_added_without_htmx(
+    client: Client,
+) -> None:
+    response = client.post(ROOT_CREATE_URL, {'path': '/a/b', 'kind': SoftwareKind.MODULE})
+
+    assert response.status_code == 302
+    assert response['Location'] == SCAN_URL
+    assert ScanRoot.objects.filter(path='/a/b').exists()
+
+
+def test_should_edit_a_roots_path_when_an_admin_saves_the_edit_form(client: Client) -> None:
+    root = _root('/idia/software/modules')
+
+    client.post(
+        f'/admin/software/scan/roots/{root.pk}',
+        {'path': '/idia/software/modules2', 'enabled': 'on'},
+        **HTMX_HEADERS,
+    )
+
+    root.refresh_from_db()
+    assert root.path == '/idia/software/modules2'
+    assert root.enabled is True
+
+
+def test_should_disable_a_root_when_the_enabled_box_is_cleared(client: Client) -> None:
+    root = _root('/idia/software/modules')
+
+    client.post(f'/admin/software/scan/roots/{root.pk}', {'path': root.path}, **HTMX_HEADERS)
+
+    root.refresh_from_db()
+    assert root.enabled is False
+
+
+def test_should_re_enable_a_root_when_the_enabled_box_is_ticked_again(client: Client) -> None:
+    root = _root('/idia/software/modules', enabled=False)
+
+    client.post(
+        f'/admin/software/scan/roots/{root.pk}',
+        {'path': root.path, 'enabled': 'on'},
+        **HTMX_HEADERS,
+    )
+
+    root.refresh_from_db()
+    assert root.enabled is True
+
+
+def test_should_leave_the_root_alone_when_an_edit_would_collide_with_another_path(
+    client: Client,
+) -> None:
+    first = _root('/idia/software/modules')
+    _root('/cbio/soft/modules')
+
+    response = client.post(
+        f'/admin/software/scan/roots/{first.pk}',
+        {'path': '/cbio/soft/modules', 'enabled': 'on'},
+        **HTMX_HEADERS,
+    )
+
+    first.refresh_from_db()
+    assert first.path == '/idia/software/modules'
+    assert 'already' in response.content.decode()
+
+
+# --------------------------------------------------------------------------
+# the watcher card — status, the honest log, and "rescan all"
+# --------------------------------------------------------------------------
+
+
+def test_should_mark_every_enabled_root_queued_when_rescan_all_is_posted(
+    client: Client,
+) -> None:
+    module_root = _root('/idia/software/modules', status=ScanRootStatus.HEALTHY)
+    container_root = _root(
+        '/idia/software/containers', kind=SoftwareKind.CONTAINER, status=ScanRootStatus.HEALTHY
+    )
+
+    response = client.post(RESCAN_URL, **HTMX_HEADERS)
+
+    assert response.status_code == 200
+    module_root.refresh_from_db()
+    container_root.refresh_from_db()
+    assert module_root.status == ScanRootStatus.QUEUED
+    assert container_root.status == ScanRootStatus.QUEUED
+
+
+def test_should_leave_a_disabled_root_alone_when_rescan_all_is_posted(client: Client) -> None:
+    disabled = _root('/retired/modules', enabled=False, status=ScanRootStatus.HEALTHY)
+
+    client.post(RESCAN_URL, **HTMX_HEADERS)
+
+    disabled.refresh_from_db()
+    assert disabled.status == ScanRootStatus.HEALTHY
+
+
+def test_should_render_real_change_events_in_the_watcher_log(client: Client) -> None:
+    root = _root('/idia/software/modules')
+    _event(root, kind=ChangeEventKind.ADDED, description='casa/6.6.4')
+    _event(root, kind=ChangeEventKind.REMOVED, description='gatk/4.5.0')
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'casa/6.6.4' in body
+    assert 'gatk/4.5.0' in body
+    assert '/idia/software/modules' in body
+
+
+def test_should_say_so_plainly_when_no_scan_activity_has_been_recorded(client: Client) -> None:
+    """An empty log, never a plausible-looking invented one."""
+    _root('/idia/software/modules')
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'No scan activity recorded yet' in body
+    for invented in ('inotify: modulefile changed', 'parsed prepend_path', 'indexed 12 binaries'):
+        assert invented not in body
+
+
+def test_should_report_the_newest_change_event_as_the_last_event(client: Client) -> None:
+    root = _root('/idia/software/modules')
+    _event(root, description='old', at=timezone.now() - dt.timedelta(days=3))
+    _event(root, description='new', at=timezone.now() - dt.timedelta(minutes=4))
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'last event 4' in body
+
+
+def test_should_say_the_watcher_is_awaiting_a_first_scan_when_no_root_was_ever_scanned(
+    client: Client,
+) -> None:
+    _root('/idia/software/modules', last_scanned=None)
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'awaiting first scan' in body
+
+
+def test_should_say_no_roots_are_configured_when_there_are_none(client: Client) -> None:
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'no roots configured' in body
+
+
+def test_should_report_the_watcher_as_receiving_scans_when_a_snapshot_landed_recently(
+    client: Client,
+) -> None:
+    _root('/idia/software/modules', last_scanned=timezone.now() - dt.timedelta(minutes=5))
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'receiving scans' in body
+
+
+def test_should_report_stalled_when_the_newest_snapshot_is_older_than_the_window(
+    client: Client,
+) -> None:
+    _root(
+        '/idia/software/modules',
+        last_scanned=timezone.now() - views_admin.WATCHER_FRESH_WINDOW - dt.timedelta(hours=1),
+    )
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'no recent scans' in body
+
+
+def test_should_not_claim_a_count_of_failed_scan_jobs(client: Client, seeded: ScanRoot) -> None:
+    """Nothing records a failed scan, so no such count may be printed."""
+    body = client.get(SCAN_URL).content.decode()
+
+    assert '0 failed' not in body
+
+
+def test_should_count_unreadable_roots_rather_than_invented_failures(client: Client) -> None:
+    _root('/users/shared/modules', status=ScanRootStatus.UNREADABLE)
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert '1 root unreadable' in body
+
+
+# --------------------------------------------------------------------------
+# the sidebar — index stats
+# --------------------------------------------------------------------------
+
+
+def test_should_count_real_rows_in_the_index_card(client: Client, seeded: ScanRoot) -> None:
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'packages' in body
+    assert 'versions' in body
+    assert 'man pages' in body
+    # One package, one version were seeded — the design's 1,412 must not appear.
+    assert '1,412' not in body
+
+
+def test_should_not_invent_a_full_rescan_estimate(client: Client, seeded: ScanRoot) -> None:
+    """No scan duration is recorded anywhere, so the estimate is marked unmeasured."""
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'full rescan' in body
+    assert 'not measured' in body
+    assert '~19 min' not in body
+
+
+def test_should_measure_the_index_size_from_postgres(client: Client, seeded: ScanRoot) -> None:
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'index size' in body
+    assert '218 MB' not in body
+
+
+def test_should_report_the_index_size_as_unmeasured_on_a_non_postgres_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(connection, 'vendor', 'sqlite')
+
+    assert views_admin.index_size_bytes() is None
+
+
+# --------------------------------------------------------------------------
+# the sidebar — request queue triage
+# --------------------------------------------------------------------------
+
+
+def test_should_show_the_new_request_count_and_real_rows(
+    client: Client, admin_user: User, plain_user: User
+) -> None:
+    _software_request(plain_user, name='bwa-meth')
+    _software_request(admin_user, name='casacore', status=RequestStatus.BUILDING)
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert '1 new' in body
+    assert 'bwa-meth' in body
+    assert 'n.mokoena' in body
+
+
+def test_should_move_a_request_through_the_queue_when_an_admin_triages_it(
+    client: Client, plain_user: User
+) -> None:
+    software_request = _software_request(plain_user)
+
+    response = client.post(
+        f'/admin/software/requests/{software_request.pk}',
+        {'status': RequestStatus.BUILDING, 'admin_note': 'building against gcc 13'},
+        **HTMX_HEADERS,
+    )
+
+    assert response.status_code == 200
+    software_request.refresh_from_db()
+    assert software_request.status == RequestStatus.BUILDING
+    assert software_request.admin_note == 'building against gcc 13'
+
+
+def test_should_refuse_an_unknown_status_when_triaging_a_request(
+    client: Client, plain_user: User
+) -> None:
+    software_request = _software_request(plain_user)
+
+    client.post(
+        f'/admin/software/requests/{software_request.pk}',
+        {'status': 'wishful', 'admin_note': ''},
+        **HTMX_HEADERS,
+    )
+
+    software_request.refresh_from_db()
+    assert software_request.status == RequestStatus.NEW
+
+
+def test_should_keep_the_existing_note_when_triage_posts_no_note(
+    client: Client, plain_user: User
+) -> None:
+    software_request = _software_request(plain_user)
+    software_request.admin_note = 'already said this'
+    software_request.save(update_fields=['admin_note'])
+
+    client.post(
+        f'/admin/software/requests/{software_request.pk}',
+        {'status': RequestStatus.ACCEPTED},
+        **HTMX_HEADERS,
+    )
+
+    software_request.refresh_from_db()
+    assert software_request.admin_note == 'already said this'
+    assert software_request.status == RequestStatus.ACCEPTED
+
+
+# --------------------------------------------------------------------------
+# the sidebar — category mapping
+# --------------------------------------------------------------------------
+
+
+def test_should_count_uncategorised_packages_in_the_mapping_card(client: Client) -> None:
+    _package('mystery', domain_slug=UNCATEGORISED_DOMAIN_SLUG)
+    _package('casa')
+
+    body = client.get(SCAN_URL).content.decode()
+
+    assert '1 package is uncategorised' in body
+    assert 'not guesswork' in body
+
+
+def test_should_list_the_real_category_rules_when_the_mapping_panel_is_opened(
+    client: Client,
+) -> None:
+    _rule('bwa', domain_slug='bioinformatics', priority=20)
+
+    body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+    assert 'bwa' in body
+    assert 'Bioinformatics' in body
+
+
+def test_should_render_the_rules_panel_inline_when_the_screen_is_loaded_with_rules(
+    client: Client,
+) -> None:
+    _rule('bwa')
+
+    body = client.get(f'{SCAN_URL}?rules=1').content.decode()
+
+    assert 'bwa' in body
+
+
+def test_should_create_a_category_rule_when_an_admin_adds_one(client: Client) -> None:
+    bioinformatics = Domain.objects.get(slug='bioinformatics')
+
+    client.post(
+        RULES_URL,
+        {
+            'pattern': 'flux-calibration-toolkit',
+            'rule_type': CategoryRuleType.KEYWORD,
+            'domain': str(bioinformatics.pk),
+            'priority': '30',
+        },
+        **HTMX_HEADERS,
+    )
+
+    created = CategoryRule.objects.get(pattern='flux-calibration-toolkit')
+    assert created.domain_id == bioinformatics.pk
+    assert created.priority == 30
+
+
+def test_should_refuse_an_uncompilable_regex_rule(client: Client) -> None:
+    bioinformatics = Domain.objects.get(slug='bioinformatics')
+
+    response = client.post(
+        RULES_URL,
+        {
+            'pattern': '(unclosed',
+            'rule_type': CategoryRuleType.REGEX,
+            'domain': str(bioinformatics.pk),
+            'priority': '30',
+        },
+        **HTMX_HEADERS,
+    )
+
+    assert not CategoryRule.objects.filter(pattern='(unclosed').exists()
+    assert 'regular expression' in response.content.decode()
+
+
+def test_should_refuse_a_rule_with_no_domain(client: Client) -> None:
+    response = client.post(
+        RULES_URL,
+        {'pattern': 'orphan', 'rule_type': CategoryRuleType.KEYWORD, 'domain': ''},
+        **HTMX_HEADERS,
+    )
+
+    assert not CategoryRule.objects.filter(pattern='orphan').exists()
+    assert 'Choose a domain' in response.content.decode()
+
+
+def test_should_refuse_a_rule_with_no_pattern(client: Client) -> None:
+    bioinformatics = Domain.objects.get(slug='bioinformatics')
+
+    response = client.post(
+        RULES_URL,
+        {
+            'pattern': '   ',
+            'rule_type': CategoryRuleType.KEYWORD,
+            'domain': str(bioinformatics.pk),
+        },
+        **HTMX_HEADERS,
+    )
+
+    assert 'needs a pattern' in response.content.decode()
+
+
+def test_should_refuse_a_rule_of_an_unknown_type(client: Client) -> None:
+    bioinformatics = Domain.objects.get(slug='bioinformatics')
+
+    response = client.post(
+        RULES_URL,
+        {'pattern': 'wishful', 'rule_type': 'vibes', 'domain': str(bioinformatics.pk)},
+        **HTMX_HEADERS,
+    )
+
+    assert not CategoryRule.objects.filter(pattern='wishful').exists()
+    assert 'not a rule type' in response.content.decode()
+
+
+def test_should_fall_back_to_the_default_priority_when_it_is_not_a_number(
+    client: Client,
+) -> None:
+    bioinformatics = Domain.objects.get(slug='bioinformatics')
+
+    client.post(
+        RULES_URL,
+        {
+            'pattern': 'zzz-unique-pattern',
+            'rule_type': CategoryRuleType.KEYWORD,
+            'domain': str(bioinformatics.pk),
+            'priority': 'soon',
+        },
+        **HTMX_HEADERS,
+    )
+
+    assert CategoryRule.objects.get(pattern='zzz-unique-pattern').priority == 100
+
+
+def test_should_delete_a_category_rule_when_an_admin_removes_it(client: Client) -> None:
+    rule = _rule('obsolete')
+
+    client.post(f'/admin/software/rules/{rule.pk}/delete', **HTMX_HEADERS)
+
+    assert not CategoryRule.objects.filter(pk=rule.pk).exists()
+
+
+def test_should_recategorise_packages_when_an_admin_runs_it_from_the_screen(
+    client: Client,
+) -> None:
+    package = _package('samtools', domain_slug=UNCATEGORISED_DOMAIN_SLUG)
+    _rule('samtools', domain_slug='bioinformatics')
+
+    response = client.post(RECATEGORISE_URL, **HTMX_HEADERS)
+
+    package.refresh_from_db()
+    assert package.domain.slug == 'bioinformatics'
+    assert 'recategorised 1' in response.content.decode()
+
+
+# --------------------------------------------------------------------------
+# query counts — no N+1 across roots, events or requests
+# --------------------------------------------------------------------------
+
+
+def test_should_not_query_per_root_event_or_request_when_the_screen_grows(
+    client: Client, admin_user: User
+) -> None:
+    small_root = _root('/small/modules')
+    _event(small_root)
+    _software_request(admin_user, name='one')
+    baseline = _query_count(lambda: client.get(SCAN_URL))
+
+    for index in range(6):
+        root = _root(f'/root-{index}/modules', kind=SoftwareKind.MODULE)
+        _event(root, description=f'pkg-{index}/1.0')
+        _event(root, description=f'pkg-{index}/2.0', kind=ChangeEventKind.UPDATED)
+        _software_request(admin_user, name=f'req-{index}')
+
+    grown = _query_count(lambda: client.get(SCAN_URL))
+
+    assert grown == baseline
+
+
+def test_should_render_the_screen_within_a_fixed_query_budget(
+    client: Client, seeded: ScanRoot
+) -> None:
+    """A literal, not a constant imported from the view.
+
+    The number is only worth asserting if changing the view's query plan
+    breaks this test, which it cannot do if the view supplies the expected
+    value itself.
+    """
+    assert _query_count(lambda: client.get(SCAN_URL)) == SCREEN_QUERY_BUDGET
+
+
+# --------------------------------------------------------------------------
+# working without htmx, and the edges
+# --------------------------------------------------------------------------
+
+
+def test_should_do_nothing_when_editing_a_root_that_no_longer_exists(client: Client) -> None:
+    """A stale edit form is a no-op, never a 500 or a resurrected row."""
+    response = client.post('/admin/software/scan/roots/999999', {'path': '/gone'}, **HTMX_HEADERS)
+
+    assert response.status_code == 200
+    assert not ScanRoot.objects.filter(path='/gone').exists()
+
+
+def test_should_refuse_a_path_too_long_for_the_column(client: Client) -> None:
+    over_long = '/' + 'x' * 600
+
+    response = client.post(
+        ROOT_CREATE_URL, {'path': over_long, 'kind': SoftwareKind.MODULE}, **HTMX_HEADERS
+    )
+
+    assert not ScanRoot.objects.filter(path=over_long).exists()
+    assert 'too long' in response.content.decode()
+
+
+def test_should_carry_a_validation_error_back_in_the_url_when_htmx_is_absent(
+    client: Client,
+) -> None:
+    response = client.post(ROOT_CREATE_URL, {'path': 'relative', 'kind': SoftwareKind.MODULE})
+
+    assert response.status_code == 302
+    assert 'error=' in response['Location']
+
+
+def test_should_redirect_with_the_rules_panel_open_when_a_rule_is_added_without_htmx(
+    client: Client,
+) -> None:
+    bioinformatics = Domain.objects.get(slug='bioinformatics')
+
+    response = client.post(
+        RULES_URL,
+        {
+            'pattern': 'plain-form-rule',
+            'rule_type': CategoryRuleType.KEYWORD,
+            'domain': str(bioinformatics.pk),
+        },
+    )
+
+    assert response.status_code == 302
+    assert response['Location'] == f'{SCAN_URL}?rules=1'
+    assert CategoryRule.objects.filter(pattern='plain-form-rule').exists()
+
+
+def test_should_redirect_with_the_rules_panel_open_when_a_rule_is_deleted_without_htmx(
+    client: Client,
+) -> None:
+    rule = _rule('obsolete')
+
+    response = client.post(f'/admin/software/rules/{rule.pk}/delete')
+
+    assert response['Location'] == f'{SCAN_URL}?rules=1'
+    assert not CategoryRule.objects.filter(pk=rule.pk).exists()
+
+
+def test_should_redirect_with_the_rules_panel_open_when_recategorise_runs_without_htmx(
+    client: Client,
+) -> None:
+    package = _package('samtools', domain_slug=UNCATEGORISED_DOMAIN_SLUG)
+    _rule('samtools', domain_slug='bioinformatics')
+
+    response = client.post(RECATEGORISE_URL)
+
+    assert response['Location'] == f'{SCAN_URL}?rules=1'
+    package.refresh_from_db()
+    assert package.domain.slug == 'bioinformatics'
+
+
+def test_should_redirect_back_to_the_screen_when_rescan_runs_without_htmx(
+    client: Client,
+) -> None:
+    root = _root('/idia/software/modules')
+
+    response = client.post(RESCAN_URL)
+
+    assert response['Location'] == SCAN_URL
+    root.refresh_from_db()
+    assert root.status == ScanRootStatus.QUEUED

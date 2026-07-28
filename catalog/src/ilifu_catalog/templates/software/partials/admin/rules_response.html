@@ -1,0 +1,8 @@
+{% comment %}
+  The response to adding, removing or re-applying a mapping rule: the panel
+  (the primary swap) plus the sidebar's mapping card out of band, because
+  every one of those actions can move the uncategorised package count the
+  card reports.
+{% endcomment %}
+{% include "software/partials/admin/_rules_panel.html" %}
+{% include "software/partials/admin/_mapping_card.html" with oob=True %}

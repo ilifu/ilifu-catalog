@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% load static %}
+{% comment %}
+  Screen 4 of the handoff design: scan configuration, staff only.
+
+  Every route behind this screen is gated in the view with
+  `accounts.permissions.admin_required`, so this template is never rendered
+  for anyone outside the `ilifu-software-admin` group — the `admin only`
+  badge states that fact, it does not enforce it.
+
+  Nothing here is sample data. The roots tables, the watcher log, the index
+  counts, the request queue and the uncategorised count all come from real
+  rows, and the two figures this system cannot measure (a full-rescan
+  estimate, a count of failed scan jobs) are marked unmeasured rather than
+  filled in from the design's samples — see `views_admin`'s module
+  docstring, "Proof, not decoration".
+{% endcomment %}
+{% block title %}Scan configuration · ilifu / software{% endblock %}
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'css/admin.css' %}">
+{% endblock %}
+{% block header %}
+  {% include "partials/app_header.html" %}
+{% endblock %}
+{% block content %}
+  <div class="admin">
+    <div class="admin-titlerow">
+      <h1 class="u-title admin-title">Scan configuration</h1>
+      <span class="admin-onlybadge">admin only</span>
+      <span class="admin-group">keycloak group: {{ admin_group_name }}</span>
+    </div>
+    <div class="admin-columns">
+      <div class="admin-main">
+        {% include "software/partials/admin/_roots_section.html" %}
+        {% include "software/partials/admin/_watcher.html" %}
+        {% if rules_open %}
+          {% include "software/partials/admin/_rules_panel.html" %}
+        {% else %}
+          <div id="admin-rules"></div>
+        {% endif %}
+      </div>
+      <div class="admin-sidebar">
+        {% include "software/partials/admin/_index_card.html" %}
+        {% include "software/partials/admin/_queue_card.html" %}
+        {% include "software/partials/admin/_mapping_card.html" %}
+      </div>
+    </div>
+  </div>
+{% endblock %}

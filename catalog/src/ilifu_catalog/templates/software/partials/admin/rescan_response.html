@@ -1,0 +1,8 @@
+{% comment %}
+  The response to `rescan all`: the watcher card (the primary swap) plus the
+  roots section out of band. Flagging every enabled root QUEUED changes a
+  status dot on every row, so leaving the tables alone would show an admin
+  a screen that contradicts what they just did.
+{% endcomment %}
+{% include "software/partials/admin/_watcher_card.html" %}
+{% include "software/partials/admin/_roots_section.html" with oob=True %}

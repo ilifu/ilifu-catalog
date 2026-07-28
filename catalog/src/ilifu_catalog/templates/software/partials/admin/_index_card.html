@@ -1,0 +1,19 @@
+{% comment %}
+  INDEX — real counts, and unmeasured figures marked as such.
+
+  `index size` is the on-disk size of the catalogue's own tables, measured
+  with `pg_total_relation_size`; `full rescan` has nothing behind it (no
+  scan is timed anywhere) and so reads "not measured" rather than the
+  design's sample estimate. See `views_admin._index_context`.
+{% endcomment %}
+<div class="admin-card">
+  <span class="u-label">Index</span>
+  {% for stat in index_stats %}
+    <div class="admin-stat">
+      <span class="admin-stat__key">{{ stat.label }}</span>
+      <span class="admin-stat__value{% if not stat.measured %} admin-stat__value--unmeasured{% endif %}">
+        {{ stat.value }}
+      </span>
+    </div>
+  {% endfor %}
+</div>

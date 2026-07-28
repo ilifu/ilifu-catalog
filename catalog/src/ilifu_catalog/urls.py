@@ -4,10 +4,20 @@ from django.conf import settings
 from django.urls import URLPattern, URLResolver, include, path
 
 from ilifu_catalog.software.api import api
+from ilifu_catalog.software.views_admin import (
+    admin_category_rule_delete,
+    admin_category_rules,
+    admin_recategorise,
+    admin_request_update,
+    admin_rescan,
+    admin_scan,
+    admin_scan_root_create,
+    admin_scan_root_update,
+)
 from ilifu_catalog.software.views_catalog import catalog_detail, catalog_results
 from ilifu_catalog.software.views_manpage import manpage_raw
 from ilifu_catalog.software.views_public import software_route
-from ilifu_catalog.views import design_system_scaffold, healthz
+from ilifu_catalog.views import healthz
 
 # `api.urls` resolves to an `include()`-style tuple whose pattern list holds
 # `URLResolver` entries (one per ninja router), not bare `URLPattern`s, so the
@@ -37,9 +47,32 @@ urlpatterns: list[URLPattern | URLResolver] = [
     # `/software/request/name-check` with no trailing slash, matching the
     # rest of this prefix.
     path('software/', include('ilifu_catalog.requests_app.urls')),
-    # NOTE: scaffolding for the UI-foundation milestone — see the NOTE on
-    # `design_system_scaffold` in views.py. Remove once a real screen exists.
-    path('_design-system', design_system_scaffold, name='design_system_scaffold'),
+    # M6's admin screen and the endpoints its controls post to. Every one of
+    # them is gated in the view with `accounts.permissions.admin_required` —
+    # the gate is the view's, not the URLconf's, so a route cannot be
+    # reachable ungated by being mounted somewhere else later. `admin/` here
+    # is the product's own admin screen and has nothing to do with
+    # `django.contrib.admin`, which this project never mounts.
+    path('admin/software/scan', admin_scan, name='admin_scan'),
+    path('admin/software/scan/roots', admin_scan_root_create, name='admin_scan_root_create'),
+    path(
+        'admin/software/scan/roots/<int:root_id>',
+        admin_scan_root_update,
+        name='admin_scan_root_update',
+    ),
+    path('admin/software/scan/rescan', admin_rescan, name='admin_rescan'),
+    path(
+        'admin/software/requests/<int:request_id>',
+        admin_request_update,
+        name='admin_request_update',
+    ),
+    path('admin/software/rules', admin_category_rules, name='admin_category_rules'),
+    path(
+        'admin/software/rules/<int:rule_id>/delete',
+        admin_category_rule_delete,
+        name='admin_category_rule_delete',
+    ),
+    path('admin/software/recategorise', admin_recategorise, name='admin_recategorise'),
 ]
 
 

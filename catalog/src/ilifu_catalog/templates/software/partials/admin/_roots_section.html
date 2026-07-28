@@ -1,0 +1,19 @@
+{% comment %}
+  MODULE ROOTS and CONTAINER ROOTS, the one thing only staff can supply.
+
+  Both tables live inside a single swap target (`#admin-roots`): adding,
+  editing or disabling a root re-renders this whole section, and so does
+  `rescan all` (out of band), because flagging every enabled root QUEUED
+  changes the status dot on every row. One target means the two tables can
+  never disagree about what is configured.
+
+  `oob` — include with `oob=True` to have htmx swap this section out of band
+  as part of another response.
+{% endcomment %}
+<div id="admin-roots"
+     class="admin-roots"
+     {% if oob %}hx-swap-oob="true"{% endif %}>
+  {% if root_error %}<p class="admin-error">{{ root_error }}</p>{% endif %}
+  {% include "software/partials/admin/_roots_table.html" with label="Module roots" explanation="scanned with `module show` — PATH / MANPATH parsed from each modulefile" rows=module_roots kind="module" placeholder="/path/to/modulefiles" %}
+  {% include "software/partials/admin/_roots_table.html" with label="Container roots" explanation="*.sif inspected for PATH binaries and man pages; skipped when the digest is unchanged" rows=container_roots kind="container" placeholder="/path/to/containers" %}
+</div>

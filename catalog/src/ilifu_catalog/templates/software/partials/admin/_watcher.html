@@ -1,0 +1,13 @@
+{% comment %}
+  The WATCHER block: a label, and the card that htmx swaps.
+
+  The `x-data` sits out here, outside `#admin-watcher-card`, on purpose. The
+  `rescan all` button flips its label to `queued ✓` for 1600ms while the
+  htmx POST replaces the card underneath it; if the flag lived inside the
+  swapped card, the swap would destroy the state mid-flip and the label
+  would snap back.
+{% endcomment %}
+<div class="admin-watcher" x-data="{ queued: false }">
+  <span class="u-label">Watcher</span>
+  {% include "software/partials/admin/_watcher_card.html" %}
+</div>
