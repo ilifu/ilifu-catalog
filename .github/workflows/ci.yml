@@ -1,0 +1,266 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least-privilege by default; each job grants only what it needs.
+permissions: {}
+
+# NOTE: every action is pinned to a full vX.Y.Z tag, not a moving major like @v7.
+# Two reasons. webfactory/ssh-agent publishes only v0.x tags and has no moving
+# major to point at, so a short pin there does not resolve at all. And a full pin
+# means Dependabot proposes upgrades as reviewable diffs rather than the tag
+# silently moving under us. Versions verified against each repo's latest release
+# on 2026-07-28; input schemas checked against the action.yml at that tag.
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Install project (all workspace members + dev group)
+        # --all-packages is load-bearing: the workspace root is a virtual
+        # project (`[tool.uv] package = false`) with no dependencies of its
+        # own, so a bare `uv sync` installs nothing — not Django, not the
+        # workspace members themselves.
+        run: uv sync --locked --all-packages
+
+      - name: Run pre-commit on all files
+        run: uv run pre-commit run --all-files
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ilifu
+          POSTGRES_PASSWORD: ilifu
+          POSTGRES_DB: ilifu_catalog
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ilifu -d ilifu_catalog"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      # Same variable names as compose/settings, but pointed at the service
+      # containers via localhost — from the runner's perspective the service
+      # containers are published on localhost, not reachable as "db"/"redis".
+      DJANGO_SETTINGS_MODULE: ilifu_catalog.settings.test
+      DJANGO_SECRET_KEY: ci-test-secret-key-not-for-production-use
+      DJANGO_DEBUG: '0'
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_URL: postgresql://ilifu:ilifu@localhost:5432/ilifu_catalog
+      REDIS_URL: redis://localhost:6379/0
+      CELERY_BROKER_URL: redis://localhost:6379/1
+      SITE_ADDRESS: ':80'
+      SUPPORT_EMAIL: support@ilifu.ac.za
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Install project (all workspace members + dev group)
+        # --all-packages is load-bearing: the workspace root is a virtual
+        # project (`[tool.uv] package = false`) with no dependencies of its
+        # own, so a bare `uv sync` installs nothing — not Django, not the
+        # workspace members themselves.
+        run: uv sync --locked --all-packages
+
+      - name: Run tests under coverage
+        run: uv run coverage run -m pytest
+
+      - name: Coverage gate (a) — project-wide, fail under 95%
+        run: uv run coverage report
+
+      - name: Coverage gate (b) — domain-logic modules, fail under 100%
+        run: |
+          # These modules don't exist yet in M0. Gate (b) must become an
+          # enforced 100%-coverage check the moment any of them is added,
+          # without failing the build while none of them exist.
+          #
+          # `coverage report --include=<patterns>` exits 1 with
+          # "No data to report." when nothing matches the include patterns,
+          # so we explicitly check for the files first rather than relying on
+          # coverage's own exit code to distinguish "absent" from "uncovered".
+          domain_module_names=(
+            ingest.py
+            manpages.py
+            search.py
+            categories.py
+            claims.py
+            modules.py
+            containers.py
+          )
+
+          found_files=()
+          for module_name in "${domain_module_names[@]}"; do
+            while IFS= read -r -d '' found_file; do
+              found_files+=("$found_file")
+            done < <(find catalog/src collector/src contracts/src -type f -name "$module_name" -print0)
+          done
+
+          if [ "${#found_files[@]}" -eq 0 ]; then
+            echo "None of the domain-logic modules exist yet (${domain_module_names[*]}); skipping the 100% gate."
+            exit 0
+          fi
+
+          echo "Enforcing 100% coverage on:"
+          printf '  %s\n' "${found_files[@]}"
+          uv run coverage report --fail-under=100 --include="$(IFS=,; echo "${found_files[*]}")"
+
+  build:
+    name: Build and push image
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      registry: ${{ steps.image.outputs.registry }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.2.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4.5.1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # compose.prod.yaml resolves the image as
+      # ${IMAGE_REGISTRY:-ghcr.io/ilifu}/ilifu-catalog:${IMAGE_TAG:-latest},
+      # so the registry prefix and the image name pushed here must line up
+      # with that or `docker compose pull` on the deploy host looks for an
+      # image that was never published. GHCR also requires a lowercase path,
+      # which github.repository_owner does not guarantee.
+      - name: Compute image registry and name
+        id: image
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          registry="ghcr.io/${REPOSITORY_OWNER,,}"
+          echo "registry=${registry}" >> "$GITHUB_OUTPUT"
+          echo "name=${registry}/ilifu-catalog" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: .
+          file: docker/django.Dockerfile
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ github.sha }}
+            ${{ steps.image.outputs.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Job-level `if:` cannot reliably branch on the `secrets` context, so
+  # whether the deploy target is configured is resolved once here, in a step
+  # (where reading secrets is fine), and exposed as a plain job output. The
+  # `deploy` job's `if:` then only ever looks at that output/needs context —
+  # never at `secrets` directly.
+  check-deploy-target:
+    name: Check deploy target is configured
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions: {}
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - name: Check whether DEPLOY_HOST secret is set
+        id: check
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [ -n "$DEPLOY_HOST" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DEPLOY_HOST secret is not set; the target host does not exist yet, so the deploy job will be skipped."
+          fi
+
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    needs: [build, check-deploy-target]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check-deploy-target.outputs.configured == 'true'
+    permissions:
+      contents: read
+    environment: production
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Install SSH key
+        uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+
+      - name: Trust the deploy host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      - name: Pull image and bring the stack up
+        run: |
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- \
+            "$DEPLOY_PATH" "${{ github.sha }}" "${{ needs.build.outputs.registry }}" <<'REMOTE_SCRIPT'
+            set -euo pipefail
+            deploy_path="$1"
+            image_sha="$2"
+            image_registry="$3"
+
+            cd "$deploy_path"
+            export IMAGE_TAG="$image_sha"
+            export IMAGE_REGISTRY="$image_registry"
+
+            docker compose -f compose.yaml -f compose.prod.yaml pull
+            docker compose -f compose.yaml -f compose.prod.yaml up -d
+            docker compose -f compose.yaml -f compose.prod.yaml exec -T web \
+              python manage.py migrate --noinput
+          REMOTE_SCRIPT
