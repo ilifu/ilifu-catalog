@@ -1,0 +1,159 @@
+# ilifu Software Catalog
+
+A web catalogue of the software available on the [ilifu](https://www.ilifu.ac.za/) HPC
+cluster.
+
+Software reaches ilifu users two ways — **Lua modules** (lmod) and **Singularity/Apptainer
+containers** — and this application makes both searchable: which packages exist, which
+versions are installed, which binaries each version puts on `PATH`, and their man pages.
+
+Signed-in users get search, version detail, man pages and a software-request form. Anonymous
+visitors get a names-only public list. Administrators configure which filesystem roots are
+scanned.
+
+## Status
+
+| Milestone | Scope | State |
+|---|---|---|
+| **M0** | uv workspace, Docker Compose stack, pre-commit, CI/CD, Django skeleton | ✅ complete |
+| **M1** | Domain models, snapshot contract, ingest API, diff engine, collector | 🚧 in progress |
+| M2 | Public list (anonymous, nightly regenerated) | planned |
+| M3 | Catalog browse + search | planned |
+| M4 | Version detail — man pages, binaries, environment, provenance | planned |
+| M5 | Software request form | planned |
+| M6 | Admin — scan roots, watcher status, request queue | planned |
+
+## Architecture
+
+The central constraint: **the application runs in Docker, but the data lives on cluster
+storage.** A container cannot meaningfully run `module show` or `apptainer exec` against
+ilifu. So the system is split in two.
+
+```
+  ilifu cluster node                       Docker host
+  ┌────────────────────┐                   ┌─────────────────────────────────┐
+  │  ilifu-collector   │                   │  Caddy — TLS, routing           │
+  │   · parse *.lua    │                   │    ↓                            │
+  │   · walk PATH,     │   HTTPS           │  Django + django-ninja          │
+  │     MANPATH        │   chunked   ────► │    ↓ enqueue                    │
+  │   · apptainer exec │   snapshot        │  Celery worker + beat           │
+  │   · read raw roff  │   bearer token    │    ↓                            │
+  │   · watchdog       │                   │  Postgres — FTS + pg_trgm       │
+  └────────────────────┘                   │  Redis — broker, cache, session │
+                                           └─────────────────────────────────┘
+```
+
+The collector **never** touches the database. Django **never** touches cluster storage. The
+only coupling between them is the payload schema in `contracts/`, which both import — and a
+test asserts the collector's dependency closure contains nothing Django-shaped.
+
+Some consequences worth knowing before reading the code:
+
+- **Ingest is a full snapshot per scan root**, uploaded in chunks. The server diffs it
+  against current state and writes `ChangeEvent` rows. This is idempotent, self-healing, and
+  detects removals for free — none of which is true of delta-based ingest.
+- **The collector ships raw roff; the server renders it.** So a sanitiser fix can re-render
+  everything without a rescan, `?raw=1` costs nothing, and rendering stays testable in CI.
+- **Domains are not inferred.** Package categories come from an editable keyword rule table
+  plus an `Uncategorised` bucket for triage. Guessing them was considered and rejected.
+
+## Quick start
+
+Requires Docker and [uv](https://docs.astral.sh/uv/). Nothing else — the stack is
+self-contained.
+
+```bash
+cp .env.example .env          # safe development defaults, no real secrets
+docker compose up -d
+curl localhost/healthz        # {"status": "ok"}
+```
+
+Six services come up: `caddy`, `web`, `worker`, `beat`, `db`, `redis`. Caddy serves plain
+HTTP on `:80` in development; setting `SITE_ADDRESS` to a real hostname makes it provision
+TLS automatically, with no other change.
+
+## Development
+
+```bash
+uv sync --all-packages              # install every workspace member plus dev tools
+uv run pre-commit install           # ruff, mypy, djlint, hygiene, uv lock check
+uv run pytest                       # run the suite
+uv run pytest -k <pattern>          # a single test or subset
+uv run coverage run -m pytest && uv run coverage report
+```
+
+`uv`, never pip. Note the `--all-packages`: the workspace root is a virtual project with no
+dependencies of its own, so a bare `uv sync` installs nothing at all.
+
+**Tests come first.** Write the failing test, then the implementation. Test names read
+`test_should_<behavior>_when_<condition>`.
+
+**Coverage is gated twice in CI.** The project as a whole must stay above 95%. A second,
+narrower gate requires **100%** on the modules where a bug is silent rather than loud — the
+ingest diff engine, the man renderer, the category mapper, the OIDC claim mapping, and the
+collector's parsers. Reaching that number with assertion-free tests defeats the point; the
+gate exists to make those modules trustworthy, not to produce a badge.
+
+## Repository layout
+
+A [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) with three
+members. The split is load-bearing, not cosmetic — it is what keeps Django off the cluster
+login node.
+
+```
+contracts/    shared Pydantic snapshot schema — the only code both sides import
+collector/    cluster-side scanner. httpx, typer, watchdog. Never Django.
+catalog/      the Django application
+docker/       image definition and entrypoint
+design_handoff_ilifu_software_catalog/
+              read-only design reference — see below
+```
+
+Install the collector on a cluster node with `uv tool install ./collector`; it pulls in
+almost nothing.
+
+## Configuration
+
+One set of variable names, read identically by Compose, Django settings and CI. See
+`.env.example` for the annotated list.
+
+| Variable | Purpose |
+|---|---|
+| `DJANGO_SETTINGS_MODULE` | `…settings.dev` / `.prod` / `.test` |
+| `DJANGO_SECRET_KEY` | Django secret; generate a fresh one per deployment |
+| `DJANGO_DEBUG` | `1` or `0` |
+| `DJANGO_ALLOWED_HOSTS` | comma-separated hostnames |
+| `DATABASE_URL` | Postgres connection string |
+| `REDIS_URL` | Django cache and sessions |
+| `CELERY_BROKER_URL` | Celery broker — a separate logical Redis database |
+| `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod |
+| `SUPPORT_EMAIL` | shown to users; receives software requests |
+
+`compose.prod.yaml` pins `settings.prod` per service, so a stale `.env` cannot boot the
+production stack in debug mode.
+
+## Deployment
+
+GitHub Actions runs lint, tests and both coverage gates on every pull request. On merge to
+`main` it additionally builds the image, pushes it to GHCR tagged with the commit SHA, and
+deploys by SSH — so the artifact that was tested is the artifact that ships.
+
+The deploy job skips cleanly while the `DEPLOY_HOST` secret is unset. Configure
+`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` and `DEPLOY_PATH` to enable it.
+
+Every action is pinned to a full `vX.Y.Z` tag rather than a moving major — see the note at
+the top of `.github/workflows/ci.yml` for why.
+
+## Design reference
+
+`design_handoff_ilifu_software_catalog/` holds the design specification and two HTML
+prototypes. It is **read-only** — never edit or reformat it.
+
+- `ilifu Software Catalog.dc.html` — the hi-fi design. **Build from this.**
+- `ilifu Software Catalog Wireframes.dc.html` — earlier exploration. Useful for rationale
+  and rejected alternatives; do not build from it.
+- `README.md` — the full specification: every screen, its exact spacing and type, the
+  interaction rules, and the design tokens.
+
+Open either file directly in a browser. `CLAUDE.md` summarises the decisions that are easy
+to get wrong when working from them.
