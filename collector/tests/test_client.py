@@ -1,0 +1,184 @@
+"""Tests for the chunked snapshot upload client, against a mocked HTTP API via respx."""
+
+import datetime as dt
+
+import httpx
+import pytest
+import respx
+
+from ilifu_collector.client import (
+    DEFAULT_BATCH_SIZE,
+    SnapshotClient,
+    SnapshotUploadError,
+)
+from ilifu_contracts.snapshot import PackagePayload, SnapshotOpen, VersionPayload
+
+BASE_URL = 'https://catalog.example.test'
+
+
+def _package(name: str) -> PackagePayload:
+    return PackagePayload(
+        name=name,
+        versions=[VersionPayload(version='1.0', prefix='/opt/x', modulefile='/opt/x/1.0.lua')],
+    )
+
+
+def _snapshot_open() -> SnapshotOpen:
+    return SnapshotOpen(
+        root='/apps/modulefiles',
+        kind='module',
+        scanned_at=dt.datetime.now(tz=dt.UTC),
+        collector_version='0.1.0',
+    )
+
+
+@pytest.fixture
+def client() -> SnapshotClient:
+    return SnapshotClient(BASE_URL, token='secret-token', batch_size=2, backoff_seconds=0)
+
+
+class TestSnapshotClient:
+    @respx.mock
+    def test_should_open_batch_and_complete_in_order_when_everything_succeeds(
+        self, client: SnapshotClient
+    ) -> None:
+        open_route = respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 42})
+        )
+        batch_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/42/packages').mock(
+            return_value=httpx.Response(200, json={})
+        )
+        complete_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/42/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1, 'status': 'accepted'})
+        )
+
+        packages = [_package('blast'), _package('samtools'), _package('bwa')]
+        acceptance = client.upload(_snapshot_open(), packages)
+
+        assert acceptance.snapshot_id == 1
+        assert acceptance.status == 'accepted'
+        assert open_route.called
+        # NOTE: batch_size=2 over 3 packages means two batch requests.
+        assert batch_route.call_count == 2
+        assert complete_route.called
+        complete_body = complete_route.calls.last.request.content
+        assert b'"package_count":3' in complete_body
+
+    @respx.mock
+    def test_should_send_the_bearer_token_on_every_request(self, client: SnapshotClient) -> None:
+        open_route = respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1})
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/1/packages').mock(
+            return_value=httpx.Response(200, json={})
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/1/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1, 'status': 'accepted'})
+        )
+
+        client.upload(_snapshot_open(), [_package('blast')])
+
+        assert open_route.calls.last.request.headers['Authorization'] == 'Bearer secret-token'
+
+    @respx.mock
+    def test_should_retry_a_batch_that_fails_transiently_then_succeed(
+        self, client: SnapshotClient
+    ) -> None:
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1})
+        )
+        batch_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/1/packages').mock(
+            side_effect=[
+                httpx.Response(503, text='service unavailable'),
+                httpx.Response(200, json={}),
+            ]
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/1/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1, 'status': 'accepted'})
+        )
+
+        acceptance = client.upload(_snapshot_open(), [_package('blast')])
+
+        assert acceptance.status == 'accepted'
+        assert batch_route.call_count == 2
+
+    @respx.mock
+    def test_should_raise_snapshot_upload_error_when_retries_are_exhausted(
+        self, client: SnapshotClient
+    ) -> None:
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1})
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/1/packages').mock(
+            return_value=httpx.Response(503, text='down')
+        )
+
+        with pytest.raises(SnapshotUploadError, match='failed after'):
+            client.upload(_snapshot_open(), [_package('blast')])
+
+    @respx.mock
+    def test_should_raise_snapshot_upload_error_with_body_when_the_server_rejects_the_contract(
+        self, client: SnapshotClient
+    ) -> None:
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(422, json={'detail': 'bad root'})
+        )
+
+        with pytest.raises(SnapshotUploadError, match='bad root'):
+            client.upload(_snapshot_open(), [_package('blast')])
+
+    @respx.mock
+    def test_should_retry_when_a_network_error_is_raised_then_succeed(
+        self, client: SnapshotClient
+    ) -> None:
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            side_effect=[httpx.ConnectError('boom'), httpx.Response(200, json={'snapshot_id': 7})]
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/7/packages').mock(
+            return_value=httpx.Response(200, json={})
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/7/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1, 'status': 'accepted'})
+        )
+
+        acceptance = client.upload(_snapshot_open(), [_package('blast')])
+
+        assert acceptance.status == 'accepted'
+
+    @respx.mock
+    def test_should_raise_http_status_error_when_the_server_rejects_auth(
+        self, client: SnapshotClient
+    ) -> None:
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(401, text='unauthorized')
+        )
+
+        with pytest.raises(httpx.HTTPStatusError):
+            client.upload(_snapshot_open(), [_package('blast')])
+
+    def test_should_default_to_a_batch_size_suited_to_the_full_scan_scale(self) -> None:
+        assert DEFAULT_BATCH_SIZE == 50
+
+    @respx.mock
+    def test_should_upload_a_single_batch_when_there_are_no_packages(
+        self, client: SnapshotClient
+    ) -> None:
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1})
+        )
+        complete_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/1/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 1, 'status': 'accepted'})
+        )
+
+        acceptance = client.upload(_snapshot_open(), [])
+
+        assert acceptance.status == 'accepted'
+        assert complete_route.called
+
+    def test_should_close_the_underlying_http_client(self) -> None:
+        underlying = httpx.Client(base_url=BASE_URL)
+        owning_client = SnapshotClient(BASE_URL, token='t', client=underlying)
+
+        owning_client.close()
+
+        assert underlying.is_closed
