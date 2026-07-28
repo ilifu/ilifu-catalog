@@ -1,0 +1,30 @@
+# Keep the docker build context small and avoid leaking local state/secrets
+# into image layers.
+
+.git
+.gitignore
+
+.venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+.pytest_cache
+.mypy_cache
+.ruff_cache
+htmlcov
+.coverage
+.coverage.*
+
+.env
+.env.*
+!.env.example
+
+# Design reference bundle: not needed at runtime and not owned by this
+# milestone's docker work.
+design_handoff_ilifu_software_catalog
+
+# Editors / OS cruft
+.idea
+.vscode
+*.swp
+.DS_Store

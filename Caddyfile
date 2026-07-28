@@ -1,0 +1,29 @@
+# Caddy is a thin TLS-termination and reverse-proxy layer in front of
+# Django. Static files are served by WhiteNoise from inside the Django
+# process, so Caddy never serves files from disk itself.
+#
+# {$SITE_ADDRESS} is ":80" in development (compose.yaml), which makes Caddy
+# listen on plain HTTP on localhost with no certificate. In production
+# (compose.prod.yaml) it is set to the real hostname, e.g.
+# "catalog.ilifu.ac.za", which switches Caddy into its normal mode of
+# obtaining and renewing a TLS certificate automatically for that name.
+{$SITE_ADDRESS} {
+	encode gzip zstd
+
+	header {
+		# Prevent MIME-sniffing away from the declared Content-Type.
+		X-Content-Type-Options "nosniff"
+		# Disallow framing from other origins (clickjacking protection).
+		X-Frame-Options "DENY"
+		# Only send the origin as a referrer to other origins.
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Opt out of interest-cohort style browser features we don't use.
+		Permissions-Policy "interest-cohort=()"
+		# Only meaningful once served over HTTPS; harmless over plain HTTP
+		# in development, where browsers ignore it.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	reverse_proxy web:8000
+}

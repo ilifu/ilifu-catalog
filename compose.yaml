@@ -1,0 +1,110 @@
+# Development stack for the ilifu Software Catalog.
+#
+#   docker compose up
+#
+# gives a fully self-contained system: Postgres, Redis, the Django app
+# (autoreloading dev server, with source bind-mounted for live editing),
+# the Celery worker and beat scheduler, and Caddy in front as a thin
+# TLS/routing layer. Nothing here talks to anything outside this compose
+# network.
+
+x-django-app: &django-app
+  build:
+    context: .
+    dockerfile: docker/django.Dockerfile
+  env_file:
+    - path: .env
+      required: false
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  web:
+    <<: *django-app
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+    volumes:
+      # Bind-mount source for live editing. The image installs these same
+      # packages editable, pointed at these exact paths, so overlaying the
+      # host copy here is all that's needed for the dev server's
+      # autoreloader to pick up changes immediately.
+      - ./catalog/src:/app/catalog/src
+      - ./catalog/manage.py:/app/catalog/manage.py
+      - ./contracts/src:/app/contracts/src
+
+  worker:
+    <<: *django-app
+    command: ["celery", "-A", "ilifu_catalog.celery:app", "worker", "--loglevel=info"]
+
+  beat:
+    <<: *django-app
+    # --schedule points beat's shelve file at the writable directory the
+    # image creates for it; the default location is the root-owned working
+    # directory, which the unprivileged container user cannot write to.
+    command:
+      [
+        "celery",
+        "-A",
+        "ilifu_catalog.celery:app",
+        "beat",
+        "--loglevel=info",
+        "--schedule=/var/lib/celery/celerybeat-schedule",
+      ]
+    volumes:
+      - beat_schedule:/var/lib/celery
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      # Must match the credentials baked into DATABASE_URL in .env.example.
+      POSTGRES_USER: ilifu
+      POSTGRES_PASSWORD: ilifu
+      POSTGRES_DB: ilifu_catalog
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ilifu -d ilifu_catalog"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      # The Caddyfile's site block is literally {$SITE_ADDRESS}; an empty
+      # value produces an unparseable config, so fall back to the dev default
+      # rather than letting a missing .env break `docker compose up` on a
+      # fresh clone.
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  beat_schedule:
+  caddy_data:
+  caddy_config:
