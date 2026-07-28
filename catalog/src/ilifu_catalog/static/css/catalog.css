@@ -1,0 +1,553 @@
+/*
+ * The catalog screen — screen 1 of the handoff design.
+ *
+ * Every value here is the one the handoff README states for this screen
+ * ("Catalog (authenticated)"); nothing is approximated. Every colour comes
+ * from a token in tokens.css — there is no hex literal in this file, and
+ * adding one would break the three shipped themes.
+ *
+ * Desktop only, by decision: `.app-shell` already imposes `min-width: 1180px`
+ * and no breakpoint exists below it. Do not add a media query here.
+ *
+ * No shadows anywhere. Borders are 1px only. The only motion on this screen
+ * is the load line's `copy` -> `copied ✓` label for 1400ms, which is a text
+ * swap, not an animation.
+ */
+
+/* ---- Layout -----------------------------------------------------------
+ * Two panes, siblings. The left column is fixed at 326px; the detail pane
+ * takes the rest. `min-width: 0` on the detail pane is what lets its
+ * ellipsised load line actually shrink instead of forcing the row wider.
+ * The header is 50px tall (12px padding, a 24px avatar, a 1px border). */
+
+.catalog {
+  display: flex;
+  align-items: stretch;
+  min-height: calc(100vh - 50px);
+}
+
+.catalog-left {
+  width: 326px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-right: var(--border-width) solid var(--line);
+}
+
+.catalog-left__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.catalog-detail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- Search block ----------------------------------------------------- */
+
+.catalog-search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-9);
+  padding: var(--space-13);
+  border-bottom: var(--border-width) solid var(--line);
+}
+
+.catalog-search__field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+  background: var(--field);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-md);
+  padding: var(--space-8) 10px;
+}
+
+.catalog-search__glyph {
+  color: var(--accent);
+  font-size: var(--fs-12);
+}
+
+.catalog-search__input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--fs-12);
+}
+
+.catalog-search__input::placeholder {
+  color: var(--dim);
+}
+
+.catalog-search__hint {
+  flex: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: var(--fs-11);
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.catalog-search__hint:hover {
+  color: var(--fg2);
+}
+
+/* ---- Filter chips -----------------------------------------------------
+ * The single shared chip treatment: also used by the version pills below,
+ * which the handoff describes as "same active/inactive treatment as filter
+ * chips". Active text is `--on-accent`, never `--code` — the two are
+ * deliberately distinct tokens and collapsing them breaks the idia theme. */
+
+.catalog-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.catalog-chip,
+.catalog-pill {
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  color: var(--fg2);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.catalog-chip {
+  padding: var(--space-4) var(--space-9);
+  font-size: var(--fs-10-5);
+}
+
+.catalog-chip:hover,
+.catalog-pill:hover {
+  background: var(--panel2);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.catalog-chip--is-active,
+.catalog-pill--is-active,
+.catalog-chip--is-active:hover,
+.catalog-pill--is-active:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  font-weight: 500;
+}
+
+/* ---- Scope strip ------------------------------------------------------ */
+
+.catalog-scope {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+  flex: none;
+  padding: var(--space-8) var(--space-13);
+  background: var(--panel2);
+  border-bottom: var(--border-width) solid var(--line);
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+}
+
+.catalog-scope__clear {
+  margin-left: auto;
+  color: var(--accent);
+}
+
+/* ---- The list, in either mode ------------------------------------------
+ * Both modes render into this same scrolling container, so the flip between
+ * them changes rows and nothing about the column itself. */
+
+.catalog-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-11) var(--space-9);
+  overflow: auto;
+}
+
+.catalog-list__label {
+  font-size: var(--fs-10);
+  letter-spacing: var(--tracking-label);
+  color: var(--dim);
+  padding: 0 5px var(--space-6);
+}
+
+/* ---- Browse mode: the domain accordion --------------------------------- */
+
+.catalog-domain__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+  padding: var(--space-8) var(--space-6);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-12-5);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.catalog-domain__head:hover {
+  background: var(--panel2);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.catalog-domain__head--is-open {
+  font-weight: 500;
+  background: var(--panel2);
+}
+
+.catalog-domain__caret {
+  color: var(--accent);
+  width: 10px;
+  flex: none;
+  font-size: var(--fs-10);
+}
+
+.catalog-domain__count {
+  margin-left: auto;
+  font-size: var(--fs-10);
+  color: var(--dim);
+}
+
+.catalog-domain__packages {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--space-4) 0 var(--space-8) 24px;
+}
+
+.catalog-domain__more {
+  font-size: var(--fs-10);
+  color: var(--accent);
+  padding: 5px var(--space-6);
+}
+
+/* ---- Rows, shared by both modes ---------------------------------------
+ * A binary hit is a first-class row: it uses exactly this treatment, with
+ * no visual demotion relative to a package hit. */
+
+.catalog-row {
+  display: flex;
+  border-radius: var(--radius-sm);
+  color: var(--fg2);
+  border-left: 2px solid transparent;
+  cursor: pointer;
+}
+
+.catalog-row:hover {
+  background: var(--panel2);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.catalog-row--package {
+  align-items: center;
+  gap: var(--space-7);
+  padding: var(--space-6) var(--space-7);
+  font-size: var(--fs-11-5);
+}
+
+.catalog-row--result {
+  flex-direction: column;
+  gap: 3px;
+  padding: var(--space-8);
+}
+
+.catalog-row--is-selected,
+.catalog-row--is-selected:hover {
+  background: var(--sel);
+  color: var(--fg);
+  border-left-color: var(--accent);
+}
+
+.catalog-row__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+}
+
+.catalog-row__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog-row__name--result {
+  font-size: var(--fs-12-5);
+  font-weight: 500;
+}
+
+.catalog-row__meta {
+  margin-left: auto;
+  font-size: var(--fs-9-5);
+  color: var(--dim);
+  flex: none;
+}
+
+.catalog-row__blurb {
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.4;
+}
+
+.catalog-tag {
+  flex: none;
+  font-size: var(--fs-9-5);
+  color: var(--dim);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-tiny);
+  padding: 0 var(--space-4);
+}
+
+/* ---- Search mode: the empty state -------------------------------------- */
+
+.catalog-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-9);
+  margin: var(--space-8) 5px;
+  padding: var(--space-13);
+  border: var(--border-width) dashed var(--line2);
+  border-radius: var(--radius-md);
+}
+
+.catalog-empty__title {
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+.catalog-empty__body {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+.catalog-empty__action {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--radius-sm);
+  padding: var(--space-7) var(--space-11);
+  font-size: var(--fs-11);
+  font-weight: 500;
+}
+
+.catalog-empty__action:hover {
+  color: var(--on-accent);
+  text-decoration: none;
+}
+
+/* ---- Detail pane: header ----------------------------------------------- */
+
+.catalog-detail__header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px var(--space-18) var(--space-13);
+  border-bottom: var(--border-width) solid var(--line);
+}
+
+.catalog-detail__crumb {
+  font-size: var(--fs-11);
+  color: var(--dim);
+}
+
+.catalog-detail__title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.catalog-detail__title {
+  margin: 0;
+  font-size: var(--fs-22);
+  font-weight: 700;
+  letter-spacing: var(--tracking-title);
+  flex: none;
+}
+
+.catalog-detail__badge {
+  flex: none;
+  font-size: var(--fs-10);
+  color: var(--accent);
+  border: var(--border-width) solid var(--accent);
+  border-radius: var(--radius-tiny);
+  padding: 1px 5px;
+}
+
+.catalog-detail__blurb {
+  font-size: var(--fs-11-5);
+  color: var(--fg2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog-detail__versions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  white-space: nowrap;
+}
+
+.catalog-detail__versions-label {
+  flex: none;
+}
+
+.catalog-pill {
+  padding: var(--space-4) 10px;
+  font-size: var(--fs-11);
+}
+
+.catalog-detail__versions-note {
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  margin-left: var(--space-4);
+}
+
+/* ---- Detail pane: the load line ---------------------------------------- */
+
+.catalog-load {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--code);
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+}
+
+.catalog-load__prompt {
+  /* NOTE: `--accent` is what the handoff specifies ("Accent `$`") and it is
+     right in `dark` and `amber`, where `--code` is near-black. In `idia` it
+     measures 2.56:1 against `--code` (#0079ad on #00355e) and so fails WCAG
+     AA. Kept anyway, deliberately: the glyph is decorative, `aria-hidden`,
+     and carries no information the command beside it doesn't, so the fix
+     would be a ninth colour token (an accent-on-code) that the handoff's
+     table does not define and that M4's environment/provenance code blocks
+     should get a say in. Revisit with M4, not before. */
+  color: var(--accent);
+  flex: none;
+}
+
+.catalog-load__command {
+  font-size: var(--fs-12);
+  /* `--on-code`, not `--fg`: in the idia theme `--fg` and `--code` are the
+     same navy (#00355e), so this line would be invisible against its own
+     background. See the note in tokens.css. */
+  color: var(--on-code);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog-load__copy {
+  margin-left: auto;
+  flex: none;
+  background: transparent;
+  /* Sits on the `--code` surface, so it takes the same on-surface colour as
+     the command beside it rather than `--fg2`, which is dark-on-dark in idia. */
+  color: var(--on-code);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  padding: var(--space-4) var(--space-9);
+  font-family: inherit;
+  font-size: var(--fs-10-5);
+  cursor: pointer;
+}
+
+.catalog-load__copy:hover {
+  background: var(--panel2);
+  color: var(--fg);
+}
+
+/* ---- Detail pane: the tab bar -----------------------------------------
+ * The bar is M3's; the panels below it are M4's. See
+ * templates/software/partials/_tab_panel.html. */
+
+.catalog-tabs {
+  display: flex;
+  gap: 0;
+  padding: 0 var(--space-18);
+  border-bottom: var(--border-width) solid var(--line);
+  white-space: nowrap;
+}
+
+.catalog-tab {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--dim);
+  padding: var(--space-11) var(--space-14);
+  font-family: inherit;
+  font-size: var(--fs-11-5);
+  cursor: pointer;
+}
+
+.catalog-tab:hover {
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.catalog-tab--is-active,
+.catalog-tab--is-active:hover {
+  border-bottom-color: var(--accent);
+  color: var(--fg);
+  font-weight: 500;
+}
+
+/* ---- Detail pane: the M4 seam and the nothing-indexed state ------------- */
+
+.catalog-tab-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.catalog-tab-panel__pending {
+  margin: 0;
+  padding: var(--space-16) var(--space-18);
+  font-size: var(--fs-12-5);
+  color: var(--dim);
+}
+
+.catalog-detail__empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-9);
+  padding: var(--space-26) var(--space-18);
+  max-width: 620px;
+}
+
+.catalog-detail__empty-title {
+  margin: 0;
+  font-size: var(--fs-15);
+  font-weight: 500;
+}
+
+.catalog-detail__empty-body {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.65;
+  color: var(--fg2);
+}

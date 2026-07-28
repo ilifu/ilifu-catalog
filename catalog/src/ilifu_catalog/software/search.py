@@ -139,11 +139,16 @@ class FacetCounts:
 
 @dataclass(frozen=True)
 class SearchResult:
-    """The typed result of one `search()` call — never a raw queryset."""
+    """The typed result of one `search()` call — never a raw queryset.
+
+    `facets` is `None` when the caller passed `with_facets=False`, rather than
+    a tuple of zeros: a caller that does read it then fails loudly instead of
+    quietly believing every count is nought.
+    """
 
     query: str
     hits: tuple[SearchHit, ...]
-    facets: FacetCounts
+    facets: FacetCounts | None
 
 
 @dataclass(frozen=True)
@@ -161,6 +166,7 @@ def search(
     source: str = ALL_SOURCES,
     has_man_only: bool = False,
     limit: int = _DEFAULT_RESULT_LIMIT,
+    with_facets: bool = True,
 ) -> SearchResult:
     """Search packages, blurbs, binary names and man page text for `query`.
 
@@ -172,10 +178,20 @@ def search(
     `source` is `ALL_SOURCES`, `SoftwareKind.MODULE` or `SoftwareKind.CONTAINER`.
     `has_man_only` restricts to packages that have at least one man page
     somewhere in their versions, and to binaries that themselves have one.
+
+    `with_facets=False` skips the facet counts entirely and leaves
+    `SearchResult.facets` as `None`. They are eight unbounded `COUNT(*)`
+    queries — one per (facet value x table), none of them carrying the
+    `LIMIT` the hit queries do — and the catalog screen's left pane draws no
+    facet at all while running this function on every keystroke. Opting out
+    is therefore not a micro-optimisation: it is the difference between
+    fourteen queries per keystroke and six, with the eight that scale with
+    the size of the catalogue being exactly the ones dropped.
     """
     normalized_query = _normalise_query_text(query)
     if not normalized_query:
-        return SearchResult(query=query, hits=(), facets=FacetCounts(0, 0, 0, 0))
+        empty_facets = FacetCounts(0, 0, 0, 0) if with_facets else None
+        return SearchResult(query=query, hits=(), facets=empty_facets)
 
     # `websearch_to_tsquery` never raises on malformed input (unbalanced
     # quotes, stray operators) — essential for a query built from every
@@ -191,7 +207,9 @@ def search(
     return SearchResult(
         query=query,
         hits=tuple(combined),
-        facets=_facet_counts(tsquery, normalized_query, source, has_man_only),
+        facets=(
+            _facet_counts(tsquery, normalized_query, source, has_man_only) if with_facets else None
+        ),
     )
 
 

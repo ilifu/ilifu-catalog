@@ -344,7 +344,11 @@ def test_should_assign_the_matching_domain_when_a_category_rule_matches_a_new_pa
 
 
 def test_should_fall_back_to_uncategorised_when_no_category_rule_matches() -> None:
-    _apply(_scan_root(), [_package(blurb=None)])
+    # NOTE: name overridden from the `samtools` default — `0005_seed_starting_category_rules`
+    # (see software/migrations) seeds a real `samtools` -> Bioinformatics rule into every test
+    # database, so the default name would now match and this "nothing matches" case needs an
+    # explicitly unmatched name instead.
+    _apply(_scan_root(), [_package(name='an-unmatched-tool', blurb=None)])
 
     assert Package.objects.get().domain.slug == UNCATEGORISED_DOMAIN_SLUG
     assert Package.objects.get().blurb == ''

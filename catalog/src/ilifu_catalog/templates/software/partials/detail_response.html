@@ -1,0 +1,13 @@
+{% comment %}
+  The response to selecting a package, a version, a tab or a man page.
+
+  The detail pane is the primary swap. The left column comes along
+  out-of-band so the selected-row highlight follows the selection: it costs
+  one bounded query and removes the whole class of "the list still highlights
+  the previous package" bugs, rather than leaving that correct only on the
+  paths someone remembered.
+{% endcomment %}
+{% include "software/partials/_detail.html" %}
+{% include "software/partials/_left_body.html" with oob=True %}
+{% include "software/partials/_filters.html" with oob=True %}
+{% include "software/partials/_form_state.html" with oob=True %}

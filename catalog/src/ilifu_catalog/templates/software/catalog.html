@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% load static %}
+{% comment %}
+  Screen 1 of the handoff design: the catalog, for signed-in users.
+
+  The two panes are SIBLINGS here, never nested. That is what makes the
+  design's central rule structural rather than careful: the left column's
+  swap target (`#catalog-left-body`) has no DOM path to `#catalog-detail`,
+  so flipping the left column between its browse and search modes cannot
+  disturb what the detail pane is showing. See views_catalog.py's module
+  docstring.
+
+  Every partial included here is included identically by the two fragment
+  responses (partials/results_response.html, partials/detail_response.html),
+  so a pasted URL and a live htmx swap render the same markup from the same
+  code.
+{% endcomment %}
+{% block title %}{% if detail %}{{ detail.package_name }} · {% endif %}ilifu / software{% endblock %}
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/catalog.css' %}">
+{% endblock %}
+{% block header %}
+    {% include "partials/app_header.html" %}
+{% endblock %}
+{% block content %}
+    <div class="catalog">
+        <aside class="catalog-left">
+            {% include "software/partials/_search_block.html" %}
+            {% include "software/partials/_left_body.html" %}
+        </aside>
+        {% include "software/partials/_detail.html" %}
+    </div>
+{% endblock %}

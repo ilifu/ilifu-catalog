@@ -390,6 +390,36 @@ def test_should_compute_facet_counts_from_the_same_query() -> None:
     assert result.facets == FacetCounts(all_sources=2, module=1, container=1, has_man=1)
 
 
+def test_should_return_no_facet_counts_when_the_caller_opts_out() -> None:
+    domain = _make_domain()
+    package = _make_package(domain, name='blast')
+    _make_module_version(package, _make_scan_root())
+
+    result = search('blast', with_facets=False)
+
+    assert result.hits
+    assert result.facets is None
+
+
+def test_should_run_no_facet_count_queries_when_the_caller_opts_out(
+    django_assert_max_num_queries: object,
+) -> None:
+    """The catalog screen runs `search()` on every keystroke and never draws a facet.
+
+    Eight of the fourteen queries a `/software/results` fragment used to make
+    were facet `COUNT`s nothing rendered — and unlike the hit queries they
+    carry no `LIMIT`, so each one scans the whole match set.
+    """
+    domain = _make_domain()
+    package = _make_package(domain, name='blast')
+    _make_module_version(package, _make_scan_root())
+
+    with django_assert_max_num_queries(2) as captured:  # type: ignore[operator]
+        search('blast', with_facets=False)
+
+    assert [q['sql'] for q in captured.captured_queries if 'COUNT(*)' in q['sql'].upper()] == []
+
+
 def test_should_not_count_hits_matching_a_different_query_in_the_facets() -> None:
     domain = _make_domain()
     scan_root = _make_scan_root()

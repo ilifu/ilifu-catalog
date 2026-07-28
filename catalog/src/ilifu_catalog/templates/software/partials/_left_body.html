@@ -1,0 +1,22 @@
+{% comment %}
+  THE MODE SWITCH. This one `{% if %}` is the only place on the screen that
+  decides between browse and search, and this element is the only thing the
+  results endpoint swaps. Both modes render inside the same wrapper, so the
+  flip changes the column's contents and nothing else — the detail pane is
+  not in this file, nor in anything it includes, nor in the response that
+  carries it.
+
+  `data-mode` is a real hook, not test scaffolding: the stylesheet and M4
+  both need to know which mode is showing without re-deriving it.
+{% endcomment %}
+<div id="catalog-left-body"
+     class="catalog-left__body"
+     data-mode="{{ left.mode }}"
+     {% if oob %}hx-swap-oob="true"{% endif %}>
+    {% if left.mode == "search" %}
+        {% include "software/partials/_left_search.html" %}
+    {% else %}
+        {% include "software/partials/_left_browse.html" %}
+    {% endif %}
+</div>
+<!--/catalog-left-body-->

@@ -1,0 +1,23 @@
+{% comment %}
+  Filter chips. `all sources` / `module` / `container` are a single-select
+  group and `has man` is an independent toggle — expressed entirely by the
+  URL each chip links to, so the group can never end up with two active
+  members or none.
+
+  Rendered again out-of-band by every fragment response, because each chip's
+  href embeds the rest of the current state: a chip whose URL still named the
+  previously selected package would silently undo the selection.
+{% endcomment %}
+<div id="catalog-filters"
+     class="catalog-chips"
+     {% if oob %}hx-swap-oob="true"{% endif %}>
+    {% for chip in left.chips %}
+        <a class="catalog-chip{% if chip.active %} catalog-chip--is-active{% endif %}"
+           data-chip="{{ chip.key }}"
+           href="{{ chip.link.href }}"
+           hx-get="{{ chip.link.fragment }}"
+           hx-include="#catalog-query"
+           hx-target="#catalog-left-body"
+           hx-swap="outerHTML">{{ chip.label }}</a>
+    {% endfor %}
+</div>

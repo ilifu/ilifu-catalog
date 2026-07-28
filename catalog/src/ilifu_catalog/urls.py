@@ -4,6 +4,8 @@ from django.conf import settings
 from django.urls import URLPattern, URLResolver, include, path
 
 from ilifu_catalog.software.api import api
+from ilifu_catalog.software.views_catalog import catalog_detail, catalog_results
+from ilifu_catalog.software.views_public import software_route
 from ilifu_catalog.views import design_system_scaffold, healthz
 
 # `api.urls` resolves to an `include()`-style tuple whose pattern list holds
@@ -13,6 +15,18 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path('healthz', healthz, name='healthz'),
     path('api/', api.urls),
     path('oidc/', include('ilifu_catalog.accounts.urls')),
+    # One route, two screens: `software_route` serves the anonymous public
+    # list (Screen 3) or delegates to the authenticated M3 catalog screen —
+    # see `ilifu_catalog.software.views_public`'s module docstring,
+    # "Routing", for how the two stay decoupled.
+    path('software', software_route, name='software_list'),
+    # The catalog screen's two htmx fragment endpoints, split by what each
+    # one must NOT disturb: `results` re-renders the left column and cannot
+    # reach the detail pane, `detail` re-renders the detail pane and brings
+    # the left column along out-of-band. See
+    # `ilifu_catalog.software.views_catalog`'s module docstring.
+    path('software/results', catalog_results, name='catalog_results'),
+    path('software/detail', catalog_detail, name='catalog_detail'),
     # NOTE: scaffolding for the UI-foundation milestone — see the NOTE on
     # `design_system_scaffold` in views.py. Remove once a real screen exists.
     path('_design-system', design_system_scaffold, name='design_system_scaffold'),

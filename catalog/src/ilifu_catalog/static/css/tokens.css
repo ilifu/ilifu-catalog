@@ -16,6 +16,18 @@
  * collapsing them is what breaks contrast in `idia`, where the accent is a
  * mid-tone blue but inputs and code blocks are pure white.
  *
+ * `--on-code` is the fourth member of that set and the only value below that
+ * the handoff's token table does not list. It has to exist: `idia` sets
+ * `--code` and `--fg` to the *same* colour (#00355e), so the catalog's load
+ * line — light text on a dark navy block — renders literally invisible in
+ * that theme if it draws its text with `--fg`, and no other shipped token is
+ * light in all three themes (`--fg` is dark in `idia`; `--on-accent` is dark
+ * in `dark` and `amber`). Each value below is the theme's own existing
+ * high-contrast-on-`--code` colour, not a new hue: `--fg` for `dark` and
+ * `amber`, `--on-accent`/`--panel` white for `idia`. See the handoff
+ * README's own warning that collapsing surface and on-surface tokens "breaks
+ * contrast in light themes" — this is exactly that failure.
+ *
  * `idia`'s accent is deliberately #0079ad rather than the IDIA brand blue
  * #009ada: #009ada fails WCAG AA for text/icons on the white `--panel`/`--bg`
  * this theme uses. Do not "correct" it back to the brand value — see
@@ -39,6 +51,7 @@
   --code: #080a09;
   --field: #080a09;
   --on-accent: #080a09;
+  --on-code: #dfe6e2;
   --sel: #1c2b25;
 }
 
@@ -58,6 +71,7 @@
   --code: #00355e;
   --field: #ffffff;
   --on-accent: #ffffff;
+  --on-code: #ffffff;
   --sel: #e2f2fa;
 }
 
@@ -77,5 +91,6 @@
   --code: #0a0805;
   --field: #0a0805;
   --on-accent: #0a0805;
+  --on-code: #f0d9a7;
   --sel: #332510;
 }

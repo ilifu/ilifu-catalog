@@ -24,9 +24,16 @@
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>{% block title %}ilifu / software{% endblock %}</title>
-        {# Preload the faces actually used before first paint; font-display:
-     swap in fonts.css means text shows immediately in a fallback face
-     regardless, but preloading avoids a visible refont for the common case. #}
+        {# One comment per line, deliberately: Django's template lexer matches #}
+        {# `{#` comments with a regex carrying no DOTALL flag, so a comment #}
+        {# spanning more than one line is never recognised and is emitted #}
+        {# verbatim. Both comments in this file used to span several lines, #}
+        {# and both rendered as visible text above the header of every page #}
+        {# in the app. `{% comment %}` would also fix it, but djlint then #}
+        {# reflows this entire file. #}
+        {# Preload the faces actually used before first paint; font-display: #}
+        {# swap in fonts.css means text shows immediately in a fallback face #}
+        {# regardless, but preloading avoids a visible refont for the common case. #}
         <link rel="preload"
               href="{% static 'fonts/JetBrainsMono-Regular.woff2' %}"
               as="font"
@@ -58,13 +65,13 @@
         <link rel="stylesheet" href="{% static 'css/header.css' %}">
         {% block extra_css %}{% endblock %}
     </head>
-    {# csrf_token is always present in a RequestContext regardless of the
-   configured context processors (Django hard-codes this one), and it is
-   guaranteed alphanumeric, so it is safe to inline into this attribute
-   without an intermediate {% csrf_token %} form field. This is the
-   standard way to make htmx's non-GET requests carry Django's CSRF
-   header automatically, project-wide, without every hx-post needing its
-   own token field. #}
+    {# csrf_token is always present in a RequestContext regardless of the #}
+    {# configured context processors (Django hard-codes this one), and it is #}
+    {# guaranteed alphanumeric, so it is safe to inline into this attribute #}
+    {# without an intermediate csrf_token form field. This is the standard #}
+    {# way to make htmx's non-GET requests carry Django's CSRF header #}
+    {# automatically, project-wide, without every hx-post needing its own #}
+    {# token field. See the note above on why each line is its own comment. #}
     <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
         <div class="app-shell">
             {% block header %}{% endblock %}

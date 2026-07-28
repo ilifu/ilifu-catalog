@@ -1,0 +1,16 @@
+{% comment %}
+  The response to every query keystroke, filter chip and accordion click.
+
+  Read what is NOT here: `_detail.html`. This template cannot disturb the
+  detail pane, because the detail pane is not in it — that is the design's
+  "nothing else on screen changes when the mode flips", made structural
+  instead of merely observed.
+
+  The left column is the primary swap (`hx-swap="outerHTML"` against
+  `#catalog-left-body`, whose id the partial itself carries). The two
+  regions after it go out-of-band because their links embed the rest of the
+  state and would otherwise go stale.
+{% endcomment %}
+{% include "software/partials/_left_body.html" %}
+{% include "software/partials/_filters.html" with oob=True %}
+{% include "software/partials/_form_state.html" with oob=True %}

@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from celery.schedules import (
+    crontab,  # type: ignore[import-untyped]  # celery ships no py.typed marker
+)
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -210,6 +213,17 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'CELERY_TASK_SERIALIZER': 'json',
         'CELERY_RESULT_SERIALIZER': 'json',
         'CELERY_TIMEZONE': 'Africa/Johannesburg',
+        # Keeps the public list's cache warm — see
+        # `software.tasks_public.regenerate_public_list_cache` and the
+        # handoff README's "list regenerated nightly" for the public
+        # (anonymous) screen. 02:00 local time: overnight, well clear of
+        # both the evening scan window and the morning's first requests.
+        'CELERY_BEAT_SCHEDULE': {
+            'regenerate-public-list-cache-nightly': {
+                'task': 'ilifu_catalog.software.regenerate_public_list_cache',
+                'schedule': crontab(hour=2, minute=0),
+            },
+        },
         'STATIC_URL': 'static/',
         'STATIC_ROOT': BASE_DIR / 'staticfiles',
         # Same reasoning as TEMPLATES DIRS above: ilifu_catalog/static/ sits
