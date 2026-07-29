@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     # the resulting 4xx as "refused, do not retry" — so the whole scan dies on
     # one package. Lowering the collector's batch size cannot help, because a
     # batch cannot be smaller than a single package.
+    #
+    # This also bounds the *decompressed* size of a gzipped upload. Django's
+    # own check runs against CONTENT_LENGTH, which for a compressed request is
+    # the size on the wire, so `software.middleware.GzipRequestMiddleware`
+    # re-applies this figure while inflating rather than trusting the sender.
     data_upload_max_memory_size: int = 64 * 1024 * 1024
 
     # OIDC (Keycloak in production; `ilifu_catalog.devauth` in development —
@@ -181,6 +186,11 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             'django.contrib.messages.middleware.MessageMiddleware',
             'django.middleware.clickjacking.XFrameOptionsMiddleware',
             'django_htmx.middleware.HtmxMiddleware',
+            # Last, i.e. closest to the view: it only rewrites the request
+            # body, so nothing above it has any interest in the result, and
+            # running it late keeps the security and session layers ahead of
+            # any work spent inflating a body.
+            'ilifu_catalog.software.middleware.GzipRequestMiddleware',
         ],
         'TEMPLATES': [
             {
