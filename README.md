@@ -136,10 +136,10 @@ To try the pipeline without a cluster, point `--root` at a directory laid out th
 collector expects: `<root>/<name>/<version>.lua` for modules, `<root>/<name>/<version>.sif`
 for containers.
 
-> **When editing anything the worker runs, rebuild.** `compose.yaml` bind-mounts the source
-> into `web` only, so `worker` and `beat` keep running the image as last built. Use
-> `docker compose up -d --build` after touching tasks, ingest or models — otherwise the
-> screens show your changes and the background work silently does not.
+> **Restart the Celery containers after editing anything they run.** All three app services
+> bind-mount your working tree, so no rebuild is needed — but Celery has no autoreloader, so
+> `docker compose restart worker beat` is what makes an edit to tasks, ingest or models take
+> effect. The dev server reloads itself.
 
 ## Development
 

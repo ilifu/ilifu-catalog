@@ -36,20 +36,20 @@ A token is scoped: ingest rejects any snapshot whose `(root, kind)` is not in it
 `allowed_roots`, on all three endpoints, so the `ScanRoot` rows have to exist first (admin
 screen, or the shell). See the README's "First run" for the whole loop.
 
-**`worker` and `beat` do not bind-mount the source; `web` does.** The volumes in
-`compose.yaml` are declared under `web` only — the `<<: *django-app` merge does not carry
-them — so the dev server autoreloads your working tree while the two Celery containers keep
-running whatever was baked into the image at last build. Change anything they execute
-(`tasks.py`, `ingest.py`, `snapshots.py`, models, settings) and you must
-`docker compose up -d --build`; restarting is not enough.
+**Restart `worker` and `beat` after editing anything they run.** All three app containers
+bind-mount the working tree, so none of them needs a rebuild — but Celery has no
+autoreloader (removed in 4.x; the replacement, `watchmedo`, needs `watchdog`, which
+`docker/django.Dockerfile` deliberately keeps out of the runtime image). The dev server
+picks your edit up on its own; the two Celery containers do not.
 
-The failure is silent and reads like a different bug. A stale worker paired with a fresh web
-container cost an afternoon: `snapshots.py` had moved staging onto its own `ingest` cache
-alias, so `web` staged into Redis db 2 while the old worker looked in db 0, found nothing,
-and logged `nothing staged to apply (expired, or already applied)` — a message describing a
-TTL expiry that had not happened. Ingest silently applied nothing. If an apply does nothing
-and the staged keys are visibly present in `redis-cli -n 2 KEYS '*'`, check the image before
-you check the code.
+```bash
+docker compose restart worker beat      # after tasks.py, ingest.py, models, settings...
+```
+
+Skipping it fails silently rather than loudly: the screens show your change while the
+background work goes on running the code the container started with. If an ingest applies
+nothing for no visible reason, check which code the container is running before debugging
+the code you are reading.
 
 **Running DB-backed tests is not straightforward on a machine that already runs Postgres.**
 `settings/test.py` deliberately hardcodes `localhost:5432` (so an exported `DATABASE_URL`
