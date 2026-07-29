@@ -9,6 +9,7 @@ cluster; where a case looks contrived it is usually not (see the two
 
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,15 @@ Read the docs. To pin an older release:
 
 That line is prose, not metadata.
 """
+
+
+def _raising(error: OSError) -> Callable[..., object]:
+    """A stand-in method that always raises `error`, whatever it is given."""
+
+    def _always_raises(*args: object, **kwargs: object) -> object:
+        raise error
+
+    return _always_raises
 
 
 def _write(path: Path, text: str) -> None:
@@ -246,31 +256,59 @@ class TestAbsentAndUnreadableTrees:
         # shell scripts, or nothing at all. Neither is an error.
         assert scan_libraries(tmp_path / 'nowhere') == []
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason='root ignores directory permissions')
-    def test_should_warn_and_continue_when_a_library_directory_cannot_be_listed(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    # NOTE: the three below force the OSError rather than producing one with
+    # `chmod(0o000)`, so they exercise the same branches whatever user the
+    # suite runs as. The documented local test recipe runs in a container as
+    # root, where a permission-based fixture silently proves nothing — and
+    # these are precisely the branches whose absence takes down a whole scan.
+    # The chmod test that follows keeps the realism, and may skip.
+
+    def test_should_warn_and_continue_when_a_directory_cannot_be_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """One EACCES must not take down the scan.
 
         Shared cluster storage has directories the collector cannot read, and
-        losing a root's whole catalogue to one of them is much worse than
+        losing a root's whole catalogue to one of them is far worse than
         losing one library.
         """
-        library_root = tmp_path / 'lib' / 'R' / 'library'
         _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
-        (library_root / 'locked').mkdir()
-        (library_root / 'locked').chmod(0o000)
-        try:
-            libraries = scan_libraries(tmp_path)
-        finally:
-            (library_root / 'locked').chmod(stat.S_IRWXU)
+        monkeypatch.setattr(Path, 'glob', _raising(PermissionError('Permission denied')))
 
-        assert [lib.name for lib in libraries] == ['dplyr']
+        assert scan_libraries(tmp_path) == []
+        assert 'could not list' in caplog.text
+
+    def test_should_warn_and_continue_when_a_file_cannot_be_stat_ed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # `Path.is_file()` lets EACCES through rather than answering False, so
+        # the ordinary "is there a DESCRIPTION here" test raises from inside an
+        # unreadable directory.
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+        monkeypatch.setattr(Path, 'is_file', _raising(PermissionError('Permission denied')))
+
+        assert scan_libraries(tmp_path) == []
+        assert 'could not read' in caplog.text
+
+    def test_should_warn_and_continue_when_metadata_cannot_be_opened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+        monkeypatch.setattr(Path, 'open', _raising(PermissionError('Permission denied')))
+
+        assert scan_libraries(tmp_path) == []
+        assert 'could not read library metadata' in caplog.text
 
     @pytest.mark.skipif(os.geteuid() == 0, reason='root ignores file permissions')
-    def test_should_warn_and_continue_when_a_metadata_file_cannot_be_read(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    def test_should_skip_only_the_unreadable_library_when_a_real_file_is_locked(
+        self, tmp_path: Path
     ) -> None:
+        """The same thing again, with real permissions rather than a stub.
+
+        Worth keeping despite the overlap: it is the only check that the
+        errors above are the ones a real EACCES actually raises, at the call
+        sites where it actually raises them.
+        """
         _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
         _r_library(tmp_path, 'locked', 'Package: locked\nVersion: 1.0\n')
         locked = tmp_path / 'lib' / 'R' / 'library' / 'locked' / 'DESCRIPTION'
@@ -281,4 +319,3 @@ class TestAbsentAndUnreadableTrees:
             locked.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
         assert [lib.name for lib in libraries] == ['dplyr']
-        assert 'could not read' in caplog.text
