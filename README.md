@@ -233,11 +233,13 @@ production stack in debug mode.
 ## Deployment
 
 GitHub Actions runs lint, tests and both coverage gates on every pull request. On merge to
-`main` it additionally builds the image, pushes it to GHCR tagged with the commit SHA, and
-deploys by SSH — so the artifact that was tested is the artifact that ships.
+`main` it additionally builds the image and pushes it to GHCR tagged with the commit SHA —
+so the artifact that was tested is the artifact that ships.
 
-The deploy job skips cleanly while the `DEPLOY_HOST` secret is unset. Configure
-`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` and `DEPLOY_PATH` to enable it.
+**Deployment is owned by a separate Ansible repository**, which pulls that tag. This repo
+publishes an image and describes what running it needs; it does not reach a host. See
+[`ANSIBLE_DEPLOY.md`](ANSIBLE_DEPLOY.md) for the whole contract — image coordinates, the
+service topology, every environment variable, and what the playbook must *not* do.
 
 Every action is pinned to a full `vX.Y.Z` tag rather than a moving major — see the note at
 the top of `.github/workflows/ci.yml` for why.

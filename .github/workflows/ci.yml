@@ -12,10 +12,12 @@ concurrency:
 # Least-privilege by default; each job grants only what it needs.
 permissions: {}
 
-# NOTE: every action is pinned to a full vX.Y.Z tag, not a moving major like @v7.
-# Two reasons. webfactory/ssh-agent publishes only v0.x tags and has no moving
-# major to point at, so a short pin there does not resolve at all. And a full pin
-# means Dependabot proposes upgrades as reviewable diffs rather than the tag
+# This workflow lints, tests and publishes an image. It does not deploy: that is
+# owned by a separate Ansible repository, which pulls the tag `build` pushes.
+# See ANSIBLE_DEPLOY.md for the whole contract between the two.
+#
+# NOTE: every action is pinned to a full vX.Y.Z tag, not a moving major like @v7,
+# so that Dependabot proposes upgrades as reviewable diffs rather than the tag
 # silently moving under us. Versions verified against each repo's latest release
 # on 2026-07-28; input schemas checked against the action.yml at that tag.
 
@@ -160,8 +162,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      registry: ${{ steps.image.outputs.registry }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -176,12 +176,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # compose.prod.yaml resolves the image as
+      # This is the hand-off point to the Ansible repository, so the name is a
+      # contract rather than an implementation detail. compose.prod.yaml
+      # resolves the image as
       # ${IMAGE_REGISTRY:-ghcr.io/ilifu}/ilifu-catalog:${IMAGE_TAG:-latest},
-      # so the registry prefix and the image name pushed here must line up
-      # with that or `docker compose pull` on the deploy host looks for an
-      # image that was never published. GHCR also requires a lowercase path,
-      # which github.repository_owner does not guarantee.
+      # so the registry prefix and the image name pushed here must line up with
+      # that or `docker compose pull` on the deploy host looks for an image
+      # that was never published. GHCR also requires a lowercase path, which
+      # github.repository_owner does not guarantee.
       - name: Compute image registry and name
         id: image
         env:
@@ -202,74 +204,3 @@ jobs:
             ${{ steps.image.outputs.name }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  # Job-level `if:` cannot reliably branch on the `secrets` context, so
-  # whether the deploy target is configured is resolved once here, in a step
-  # (where reading secrets is fine), and exposed as a plain job output. The
-  # `deploy` job's `if:` then only ever looks at that output/needs context —
-  # never at `secrets` directly.
-  check-deploy-target:
-    name: Check deploy target is configured
-    runs-on: ubuntu-latest
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions: {}
-    outputs:
-      configured: ${{ steps.check.outputs.configured }}
-    steps:
-      - name: Check whether DEPLOY_HOST secret is set
-        id: check
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-        run: |
-          if [ -n "$DEPLOY_HOST" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::DEPLOY_HOST secret is not set; the target host does not exist yet, so the deploy job will be skipped."
-          fi
-
-  deploy:
-    name: Deploy
-    runs-on: ubuntu-latest
-    needs: [build, check-deploy-target]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check-deploy-target.outputs.configured == 'true'
-    permissions:
-      contents: read
-    environment: production
-    env:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-
-      - name: Install SSH key
-        uses: webfactory/ssh-agent@v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
-
-      - name: Trust the deploy host key
-        run: |
-          mkdir -p ~/.ssh
-          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
-
-      - name: Pull image and bring the stack up
-        run: |
-          ssh "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- \
-            "$DEPLOY_PATH" "${{ github.sha }}" "${{ needs.build.outputs.registry }}" <<'REMOTE_SCRIPT'
-            set -euo pipefail
-            deploy_path="$1"
-            image_sha="$2"
-            image_registry="$3"
-
-            cd "$deploy_path"
-            export IMAGE_TAG="$image_sha"
-            export IMAGE_REGISTRY="$image_registry"
-
-            docker compose -f compose.yaml -f compose.prod.yaml pull
-            docker compose -f compose.yaml -f compose.prod.yaml up -d
-            docker compose -f compose.yaml -f compose.prod.yaml exec -T web \
-              python manage.py migrate --noinput
-          REMOTE_SCRIPT
