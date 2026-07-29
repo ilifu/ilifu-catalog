@@ -5,7 +5,12 @@ cluster.
 
 Software reaches ilifu users two ways — **Lua modules** (lmod) and **Singularity/Apptainer
 containers** — and this application makes both searchable: which packages exist, which
-versions are installed, which binaries each version puts on `PATH`, and their man pages.
+versions are installed, which binaries each version puts on `PATH`, their man pages, and the
+R libraries and Python distributions installed alongside them.
+
+That last one is why searching for `ggplot2` or `numpy` works. Nothing on the cluster is
+*named* either — they live inside `R/4.4.1` and `python/3.13.2` — so they are first-class
+search results that tell you which module provides them.
 
 Signed-in users get search, version detail, man pages and a software-request form. Anonymous
 visitors get a names-only public list. Administrators configure which filesystem roots are
@@ -19,16 +24,17 @@ ilifu. So the system is split in two.
 
 ```
   ilifu cluster node                       Docker host
-  ┌────────────────────┐                   ┌─────────────────────────────────┐
-  │  ilifu-collector   │                   │  Caddy — TLS, routing           │
-  │   · parse *.lua    │                   │    ↓                            │
-  │   · walk PATH,     │   HTTPS           │  Django + django-ninja          │
-  │     MANPATH        │   chunked   ────► │    ↓ enqueue                    │
-  │   · apptainer exec │   snapshot        │  Celery worker + beat           │
-  │   · read raw roff  │   bearer token    │    ↓                            │
-  │   · watchdog       │                   │  Postgres — FTS + pg_trgm       │
-  └────────────────────┘                   │  Redis — broker, cache, session │
-                                           └─────────────────────────────────┘
+  ┌─────────────────────┐                  ┌─────────────────────────────────┐
+  │  ilifu-collector    │                  │  Caddy — TLS, routing           │
+  │   · module show     │                  │    ↓                            │
+  │   · walk PATH,      │   HTTPS          │  Django + django-ninja          │
+  │     MANPATH         │   chunked,  ───► │    ↓ enqueue                    │
+  │   · read R/python   │   gzipped        │  Celery worker + beat           │
+  │     library trees   │   snapshot       │    ↓                            │
+  │   · apptainer exec  │   bearer token   │  Postgres — FTS + pg_trgm       │
+  │   · read raw roff   │                  │  Redis — broker, cache, session │
+  │   · watchdog        │                  └─────────────────────────────────┘
+  └─────────────────────┘
 ```
 
 The collector **never** touches the database. Django **never** touches cluster storage. The
@@ -95,7 +101,9 @@ write into, or complete, a snapshot for a root it does not own, even if it learn
 snapshot's id. A token scoped to nothing can ingest nothing.
 
 **4. Scan.** On a cluster login node — not in the container, which cannot see cluster
-storage:
+storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
+`lmod` on `PATH`): the collector reads modulefiles through `module show` rather than parsing
+Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`.
 
 ```bash
 uv tool install ./collector
@@ -117,7 +125,8 @@ changed yet. Watch the worker, or reload the screen a moment later.
 
 To try the pipeline without a cluster, point `--root` at a directory laid out the way the
 collector expects: `<root>/<name>/<version>.lua` for modules, `<root>/<name>/<version>.sif`
-for containers.
+for containers. A module root still needs lmod installed, since lmod is what reads it —
+whatever the modulefiles say, `module show` is the thing that resolves them.
 
 > **Restart the Celery containers after editing anything they run.** All three app services
 > bind-mount your working tree, so no rebuild is needed — but Celery has no autoreloader, so
@@ -143,9 +152,10 @@ dependencies of its own, so a bare `uv sync` installs nothing at all.
 **Coverage is gated twice in CI.** The project as a whole must stay above 95%. A second,
 narrower gate requires **100%** on the modules where a bug is silent rather than loud — the
 ingest diff engine, the man renderer, search, the category mapper, the OIDC claim mapping,
-and the collector's two parsers (`ingest.py`, `manpages.py`, `search.py`, `categories.py`,
-`claims.py`, `modules.py`, `containers.py`). Reaching that number with assertion-free tests
-defeats the point; the gate exists to make those modules trustworthy, not to produce a badge.
+the request-body middleware, and the collector's parsers (`ingest.py`, `manpages.py`,
+`search.py`, `categories.py`, `claims.py`, `middleware.py`, `modules.py`, `containers.py`,
+`lmod.py`, `libraries.py`). Reaching that number with assertion-free tests defeats the point;
+the gate exists to make those modules trustworthy, not to produce a badge.
 
 The suite needs a real Postgres — SQLite cannot run the FTS or trigram code — and
 `settings/test.py` deliberately hardcodes `localhost:5432` so an exported `DATABASE_URL`
@@ -274,20 +284,32 @@ rather than overlooked.
    duration, failed jobs, job count, and live watcher liveness. Each is shown as
    `not measured` or replaced with something real rather than estimated. Closing them means
    the collector reporting durations and outcomes, so both sides of `contracts/` move.
-7. **Four collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
+7. **Container roots are not scanned for libraries.** A module scan reads the R and Python
+   libraries installed in its prefix; the RStudio and python-ml *containers* report none,
+   because reading them means listing paths inside the image. Their wrapper modulefiles
+   point `PATH` at a directory of shell scripts, so the derived prefix is correctly not an
+   install prefix and the scan finds nothing rather than erroring. Closing it is
+   `libraries.py`'s logic again, expressed through `ContainerRuntime`.
+8. **A library never counts as "already installed" on the request form.** `check_name_exists`
+   matches packages and binaries only, so requesting `pandas` is not told it is vendored
+   inside one Python install. That is sometimes exactly the useful answer and sometimes a
+   way to suppress a legitimate request for a standalone module; it needs an ops decision,
+   not a code change.
+9. **Four collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
    an unreadable directory aborts a whole scan, `apptainer exec` has no timeout, concurrent
    applies for one root are unserialised, and the container digest-skip never engages.
+   (`libraries.py` survives an unreadable directory; `modules.py`'s own walk still does not.)
    The concurrency one is now slightly more reachable than it was: `/complete` enqueues an
    apply on every call rather than only the first (see the NOTE on `api.complete_snapshot_view`),
    so a collector retrying a dropped response can put two applies for one root in the queue
    seconds apart. Both are correct in isolation and the second is a no-op, but they are still
    unserialised against each other.
-8. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+10. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next
    scan re-uploads — but closing it properly means staging somewhere durable.
-9. **`docker compose up` needs a `.env` despite the settings defaults.**
+11. **`docker compose up` needs a `.env` despite the settings defaults.**
    `settings/base.py` defaults every variable so the stack runs on a fresh clone, but
    `docker/entrypoint.sh` reads `os.environ['DATABASE_URL']` directly, with no default, so
    without a `.env` the web container loops on `postgres not ready yet ('DATABASE_URL')`

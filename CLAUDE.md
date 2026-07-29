@@ -14,7 +14,8 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run pre-commit run --all-files       # what CI's lint job runs — the authority
 
-# Collector (runs on a cluster login node, never in the container)
+# Collector (runs on a cluster login node, never in the container — it needs
+# lmod for module roots and apptainer for container roots)
 uv run ilifu-collector scan  --root <path> --kind module --api-base-url <url> --token <tok>
 uv run ilifu-collector watch --root <path> --kind module --api-base-url <url> --token <tok>
                                         # `watch` = debounced rescan on filesystem change;
@@ -73,8 +74,16 @@ that lacks it silently tests the renderer only against a fake.
 
 **Two coverage gates, both enforced in CI.** 95% project-wide, plus a second pass requiring
 **100%** on `ingest.py`, `manpages.py`, `search.py`, `categories.py`, `claims.py`,
-`modules.py` and `containers.py`. Reaching that with assertion-free tests defeats the
-purpose; the gate exists to make those modules trustworthy.
+`modules.py`, `containers.py`, `middleware.py`, `lmod.py` and `libraries.py`. Reaching that
+with assertion-free tests defeats the purpose; the gate exists to make those modules
+trustworthy — they are the ones whose bugs are silent, losing most of a scan without
+erroring.
+
+Watch for coverage that depends on the *user* running the suite. The recipe below runs as
+root in a container, where a `chmod(0o000)` fixture proves nothing and its test skips — so
+an error path covered that way measures 100% in CI and less locally, with the gap sitting on
+exactly the branches that decide whether one unreadable directory costs a library or a whole
+root's scan. `libraries.py` forces those errors by stubbing the call instead.
 
 **`djlint --check` is not sufficient for templates.** It checks formatting only. The
 pre-commit hook additionally runs `--lint --configuration=.djlintrc`, which catches things
@@ -186,7 +195,18 @@ which is the difference between reading the code and arguing with it.
   mapping table plus an `Uncategorised` bucket for triage, never from guesswork.
 - **Selection cascades**: choosing a package resets version to newest, man page to the first
   available, and tab to `man pages`. Choosing a version resets the selected man page (man
-  inventory is per version).
+  inventory is per version). Two documented exceptions, both a result row keeping its own
+  promise: a binary hit carries the version it named, and a library hit carries `tab=libs`
+  as well — landing a `numpy` click on `man pages (0)` would hide what was clicked.
+- **Libraries are first-class search results too**, on the same rule as binaries: nothing in
+  the catalogue is *named* `ggplot2` or `numpy`, so a result list that could not say
+  "in R/4.4.1" would answer "no such software" to a question whose answer is a `module load`.
+  The `has man` chip excludes them — a library has no man page of its own — and the facet
+  count excludes them with it.
+- **There are five tabs, where the handoff specifies four.** `libraries` was added because a
+  library hit needs somewhere addressable to land (`tab` is URL state; a scroll position is
+  not) and because 179 R libraries appended to the environment tab would push that tab's own
+  two blocks below a scroll. A deviation, flagged in `views_catalog.TABS` for sign-off.
 - **URL state is built, via response headers.** `q`, `src`, `has_man`, `domain`, `pkg`,
   `version`, `tab` and `man` live in the query string; every htmx fragment response carries
   an `HX-Push-Url` built from the *resolved* state, so a pasted URL and a live keystroke
@@ -224,9 +244,11 @@ and knows nothing about the database; the server owns every interpretation step.
 
 | stage | where | notes |
 |---|---|---|
-| Modules | `collector/modules.py` | parse `*.lua` for `prepend_path("PATH"\|"MANPATH", …)`, walk those dirs for executables and `man*/**`. Reads the Lua directly rather than shelling out to `module show`. |
+| Enumerate | `collector/lmod.py` | `spider -o spider-json <root>` for the module list, `module show <name>/<ver>` for each one's resolved directives. **lmod is a hard requirement** — see below. |
+| Modules | `collector/modules.py` | read every `prepend_path`/`setenv` out of lmod's output, walk the PATH dirs for executables and the MANPATH dirs for `man*/**`. The install prefix is derived from the PATH entry ending in `bin`. |
+| Libraries | `collector/libraries.py` | walk the derived prefix for `lib/R/library/*/DESCRIPTION` and `lib/python*/site-packages/*.dist-info/METADATA`. Filesystem only — nothing runs `Rscript` or `pip`. Module roots only; containers are not scanned for these yet. |
 | Containers | `collector/containers.py`, `runtime.py` | `apptainer exec <sif> sh -c 'echo $PATH'` (not `singularity`), list those dirs inside the image, same man walk. |
-| Upload | `collector/client.py` → `software/api.py` | full snapshot per root, chunked; open → N package batches → complete. |
+| Upload | `collector/client.py` → `software/api.py` | full snapshot per root, chunked; open → N package batches → complete. Every body is gzipped and each distinct man page's roff is sent once per batch (`SnapshotBatch.blobs`); the server inflates in `software/middleware.py` and re-expands in `snapshots.resolve_manpage_blobs`. Measured: 17.8 MB of JSON → a 1.4 MB largest request. |
 | Stage | `software/snapshots.py` | batches held in `INGEST_REDIS_URL` (its own logical DB) with a TTL until the apply runs. |
 | Diff & apply | `software/ingest.py` via `software/tasks.py` | off the request cycle; writes `ChangeEvent` rows (added/updated/removed). |
 | Man rendering | `software/manpages.py` | roff → `mandoc -T html` → sanitise with `nh3`. **Server-side, at index time**, so a sanitiser fix re-renders without a rescan. |
@@ -237,3 +259,22 @@ Two things the pipeline does *not* do, both deliberate and recorded in the READM
 the container **digest-skip never engages** (nothing persists a prior scan between runs, so
 `previous_versions` is never passed), and nothing serialises two concurrent applies for one
 root.
+
+**A module scan needs lmod, and will not start without it.** The collector used to parse
+`*.lua` as text and could not: lmod's language is a real language, and 173 of the 187
+modulefiles on the real cluster write `prepend_path('PATH', bin_dir)` with single quotes,
+which the old regex missed — so the scan recorded **no binaries and no man pages for 92% of
+the tree**, silently. `module show` is lmod's own evaluator and emits everything resolved
+(locals substituted, `pathJoin` expanded, paths absolute, quoting uniform), which is why
+`modules.py` is now two regexes over string literals. The cost is that lmod evaluates
+cluster-provided lua in its own sandbox — the same thing every user does with `module load`.
+`$LMOD_CMD`/`$LMOD_DIR` or `lmod` on `PATH`; roughly 0.04s per modulefile.
+
+Two lmod details are easy to get wrong and are pinned by tests: `module show` writes the
+modulefile to **stderr** (stdout carries shell `export` statements), and it resolves
+`name/version` through `MODULEPATH` and will not take a file path — so `MODULEPATH` is
+narrowed to the one root being scanned, which also stops one root's snapshot containing
+another's modules.
+
+Collector tests use `FakeLmodRuntime` and need no lmod; a few run the real thing and skip
+without it, the way the man renderer already treats `mandoc`.
