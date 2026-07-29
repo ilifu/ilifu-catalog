@@ -1,0 +1,388 @@
+/*
+ * The software request screen — screen 2 of the handoff design.
+ *
+ * Every value is the one the handoff README states for "Request software
+ * (authenticated only)"; nothing here is approximated. Every colour comes
+ * from a token in tokens.css — there is no hex literal in this file.
+ *
+ * `.u-label` and `.u-prose` (base.css) already give every field label and
+ * every prose block the handoff's exact treatment (10px/tracking .1em/dim/
+ * uppercase, and the sans face, respectively), so this file never repeats
+ * those rules — only the layout and colour around them.
+ *
+ * Desktop only, by decision — see base.css's own note; no media query here.
+ * No shadows. Borders are 1px only.
+ */
+
+/* ---- Layout ------------------------------------------------------------ */
+
+.request {
+  max-width: 1180px;
+  margin: 0 auto;
+  /* 60px: see public.css's identical file-level note — a page-bottom
+     padding the handoff's own spacing scale doesn't list, used once. */
+  padding: var(--space-26) var(--space-22) 60px;
+  display: flex;
+  gap: var(--space-30);
+  align-items: flex-start;
+}
+
+.request-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-18);
+}
+
+.request-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-7);
+}
+
+.request-crumb {
+  font-size: var(--fs-11);
+  color: var(--dim);
+}
+
+.request-title {
+  margin: 0;
+}
+
+.request-lede {
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--fg2);
+  line-height: 1.6;
+  max-width: 620px;
+}
+
+/* ---- Licence notice ----------------------------------------------------
+ * A product rule, not decoration — see CLAUDE.md, "Licence gating is a
+ * product rule, not a nicety". */
+
+.request-notice {
+  display: flex;
+  gap: var(--space-11);
+  align-items: flex-start;
+  border: var(--border-width) solid var(--warn);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.request-notice__glyph {
+  color: var(--warn);
+  font-size: var(--fs-13);
+}
+
+.request-notice__body {
+  margin: 0;
+  font-size: var(--fs-12-5);
+  line-height: 1.6;
+  color: var(--fg2);
+}
+
+.request-notice__body strong {
+  color: var(--fg);
+}
+
+/* ---- Fields -------------------------------------------------------------
+ * Every input shares one treatment; textareas additionally switch to the
+ * sans face per the handoff ("sans face" on WHAT DO YOU NEED IT FOR?). */
+
+.request-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  max-width: 620px;
+}
+
+.request-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.request-row {
+  display: flex;
+  gap: var(--space-14);
+}
+
+.request-row > .request-field {
+  flex: 1;
+}
+
+.request-input {
+  background: var(--field);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--fs-12-5);
+  outline: 0;
+  width: 100%;
+}
+
+.request-input::placeholder {
+  color: var(--dim);
+}
+
+.request-textarea {
+  font-family: var(--font-sans);
+  min-height: 88px;
+  resize: vertical;
+}
+
+.request-help {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+}
+
+.request-error {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--err);
+}
+
+/* ---- The live catalogue check under SOFTWARE NAME ----------------------- */
+
+.request-name-check {
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  display: flex;
+  gap: var(--space-6);
+}
+
+.request-name-check--dim {
+  color: var(--dim);
+}
+
+.request-name-check--warn {
+  color: var(--warn);
+}
+
+.request-name-check--accent {
+  color: var(--accent);
+}
+
+/* ---- Preferred delivery chips --------------------------------------------
+ * Same active/inactive colour treatment as the catalog screen's filter
+ * chips (`.catalog-chip`), but this screen never loads catalog.css, and the
+ * handoff gives these their own padding/font-size (7px 12px, 11.5px versus
+ * the filter chip's 4px 9px, 10.5px) — so this is its own class, built from
+ * the same tokens, not a second colour system. */
+
+.request-chips {
+  display: flex;
+  gap: var(--space-7);
+}
+
+.request-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  background: transparent;
+  color: var(--fg2);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  padding: var(--space-7) 12px;
+  font-size: var(--fs-11-5);
+  cursor: pointer;
+}
+
+.request-chip:hover {
+  background: var(--panel2);
+  color: var(--fg);
+}
+
+.request-chip--is-active,
+.request-chip--is-active:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  font-weight: 500;
+}
+
+/* The radio input itself carries the real selection state; visually
+   hidden because the label it sits inside of is what renders as the chip. */
+.request-chip input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---- The open-source confirmation checkbox -------------------------------
+ * 15px square, --accent fill + --on-accent tick when checked, per the
+ * handoff. `appearance: none` turns the native control into a plain box so
+ * `::after` can draw the check glyph — there is no icon asset anywhere in
+ * this design (see the handoff's "Assets" section: every glyph is text). */
+
+.request-oss {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-9);
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.request-oss__box {
+  appearance: none;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  background: transparent;
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.request-oss__box:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.request-oss__box:checked::after {
+  content: '✓';
+  display: block;
+  width: 100%;
+  font-size: var(--fs-10);
+  line-height: 14px;
+  text-align: center;
+  color: var(--on-accent);
+}
+
+.request-oss__label {
+  font-size: var(--fs-12-5);
+  line-height: 1.5;
+  color: var(--fg2);
+}
+
+/* ---- Actions -------------------------------------------------------------
+ * Submit's enabled/disabled treatment is the licence gate's UI half —
+ * enforcement itself is server-side (see requests_app.forms). */
+
+.request-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-9);
+  padding-top: 2px;
+}
+
+.request-submit {
+  padding: 11px 17px;
+  font-size: var(--fs-12-5);
+}
+
+.request-submit:disabled {
+  background: var(--line);
+  color: var(--dim);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
+
+.request-cancel {
+  padding: 10px 15px;
+  font-size: var(--fs-12);
+}
+
+.request-hint {
+  margin-left: auto;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+}
+
+/* ---- Sidebar: YOUR REQUESTS ----------------------------------------------
+ * 12px: the handoff's own markup uses this gap value directly, exactly like
+ * the identical, already-documented case in catalog.css
+ * (`.catalog-detail__header`'s gap) — not in the handoff's listed spacing
+ * scale, used once here, so kept literal rather than growing the scale for
+ * a single call site. */
+
+.request-sidebar {
+  width: 310px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 15px;
+  background: var(--panel);
+}
+
+.request-sidebar__item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: var(--space-11);
+  border-bottom: var(--border-width) solid var(--line);
+}
+
+.request-sidebar__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+}
+
+.request-badge {
+  flex: none;
+  font-size: var(--fs-9-5);
+  border-radius: var(--radius-tiny);
+  padding: 1px 5px;
+}
+
+.request-badge--dim {
+  color: var(--dim);
+  border: var(--border-width) solid var(--dim);
+}
+
+.request-badge--warn {
+  color: var(--warn);
+  border: var(--border-width) solid var(--warn);
+}
+
+.request-badge--accent {
+  color: var(--accent);
+  border: var(--border-width) solid var(--accent);
+}
+
+.request-badge--err {
+  color: var(--err);
+  border: var(--border-width) solid var(--err);
+}
+
+.request-sidebar__name {
+  font-size: var(--fs-12);
+}
+
+.request-sidebar__when {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--fs-10);
+  color: var(--dim);
+}
+
+.request-sidebar__note {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+.request-sidebar__empty {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+.request-sidebar__footer {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.5;
+}

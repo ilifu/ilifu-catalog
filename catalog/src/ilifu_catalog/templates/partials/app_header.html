@@ -1,0 +1,50 @@
+{% comment %}
+  Shared app header: wordmark, an optional stats line, and right-hand
+  content that differs per screen — the catalog screen shows nav links plus
+  a signed-in user's avatar, the public screen shows nav links plus a
+  "Sign in" call-to-action button instead (see
+  design_handoff_ilifu_software_catalog/README.md, "Catalog" vs "Public
+  list"). This is the *only* thing that differs between the two, so this
+  partial takes it all as context rather than each screen re-implementing
+  the header.
+
+  This is deliberately NOT the prototype's `WIREFRAME · PROTOTYPE` strip
+  (screen tabs + theme buttons) — CLAUDE.md is explicit that strip exists
+  only to demo four screens in one file and is not part of the product.
+  Screens are routes; theme is a user preference (see `theming.py`).
+
+  Context variables, all optional:
+    header_stats     -- str. e.g. "1,412 packages · 8,930 binaries · scanned 12 min ago".
+    header_nav_links -- iterable of {"label": str, "url": str}, rendered as
+                        plain links, in order.
+    header_action    -- {"label": str, "url": str}. Rendered as a solid
+                        accent button after the nav links (the public
+                        screen's "Sign in with ilifu").
+    header_user      -- {"initials": str, "username": str}. Rendered as an
+                        avatar + username block, set off by a left border
+                        (the catalog screen's signed-in identity).
+{% endcomment %}
+<header class="app-header">
+    <div class="app-header__wordmark">
+        <span class="app-header__wordmark-brand">ilifu</span>
+        <span class="app-header__wordmark-slash">/</span>
+        <span class="app-header__wordmark-product">software</span>
+    </div>
+    {% if header_stats %}
+        <span class="app-header__stats">{{ header_stats }}</span>
+    {% endif %}
+    <nav class="app-header__nav">
+        {% for link in header_nav_links %}
+            <a href="{{ link.url }}">{{ link.label }}</a>
+        {% endfor %}
+        {% if header_action %}
+            <a class="btn btn--solid" href="{{ header_action.url }}">{{ header_action.label }}</a>
+        {% endif %}
+        {% if header_user %}
+            <div class="app-header__user">
+                <div class="app-header__avatar">{{ header_user.initials }}</div>
+                <span class="app-header__username">{{ header_user.username }}</span>
+            </div>
+        {% endif %}
+    </nav>
+</header>

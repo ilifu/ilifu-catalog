@@ -1,0 +1,482 @@
+"""Tests for the software request screen — screen 2 of the handoff design.
+
+Everything here needs a real Postgres: the live catalogue check goes
+through `software.search.check_name_exists`, which reads a `pg_trgm`
+trigram index (see that module's docstring and the 0002 migration).
+
+Two properties get a test of their own rather than being asserted only in
+passing, because the milestone brief calls them out as non-negotiable:
+
+- `test_should_reject_the_request_when_the_licence_checkbox_is_not_ticked`
+  and `test_should_never_create_a_row_when_the_licence_checkbox_is_missing_entirely`
+  prove the licence gate holds server-side, not just via the disabled
+  button.
+- `test_should_list_only_the_signed_in_users_own_requests_in_the_sidebar`
+  proves request isolation directly against two real, distinct users.
+"""
+
+from __future__ import annotations
+
+from unittest import mock
+
+import pytest
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.core import mail
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from ilifu_catalog.requests_app.models import (
+    DeliveryPreference,
+    RequestLicence,
+    RequestStatus,
+    SoftwareRequest,
+)
+from ilifu_catalog.software import views_catalog
+from ilifu_catalog.software.models import (
+    Binary,
+    BinaryDiscoveryMethod,
+    Domain,
+    ManPageDiscoveryMethod,
+    Package,
+    ScanRoot,
+    SoftwareKind,
+    Version,
+)
+
+pytestmark = pytest.mark.django_db
+
+REQUEST_URL = '/software/request'
+NAME_CHECK_URL = '/software/request/name-check'
+
+
+# --------------------------------------------------------------------------
+# fixtures and builders
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def user() -> User:
+    return User.objects.create_user(username='n.mokoena', password='irrelevant')
+
+
+@pytest.fixture
+def other_user() -> User:
+    return User.objects.create_user(username='a.smith', password='irrelevant')
+
+
+@pytest.fixture
+def client(user: User) -> Client:
+    """A client already signed in — this whole screen is login-gated."""
+    signed_in = Client()
+    signed_in.force_login(user)
+    return signed_in
+
+
+def _package(name: str, *, domain_slug: str = 'radio-astronomy') -> Package:
+    return Package.objects.create(
+        slug=name.lower().replace(' ', '-'),
+        name=name,
+        domain=Domain.objects.get(slug=domain_slug),
+        source=SoftwareKind.MODULE,
+    )
+
+
+def _valid_payload(**overrides: str) -> dict[str, str]:
+    payload = {
+        'name': 'bwa-meth',
+        'version': '0.2.7',
+        'licence': RequestLicence.MIT,
+        'source_url': 'https://github.com/example/bwa-meth',
+        'delivery_pref': DeliveryPreference.MODULE,
+        'justification': 'Methylation calling for the epigenomics group.',
+        'oss_confirmed': 'on',
+    }
+    payload.update(overrides)
+    return payload
+
+
+# --------------------------------------------------------------------------
+# route and access
+# --------------------------------------------------------------------------
+
+
+def test_should_redirect_to_login_when_the_request_form_is_visited_anonymously() -> None:
+    response = Client().get(REQUEST_URL)
+
+    assert response.status_code == 302
+    assert response.url.startswith(reverse('oidc_authentication_init'))
+
+
+def test_should_redirect_to_login_when_the_name_check_fragment_is_visited_anonymously() -> None:
+    response = Client().get(NAME_CHECK_URL, {'name': 'x'})
+
+    assert response.status_code == 302
+    assert response.url.startswith(reverse('oidc_authentication_init'))
+
+
+def test_should_render_the_form_when_the_request_is_authenticated(client: Client) -> None:
+    response = client.get(REQUEST_URL)
+
+    assert response.status_code == 200
+    body = response.content.decode()
+    assert 'Request software' in body
+    assert 'Only free and open-source software can be requested.' in body
+
+
+def test_should_name_the_route_the_catalog_screen_links_to_when_mounted() -> None:
+    """The catalog screen reverses `views_catalog.REQUEST_FORM_ROUTE` for its
+
+    header link and its empty state's `request it →` button. This pins the
+    name it reverses against the route this app actually mounts, so a
+    rename here fails loudly instead of raising `NoReverseMatch` on a
+    screen this app does not own.
+    """
+    assert reverse(views_catalog.REQUEST_FORM_ROUTE) == REQUEST_URL
+
+
+# --------------------------------------------------------------------------
+# prefill from the catalog's empty state
+# --------------------------------------------------------------------------
+
+
+def test_should_prefill_the_name_field_when_the_query_parameter_is_given(client: Client) -> None:
+    body = client.get(REQUEST_URL, {'name': 'bwa-meth'}).content.decode()
+
+    assert 'value="bwa-meth"' in body
+
+
+def test_should_leave_the_name_field_blank_when_no_query_parameter_is_given(
+    client: Client,
+) -> None:
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'id="request-name"' in body
+    assert 'value="bwa-meth"' not in body
+
+
+# --------------------------------------------------------------------------
+# the live catalogue check
+# --------------------------------------------------------------------------
+
+
+def test_should_show_the_dim_default_message_when_the_name_field_is_empty(client: Client) -> None:
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'Checked against the catalogue as you type.' in body
+    assert 'request-name-check--dim' in body
+
+
+def test_should_warn_of_an_existing_package_when_the_candidate_name_matches_one(
+    client: Client,
+) -> None:
+    _package('bwa-meth')
+
+    body = client.get(NAME_CHECK_URL, {'name': 'bwa-meth'}).content.decode()
+
+    assert '⚠ bwa-meth already exists on the cluster' in body
+    assert 'request-name-check--warn' in body
+
+
+def test_should_warn_case_insensitively_when_the_candidate_name_differs_only_in_case(
+    client: Client,
+) -> None:
+    _package('bwa-meth')
+
+    body = client.get(NAME_CHECK_URL, {'name': 'BWA-METH'}).content.decode()
+
+    assert 'already exists on the cluster' in body
+
+
+def test_should_warn_when_the_candidate_name_matches_a_binary_rather_than_a_package(
+    client: Client,
+) -> None:
+    package = _package('samtools-suite')
+    scan_root = ScanRoot.objects.create(path='/software/modules', kind=SoftwareKind.MODULE)
+    version = Version.objects.create(
+        package=package,
+        scan_root=scan_root,
+        version='1.0',
+        prefix='/software/samtools-suite/1.0',
+        modulefile='/modules/samtools-suite/1.0.lua',
+        record_type=SoftwareKind.MODULE,
+        binaries_discovered_via=BinaryDiscoveryMethod.MODULE_PATH_WALK,
+        manpages_discovered_via=ManPageDiscoveryMethod.MODULE_MANPATH_WALK,
+        last_scanned=timezone.now(),
+    )
+    Binary.objects.create(
+        version=version, name='bwa-meth-binary', path='/software/bin/bwa-meth-binary'
+    )
+
+    body = client.get(NAME_CHECK_URL, {'name': 'bwa-meth-binary'}).content.decode()
+
+    assert 'already exists on the cluster' in body
+
+
+def test_should_show_the_accent_gap_message_when_the_candidate_name_matches_nothing(
+    client: Client,
+) -> None:
+    body = client.get(NAME_CHECK_URL, {'name': 'genuinely-novel-tool'}).content.decode()
+
+    assert '✓ no match on the cluster — this looks like a genuine gap.' in body
+    assert 'request-name-check--accent' in body
+
+
+def test_should_debounce_the_name_check_by_250ms(client: Client) -> None:
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'delay:250ms' in body
+
+
+# --------------------------------------------------------------------------
+# the licence gate — server-side
+# --------------------------------------------------------------------------
+
+
+def test_should_reject_the_request_when_the_licence_checkbox_is_not_ticked(
+    client: Client,
+) -> None:
+    payload = _valid_payload()
+    del payload['oss_confirmed']
+
+    response = client.post(REQUEST_URL, payload)
+
+    assert response.status_code == 200
+    assert not SoftwareRequest.objects.exists()
+    assert 'Confirm this software is free and openly licensed' in response.content.decode()
+
+
+def test_should_never_create_a_row_when_the_licence_checkbox_is_missing_entirely(
+    client: Client, user: User
+) -> None:
+    payload = _valid_payload()
+    del payload['oss_confirmed']
+
+    client.post(REQUEST_URL, payload)
+
+    assert not SoftwareRequest.objects.filter(user=user).exists()
+
+
+def test_should_label_the_delivery_chips_in_lower_case_when_rendered(client: Client) -> None:
+    # The hi-fi design writes every control's label in lower case
+    # (`no preference` / `lua module` / `container`, matching the catalog
+    # screen's `all sources` / `has man` chips). The model's `TextChoices`
+    # labels are sentence case because they also read as prose in the
+    # notification email; the chips are not prose.
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert '<span>no preference</span>' in body
+    assert '<span>lua module</span>' in body
+    assert '<span>container</span>' in body
+
+
+def test_should_disable_the_submit_button_by_default_in_the_markup(client: Client) -> None:
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert ':disabled="!ossConfirmed"' in body
+    assert 'ossConfirmed: false' in body
+
+
+# --------------------------------------------------------------------------
+# a valid submission
+# --------------------------------------------------------------------------
+
+
+def test_should_create_a_request_owned_by_the_signed_in_user_when_the_form_is_valid(
+    client: Client, user: User
+) -> None:
+    client.post(REQUEST_URL, _valid_payload())
+
+    request = SoftwareRequest.objects.get()
+    assert request.user == user
+    assert request.name == 'bwa-meth'
+    assert request.version == '0.2.7'
+    assert request.licence == RequestLicence.MIT
+    assert request.delivery_pref == DeliveryPreference.MODULE
+    assert request.status == RequestStatus.NEW
+
+
+def test_should_redirect_back_to_the_request_screen_when_the_form_is_valid(
+    client: Client,
+) -> None:
+    response = client.post(REQUEST_URL, _valid_payload())
+
+    assert response.status_code == 302
+    assert response.url == reverse('software_request')
+
+
+def test_should_email_support_when_a_request_is_submitted(client: Client) -> None:
+    client.post(REQUEST_URL, _valid_payload())
+
+    assert len(mail.outbox) == 1
+    sent = mail.outbox[0]
+    assert 'bwa-meth' in sent.subject
+    assert sent.to == [str(settings.SUPPORT_EMAIL)]
+
+
+def test_should_keep_the_request_row_when_the_notification_email_fails_to_send(
+    client: Client, user: User
+) -> None:
+    with (
+        mock.patch(
+            'ilifu_catalog.requests_app.views.send_mail', side_effect=RuntimeError('smtp is down')
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        client.post(REQUEST_URL, _valid_payload())
+
+    assert SoftwareRequest.objects.filter(user=user, name='bwa-meth').exists()
+
+
+def test_should_not_create_a_request_when_a_required_field_is_missing(client: Client) -> None:
+    payload = _valid_payload()
+    payload['version'] = ''
+
+    response = client.post(REQUEST_URL, payload)
+
+    assert response.status_code == 200
+    assert not SoftwareRequest.objects.exists()
+
+
+# --------------------------------------------------------------------------
+# request isolation — the sidebar shows only the signed-in user's own rows
+# --------------------------------------------------------------------------
+
+
+def test_should_list_only_the_signed_in_users_own_requests_in_the_sidebar(
+    client: Client, user: User, other_user: User
+) -> None:
+    SoftwareRequest.objects.create(
+        user=user,
+        name='my-own-tool',
+        version='1.0',
+        source_url='https://example.com/my-own-tool',
+    )
+    SoftwareRequest.objects.create(
+        user=other_user,
+        name='someone-elses-tool',
+        version='2.0',
+        source_url='https://example.com/someone-elses-tool',
+    )
+
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'my-own-tool' in body
+    assert 'someone-elses-tool' not in body
+
+
+def test_should_show_no_requests_for_a_user_with_none_yet(client: Client, other_user: User) -> None:
+    SoftwareRequest.objects.create(
+        user=other_user,
+        name='someone-elses-tool',
+        version='2.0',
+        source_url='https://example.com/someone-elses-tool',
+    )
+
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert "haven't requested anything yet" in body
+
+
+@pytest.mark.parametrize(
+    ('status', 'badge_token'),
+    [
+        (RequestStatus.NEW, 'dim'),
+        (RequestStatus.ACCEPTED, 'dim'),
+        (RequestStatus.BUILDING, 'warn'),
+        (RequestStatus.INSTALLED, 'accent'),
+        (RequestStatus.DECLINED, 'err'),
+    ],
+)
+def test_should_badge_each_status_with_its_documented_colour_token(
+    client: Client, user: User, status: str, badge_token: str
+) -> None:
+    SoftwareRequest.objects.create(
+        user=user,
+        name='badge-check-tool',
+        version='1.0',
+        source_url='https://example.com/badge-check-tool',
+        status=status,
+    )
+
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert f'request-badge request-badge--{badge_token}">{status}<' in body
+
+
+def test_should_show_the_admin_note_when_one_has_been_written(client: Client, user: User) -> None:
+    SoftwareRequest.objects.create(
+        user=user,
+        name='noted-tool',
+        version='1.0',
+        source_url='https://example.com/noted-tool',
+        status=RequestStatus.BUILDING,
+        admin_note='Building against CUDA 12; ETA Friday.',
+    )
+
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'Building against CUDA 12; ETA Friday.' in body
+
+
+def test_should_fall_back_to_a_default_note_when_admin_note_is_blank(
+    client: Client, user: User
+) -> None:
+    SoftwareRequest.objects.create(
+        user=user,
+        name='unnoted-tool',
+        version='1.0',
+        source_url='https://example.com/unnoted-tool',
+        status=RequestStatus.INSTALLED,
+    )
+
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'Installed on the cluster.' in body
+
+
+# --------------------------------------------------------------------------
+# the model itself
+# --------------------------------------------------------------------------
+
+
+def test_should_default_a_new_request_to_new_status_and_no_preference_delivery(
+    user: User,
+) -> None:
+    request = SoftwareRequest.objects.create(
+        name='defaults-tool',
+        version='1.0',
+        source_url='https://example.com/defaults-tool',
+        user=user,
+    )
+
+    assert request.status == RequestStatus.NEW
+    assert request.delivery_pref == DeliveryPreference.NO_PREFERENCE
+    assert request.licence == RequestLicence.NOT_SURE
+    assert request.catalog_package is None
+
+
+def test_should_survive_its_catalog_package_being_deleted(user: User) -> None:
+    package = _package('linked-tool')
+    request = SoftwareRequest.objects.create(
+        name='linked-tool',
+        version='1.0',
+        source_url='https://example.com/linked-tool',
+        user=user,
+        status=RequestStatus.INSTALLED,
+        catalog_package=package,
+    )
+
+    package.delete()
+    request.refresh_from_db()
+
+    assert request.catalog_package is None
+
+
+def test_should_render_the_str_with_name_version_and_status(user: User) -> None:
+    request = SoftwareRequest.objects.create(
+        name='str-tool', version='9.9', source_url='https://example.com/str-tool', user=user
+    )
+
+    assert str(request) == 'str-tool 9.9 (new)'

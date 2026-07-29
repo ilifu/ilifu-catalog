@@ -1,0 +1,72 @@
+{% comment %}
+  The detail pane: breadcrumb, title row, version pills, the load line and
+  the tab bar. The tab PANELS are M4 — see partials/_tab_panel.html, the one
+  file M4 replaces.
+
+  This partial is never rendered by the results endpoint. That is the whole
+  point of the two-endpoint split: searching cannot reach this markup, so
+  the pane physically cannot lose its content when the left column flips
+  modes.
+
+  Every link in here carries the complete state except `q`, which comes from
+  the live search input via hx-include — so clicking a version pill 100ms
+  after a keystroke keeps what the user has typed.
+{% endcomment %}
+<section id="catalog-detail"
+         class="catalog-detail"
+         {% if oob %}hx-swap-oob="true"{% endif %}>
+    {% if detail %}
+        <div class="catalog-detail__header">
+            <div class="catalog-detail__crumb">{{ detail.breadcrumb }}</div>
+            <div class="catalog-detail__title-row">
+                <h1 class="catalog-detail__title u-title">{{ detail.package_name }}</h1>
+                <span class="catalog-detail__badge">{{ detail.source_label }}</span>
+                <span class="catalog-detail__blurb u-prose">{{ detail.blurb }}</span>
+            </div>
+            <div class="catalog-detail__versions">
+                <span class="catalog-detail__versions-label u-label">VERSION</span>
+                {% for pill in detail.versions %}
+                    <a class="catalog-pill{% if pill.active %} catalog-pill--is-active{% endif %}"
+                       data-version="{{ pill.label }}"
+                       href="{{ pill.link.href }}"
+                       hx-get="{{ pill.link.fragment }}"
+                       hx-include="#catalog-query"
+                       hx-target="#catalog-detail"
+                       hx-swap="outerHTML">{{ pill.label }}</a>
+                {% endfor %}
+                <span class="catalog-detail__versions-note">{{ detail.version_note }}</span>
+            </div>
+            <div class="catalog-load" x-data="{ copied: false }">
+                <span class="catalog-load__prompt" aria-hidden="true">$</span>
+                <span class="catalog-load__command">{{ detail.load_line }}</span>
+                <button class="catalog-load__copy"
+                        type="button"
+                        data-command="{{ detail.load_line }}"
+                        x-text="copied ? 'copied ✓' : 'copy'"
+                        @click="navigator.clipboard.writeText($el.dataset.command); copied = true; setTimeout(() => copied = false, 1400)">
+                    copy
+                </button>
+            </div>
+        </div>
+        <nav class="catalog-tabs">
+            {% for tab in detail.tabs %}
+                <a class="catalog-tab{% if tab.active %} catalog-tab--is-active{% endif %}"
+                   data-tab-link="{{ tab.key }}"
+                   href="{{ tab.link.href }}"
+                   hx-get="{{ tab.link.fragment }}"
+                   hx-include="#catalog-query"
+                   hx-target="#catalog-detail"
+                   hx-swap="outerHTML">{{ tab.label }}</a>
+            {% endfor %}
+        </nav>
+        {% include "software/partials/_tab_panel.html" %}
+    {% else %}
+        <div class="catalog-detail__empty">
+            <p class="catalog-detail__empty-title">Nothing is indexed yet</p>
+            <p class="catalog-detail__empty-body u-prose">
+                No modulefiles or container images have been scanned into the catalogue. Once a
+                scan root reports in, its packages appear here.
+            </p>
+        </div>
+    {% endif %}
+</section>

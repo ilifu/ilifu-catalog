@@ -1,0 +1,215 @@
+"""Tests for theme resolution, and for the colour tokens the themes select.
+
+The contrast test at the bottom is here rather than beside a screen's
+tests because the property it protects belongs to `tokens.css` itself:
+text drawn on the `--code` surface has to stay legible in every theme,
+and `idia` — where `--code` and `--fg` are the same navy — is the only
+one where getting it wrong is invisible to anybody developing in the
+default theme.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from django.contrib.staticfiles import finders
+
+from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.theming import (
+    DEFAULT_THEME,
+    THEME_COOKIE_NAME,
+    VALID_THEMES,
+    resolve_theme,
+    theme_for_request,
+)
+
+
+def test_should_expose_the_three_shipped_themes_as_valid() -> None:
+    assert frozenset({'dark', 'idia', 'amber'}) == VALID_THEMES
+
+
+def test_should_default_to_the_terminal_theme() -> None:
+    assert DEFAULT_THEME == 'dark'
+    assert DEFAULT_THEME in VALID_THEMES
+
+
+def test_should_name_the_theme_cookie() -> None:
+    assert THEME_COOKIE_NAME == 'ilifu_theme'
+
+
+def test_should_return_user_preference_when_it_is_a_valid_theme() -> None:
+    assert resolve_theme('idia', 'amber') == 'idia'
+
+
+def test_should_return_cookie_theme_when_user_preference_is_absent() -> None:
+    assert resolve_theme(None, 'amber') == 'amber'
+
+
+def test_should_return_default_theme_when_neither_preference_nor_cookie_is_set() -> None:
+    assert resolve_theme(None, None) == DEFAULT_THEME
+
+
+def test_should_fall_back_to_cookie_when_user_preference_is_not_a_valid_theme() -> None:
+    assert resolve_theme('not-a-theme', 'idia') == 'idia'
+
+
+def test_should_fall_back_to_default_when_cookie_is_not_a_valid_theme_either() -> None:
+    assert resolve_theme('not-a-theme', 'also-not-a-theme') == DEFAULT_THEME
+
+
+def test_should_fall_back_to_default_when_user_preference_is_invalid_and_cookie_is_absent() -> None:
+    assert resolve_theme('not-a-theme', None) == DEFAULT_THEME
+
+
+def test_should_prefer_user_preference_over_cookie_when_both_are_valid_and_differ() -> None:
+    assert resolve_theme('amber', 'idia') == 'amber'
+
+
+# --------------------------------------------------------------------------
+# colour tokens
+# --------------------------------------------------------------------------
+
+#: WCAG 2.1 AA for body text. The log this guards is 10.5px.
+_AA_NORMAL_TEXT = 4.5
+
+#: Every token the admin watcher log draws text with, all of which sit on
+#: `--code`. The design specifies four foregrounds for that one block (see
+#: the handoff README, "WATCHER"), which is why the `--on-code*` family
+#: exists at all — see the comment at the top of tokens.css.
+_ON_CODE_TOKENS = ('--on-code', '--on-code-accent', '--on-code-warn', '--on-code-dim')
+
+
+def _theme_tokens() -> dict[str, dict[str, str]]:
+    """`{theme: {token: '#rrggbb'}}`, parsed out of the shipped tokens.css."""
+    located = finders.find('css/tokens.css')
+    assert located is not None
+    stylesheet = Path(located).read_text()
+
+    blocks = re.findall(r"\[data-theme='(\w+)'\]\s*\{([^}]*)\}", stylesheet)
+    return {
+        theme: dict(re.findall(r'(--[\w-]+):\s*(#[0-9a-f]{6});', body)) for theme, body in blocks
+    }
+
+
+def _relative_luminance(colour: str) -> float:
+    channels = [int(colour.lstrip('#')[index : index + 2], 16) / 255 for index in (0, 2, 4)]
+    linear = [
+        channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+        for channel in channels
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(foreground: str, background: str) -> float:
+    luminances = sorted((_relative_luminance(foreground), _relative_luminance(background)))
+    return (luminances[1] + 0.05) / (luminances[0] + 0.05)
+
+
+def test_should_define_every_shipped_theme_as_its_own_token_block() -> None:
+    assert set(_theme_tokens()) == VALID_THEMES
+
+
+@pytest.mark.parametrize('theme', sorted(VALID_THEMES))
+@pytest.mark.parametrize('token', _ON_CODE_TOKENS)
+def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text(
+    theme: str, token: str
+) -> None:
+    """Every `--on-code*` token must be legible on that theme's `--code`.
+
+    The plain `--dim`/`--fg2`/`--accent`/`--warn` do not: in `idia` they
+    measure 2.90:1, 1.51:1, 2.60:1 and 2.14:1 against `--code`, which is why
+    nothing on a code surface is allowed to use them.
+    """
+    tokens = _theme_tokens()[theme]
+
+    ratio = _contrast(tokens[token], tokens['--code'])
+
+    assert ratio >= _AA_NORMAL_TEXT, f'{theme} {token} is {ratio:.2f}:1 on --code'
+
+
+# --------------------------------------------------------------------------
+# the stored preference, end to end
+# --------------------------------------------------------------------------
+
+#: Every screen that renders for a signed-in user, and so every screen that
+#: must honour `UserProfile.theme`. The public list is deliberately absent:
+#: it only ever serves anonymous visitors and its HTML is cached per theme
+#: for all of them, so a per-visitor preference must not reach it.
+AUTHENTICATED_SCREENS = ('/software', '/software/request', '/admin/software/scan')
+
+
+@pytest.mark.django_db
+def test_should_return_none_for_a_stored_preference_when_the_visitor_is_anonymous() -> None:
+    from django.contrib.auth.models import AnonymousUser
+    from django.test import RequestFactory
+
+    request = RequestFactory().get('/software')
+    request.user = AnonymousUser()  # type: ignore[attr-defined]
+
+    assert theme_for_request(request) == DEFAULT_THEME
+
+
+@pytest.mark.django_db
+def test_should_fall_back_to_the_cookie_when_a_signed_in_user_has_no_stored_preference() -> None:
+    """A `User` row predating the profile-creating signal has no profile at all."""
+    from django.contrib.auth.models import User
+    from django.test import RequestFactory
+
+    from ilifu_catalog.accounts.models import UserProfile
+
+    user = User.objects.create_user(username='p.legacy', password='irrelevant')
+    UserProfile.objects.filter(user=user).delete()
+    request = RequestFactory().get('/software')
+    request.user = User.objects.get(pk=user.pk)  # type: ignore[attr-defined]
+    request.COOKIES[THEME_COOKIE_NAME] = 'idia'
+
+    assert theme_for_request(request) == 'idia'
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)
+def test_should_apply_the_stored_theme_preference_when_a_signed_in_user_loads_a_screen(
+    url: str,
+) -> None:
+    """`UserProfile.theme` is the highest-precedence input, on every screen.
+
+    Every authenticated screen used to pass a literal `None` for the stored
+    preference, so the column was written, defaulted and documented — and
+    read by nothing. Parametrised over the screens so a fourth one cannot be
+    added that silently ignores it again.
+    """
+    from django.contrib.auth.models import Group, User
+    from django.test import Client
+
+    user = User.objects.create_user(username='t.themed', password='irrelevant')
+    user.groups.add(Group.objects.get_or_create(name=ADMIN_GROUP_NAME)[0])
+    user.profile.theme = 'amber'
+    user.profile.save(update_fields=['theme'])
+    signed_in = Client()
+    signed_in.force_login(user)
+
+    response = signed_in.get(url)
+
+    assert response.status_code == 200
+    assert b'data-theme="amber"' in response.content
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)
+def test_should_prefer_the_stored_preference_over_a_theme_cookie_on_every_screen(url: str) -> None:
+    from django.contrib.auth.models import Group, User
+    from django.test import Client
+
+    user = User.objects.create_user(username='t.themed2', password='irrelevant')
+    user.groups.add(Group.objects.get_or_create(name=ADMIN_GROUP_NAME)[0])
+    user.profile.theme = 'amber'
+    user.profile.save(update_fields=['theme'])
+    signed_in = Client()
+    signed_in.force_login(user)
+    signed_in.cookies[THEME_COOKIE_NAME] = 'idia'
+
+    response = signed_in.get(url)
+
+    assert b'data-theme="amber"' in response.content

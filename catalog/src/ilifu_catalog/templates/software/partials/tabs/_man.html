@@ -1,0 +1,82 @@
+{% comment %}
+  Tab 1 — man pages: a 190px index on the left, the reader on the right.
+
+  Every entry is a real link carrying the whole screen state, so a man page
+  can be pasted into a support ticket and reproduce this exact view — the
+  handoff asks for that explicitly. `hx-include="#catalog-query"` picks the
+  live query up from the search box, matching every other link on the screen.
+
+  ## `|safe` on the section body, and why that is not a hole
+
+  `panel.sections.*.body_html` is a slice of `ManPage.rendered_html`. That
+  column has exactly one writer: `software.manpages.render_manpage`, called
+  from ingest, which pipes roff through `mandoc -T html` and then through
+  `nh3.clean()` with nh3's *default allowlist* before anything is stored. The
+  collector never ships HTML — it ships roff — so there is no path by which
+  unsanitised markup reaches the column. `nh3` is an allowlist sanitiser that
+  parses and re-serialises through an HTML5 tree, so script and style
+  elements (tag and content), every `on*` handler and every URL scheme
+  outside `nh3.ALLOWED_URL_SCHEMES` are gone by construction, and
+  mutation-XSS via mis-nesting is not available to something that never
+  mis-nests.
+
+  `detail_panels.split_man_sections` then only *slices* that string at
+  element boundaries a real HTML parser found, so a body cannot begin or end
+  inside a tag. Escaped text stays escaped — a page whose prose contains
+  `&lt;script&gt;` still renders those five characters as text, which is what
+  `test_should_still_escape_text_content_when_the_man_page_mentions_markup`
+  pins down.
+
+  Sanitising a second time here was considered and rejected: it would put a
+  security decision in a template, where it is invisible to `manpages.py`'s
+  own 100%-covered tests, and it would hide a broken invariant instead of
+  letting it fail loudly. The heading itself is NOT marked safe — it is plain
+  text that Django escapes as usual.
+
+  ## `find in page` is a hint, not a button
+
+  The design draws a clickable-looking pill, but nothing in a browser lets a
+  page open its own find bar, and this codebase already refuses to draw
+  controls that visibly do nothing (see the `show_all` NOTE in
+  views_catalog.py). Naming the shortcut keeps the design's words and tells
+  the truth about what does the finding.
+{% endcomment %}
+<div class="detail-panel detail-panel--man" data-panel="man">
+    <nav class="man-list">
+        <div class="man-list__label u-label">MAN PAGES</div>
+        {% for entry in panel.entries %}
+            <a class="man-list__entry{% if entry.selected %} man-list__entry--is-selected{% endif %}"
+               data-man="{{ entry.name }}"
+               href="{{ entry.link.href }}"
+               hx-get="{{ entry.link.fragment }}"
+               hx-include="#catalog-query"
+               hx-target="#catalog-detail"
+               hx-swap="outerHTML">{{ entry.label }}</a>
+        {% endfor %}
+        {% if panel.empty_note %}<p class="man-list__empty">{{ panel.empty_note }}</p>{% endif %}
+    </nav>
+    <div class="man-reader">
+        <div class="man-reader__meta">
+            <span>{{ panel.meta_line }}</span>
+            <span class="man-reader__tools">
+                <span class="man-reader__find">find in page ⌘F</span>
+                {% if panel.raw_roff_url %}
+                    <a class="man-reader__raw" href="{{ panel.raw_roff_url }}">view raw roff ↗</a>
+                {% endif %}
+            </span>
+        </div>
+        <article class="man-reader__body">
+            {% for section in panel.sections %}
+                <section class="man-section man-section--{{ section.modifier }}">
+                    {% if section.heading %}
+                        <h2 class="man-section__heading u-man-heading">{{ section.heading }}</h2>
+                    {% endif %}
+                    <div class="man-section__body">{{ section.body_html|safe }}</div>
+                </section>
+            {% endfor %}
+            {% if panel.unrendered_note %}
+                <p class="man-reader__note u-prose">{{ panel.unrendered_note }}</p>
+            {% endif %}
+        </article>
+    </div>
+</div>

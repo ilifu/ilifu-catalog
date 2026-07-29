@@ -1,0 +1,69 @@
+{% comment %}
+  One roots table — the module one or the container one, included twice from
+  `_roots_section.html` with different context. Parameters:
+
+    label        -- section label ("Module roots" / "Container roots").
+    explanation  -- the dim line beside it, describing how that kind is scanned.
+    rows         -- iterable of `views_admin.RootRow`.
+    kind         -- `SoftwareKind` value posted by the add form.
+    placeholder  -- the add field's placeholder path.
+
+  The last row of the table is the add form, per the design. Every row's
+  `edit` control reveals an inline form for that row alone; Alpine owns only
+  whether it is visible, htmx owns the save.
+{% endcomment %}
+<div class="admin-rootgroup">
+  <div class="admin-rootgroup__head">
+    <span class="u-label">{{ label }}</span>
+    <span class="admin-rootgroup__explain">{{ explanation }}</span>
+  </div>
+  <div class="admin-table">
+    {% for row in rows %}
+      <div class="admin-root" x-data="{ editing: false }">
+        <div class="admin-root__line">
+          <span class="admin-dot admin-dot--{{ row.status_token }}"
+                aria-hidden="true"></span>
+          <span class="admin-root__path{% if not row.enabled %} admin-root__path--disabled{% endif %}"
+                title="{{ row.path }}">{{ row.path }}</span>
+          <span class="admin-root__count">{{ row.count_label }}</span>
+          <span class="admin-root__status admin-root__status--{{ row.status_token }}">
+            {{ row.status_label }}{% if not row.enabled %} · off{% endif %}
+          </span>
+          <button type="button"
+                  class="admin-root__edit"
+                  @click="editing = !editing"
+                  x-text="editing ? 'cancel' : 'edit'">edit</button>
+        </div>
+        <form class="admin-root__form"
+              x-show="editing"
+              x-cloak
+              hx-post="{% url 'admin_scan_root_update' row.id %}"
+              hx-target="#admin-roots"
+              hx-swap="outerHTML">
+          <input class="admin-input"
+                 type="text"
+                 name="path"
+                 value="{{ row.path }}"
+                 aria-label="path of this scan root">
+          <label class="admin-check">
+            <input type="checkbox" name="enabled" {% if row.enabled %}checked{% endif %}>
+            <span>enabled</span>
+          </label>
+          <button class="btn btn--outline-accent admin-btn" type="submit">save</button>
+        </form>
+      </div>
+    {% endfor %}
+    <form class="admin-root__add"
+          hx-post="{% url 'admin_scan_root_create' %}"
+          hx-target="#admin-roots"
+          hx-swap="outerHTML">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input class="admin-input"
+             type="text"
+             name="path"
+             placeholder="{{ placeholder }}"
+             aria-label="add a {{ kind }} scan root">
+      <button class="btn btn--outline-accent admin-btn" type="submit">add path</button>
+    </form>
+  </div>
+</div>

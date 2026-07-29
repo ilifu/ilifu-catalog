@@ -1,0 +1,24 @@
+{% comment %}
+  The hidden mirror of every URL key except `q`, so the search form can send
+  the whole state with each keystroke without the typed query ever being
+  read from anywhere but the live input.
+
+  Refreshed out-of-band by both fragment responses. If it went stale, typing
+  after selecting a package would push a URL naming the old one.
+{% endcomment %}
+<div id="catalog-form-state"
+     hidden
+     {% if oob %}hx-swap-oob="true"{% endif %}>
+    <input type="hidden" name="src" value="{{ state.source }}">
+    <input type="hidden"
+           name="has_man"
+           value="{% if state.has_man_only %}1{% endif %}">
+    <input type="hidden" name="domain" value="{{ state.open_domain }}">
+    <input type="hidden"
+           name="domain_all"
+           value="{% if state.domain_all %}1{% endif %}">
+    <input type="hidden" name="pkg" value="{{ state.package_slug }}">
+    <input type="hidden" name="version" value="{{ state.version }}">
+    <input type="hidden" name="tab" value="{{ state.tab }}">
+    <input type="hidden" name="man" value="{{ state.man }}">
+</div>

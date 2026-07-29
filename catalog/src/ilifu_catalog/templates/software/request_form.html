@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% load static %}
+{% comment %}
+  Screen 2 of the handoff design: request software, signed-in users only
+  (`requests_app.views.request_form` is `login_required`, so an anonymous
+  visitor never reaches this template at all).
+
+  The submit button's `:disabled` binding and the hint text beside it are
+  driven by one Alpine flag, `ossConfirmed`, seeded from
+  `oss_confirmed_initial` (true only when a previous POST that failed on
+  some *other* field had the box ticked) and kept in sync with the real
+  checkbox via `x-model` on its widget (see forms.py). That is the UI half
+  of the licence gate only — `SoftwareRequestForm.oss_confirmed` is what
+  actually rejects a POST with the box unticked; a disabled attribute is a
+  hint, not a control.
+{% endcomment %}
+{% block title %}Request software · ilifu / software{% endblock %}
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/request.css' %}">
+{% endblock %}
+{% block header %}
+    {% include "partials/app_header.html" %}
+{% endblock %}
+{% block content %}
+    <div class="request"
+         x-data="{ ossConfirmed: {{ oss_confirmed_initial|yesno:'true,false' }} }">
+        <div class="request-column">
+            <div class="request-intro">
+                <div class="request-crumb">
+                    <a href="{% url 'software_list' %}">software</a> / request
+                </div>
+                <h1 class="request-title u-title">Request software</h1>
+                <p class="request-lede u-prose">
+                    Tell us what you need and where to get it. Requests go to the ilifu support
+                    queue and you'll see the status here.
+                </p>
+            </div>
+            <div class="request-notice">
+                <span class="request-notice__glyph" aria-hidden="true">!</span>
+                <p class="request-notice__body u-prose">
+                    <strong>Only free and open-source software can be requested.</strong>
+                    Licensed or commercial packages can't be installed on shared cluster storage
+                    from a request — contact
+                    <a href="mailto:{{ support_email }}">{{ support_email }}</a> to arrange your
+                    own licence.
+                </p>
+            </div>
+            <form class="request-form"
+                  method="post"
+                  action="{% url 'software_request' %}">
+                {% csrf_token %}
+                <div class="request-field">
+                    <label class="u-label" for="{{ form.name.id_for_label }}">Software name *</label>
+                    {{ form.name }}
+                    <div id="request-name-check" class="request-name-check">
+                        {% include "software/partials/_request_name_check.html" %}
+                    </div>
+                    {% for error in form.name.errors %}<p class="request-error">{{ error }}</p>{% endfor %}
+                </div>
+                <div class="request-row">
+                    <div class="request-field">
+                        <label class="u-label" for="{{ form.version.id_for_label }}">Version *</label>
+                        {{ form.version }}
+                        {% for error in form.version.errors %}<p class="request-error">{{ error }}</p>{% endfor %}
+                    </div>
+                    <div class="request-field">
+                        <label class="u-label" for="{{ form.licence.id_for_label }}">Licence</label>
+                        {{ form.licence }}
+                    </div>
+                </div>
+                <div class="request-field">
+                    <label class="u-label" for="{{ form.source_url.id_for_label }}">Where can it be obtained? *</label>
+                    {{ form.source_url }}
+                    <p class="request-help u-prose">
+                        A repository, release tarball, conda/PyPI package, or container registry
+                        reference. Source we can build from is best.
+                    </p>
+                    {% for error in form.source_url.errors %}<p class="request-error">{{ error }}</p>{% endfor %}
+                </div>
+                <div class="request-field">
+                    <span class="u-label">Preferred delivery</span>
+                    <div class="request-chips">
+                        {% for radio in form.delivery_pref %}
+                            {# `|lower`: the design writes every control label in lower case #}
+                            {# (`no preference` / `lua module` / `container`, like the catalog #}
+                            {# screen's `all sources` chips). `DeliveryPreference`'s labels stay #}
+                            {# sentence case because `get_delivery_pref_display()` also reads as #}
+                            {# prose in the notification email — that is the same string in two #}
+                            {# registers, not two vocabularies. #}
+                            <label class="request-chip{% if radio.data.selected %} request-chip--is-active{% endif %}">
+                                {{ radio.tag }}
+                                <span>{{ radio.choice_label|lower }}</span>
+                            </label>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="request-field">
+                    <label class="u-label" for="{{ form.justification.id_for_label }}">What do you need it for?</label>
+                    {{ form.justification }}
+                </div>
+                <label class="request-oss">
+                    {{ form.oss_confirmed }}
+                    <span class="request-oss__label u-prose">I confirm this software is free and openly licensed.</span>
+                </label>
+                {% for error in form.oss_confirmed.errors %}<p class="request-error">{{ error }}</p>{% endfor %}
+                <div class="request-actions">
+                    <button type="submit"
+                            class="btn btn--solid request-submit"
+                            :disabled="!ossConfirmed">Submit request</button>
+                    <a class="btn btn--outline-neutral request-cancel"
+                       href="{% url 'software_list' %}">Cancel</a>
+                    <span class="request-hint"
+                          x-text="ossConfirmed ? 'goes to the ilifu support queue' : 'confirm the licence to submit'">
+                        confirm the licence to submit
+                    </span>
+                </div>
+            </form>
+        </div>
+        <aside class="request-sidebar">
+            <div class="u-label">Your requests</div>
+            {% for item in your_requests %}
+                <div class="request-sidebar__item">
+                    <div class="request-sidebar__row">
+                        <span class="request-badge request-badge--{{ item.badge_token }}">{{ item.status }}</span>
+                        <span class="request-sidebar__name">{{ item.name }} {{ item.version }}</span>
+                        <span class="request-sidebar__when">{{ item.when }}</span>
+                    </div>
+                    <p class="request-sidebar__note u-prose">{{ item.note }}</p>
+                </div>
+            {% empty %}
+                <p class="request-sidebar__empty u-prose">You haven't requested anything yet.</p>
+            {% endfor %}
+            <p class="request-sidebar__footer u-prose">Median turnaround for open-source builds: about 8 working days.</p>
+        </aside>
+    </div>
+{% endblock %}

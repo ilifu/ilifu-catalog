@@ -1,0 +1,24 @@
+{% comment %}
+  CATEGORY MAPPING — the uncategorised count, and the way into the rules.
+
+  `edit mapping rules →` is a real link: its `href` loads the screen with
+  the rules panel open (so it works with no JavaScript and survives being
+  pasted into a ticket), while htmx fetches just the panel when it can.
+
+  `oob` — include with `oob=True` to refresh this card out of band after a
+  rule change, since editing rules and re-applying them both move the
+  uncategorised count.
+{% endcomment %}
+<div id="admin-mapping-card"
+     class="admin-card"
+     {% if oob %}hx-swap-oob="true"{% endif %}>
+  <span class="u-label">Category mapping</span>
+  <p class="admin-mapping__copy u-prose">
+    {{ uncategorised_label }} Domains come from an editable keyword map, not guesswork.
+  </p>
+  <a class="admin-mapping__link"
+     href="{% url 'admin_scan' %}?rules=1"
+     hx-get="{% url 'admin_category_rules' %}"
+     hx-target="#admin-rules"
+     hx-swap="outerHTML">edit mapping rules →</a>
+</div>

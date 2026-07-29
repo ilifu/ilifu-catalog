@@ -1,0 +1,21 @@
+{% comment %}
+  The request form's live catalogue check, under SOFTWARE NAME (handoff
+  README, "Request software" — "live catalogue check"). Rendered inline by
+  `requests_app.views.request_form` (so a name prefilled from the catalog's
+  empty state — `?name=` — already shows the right state before any
+  keystroke) and swapped in by `requests_app.views.request_name_check`, the
+  htmx fragment the name field debounces into. Both build this partial's
+  context from the identical `_name_check_context` helper, so the two can
+  never disagree about the same name.
+
+  This is the swap target's INNER content only — the wrapping
+  `#request-name-check` div lives in request_form.html and is never
+  replaced itself.
+{% endcomment %}
+{% if not query %}
+    <span class="request-name-check--dim">Checked against the catalogue as you type.</span>
+{% elif match %}
+    <span class="request-name-check--warn">⚠ {{ match.name }} already exists on the cluster — check it before requesting.</span>
+{% else %}
+    <span class="request-name-check--accent">✓ no match on the cluster — this looks like a genuine gap.</span>
+{% endif %}

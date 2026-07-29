@@ -1,0 +1,60 @@
+{% comment %}
+  Browse mode: the scope strip (only while a domain is open) and the
+  single-open domain accordion. "Single-open" is not enforced here — each
+  row simply links to the state where it is the open one, and the open row
+  links to the state where none is, so the invariant lives in the URL.
+{% endcomment %}
+{% if left.scope_label %}
+    <div class="catalog-scope">
+        <span>{{ left.scope_label }}</span>
+        <a class="catalog-scope__clear"
+           href="{{ left.clear_link.href }}"
+           hx-get="{{ left.clear_link.fragment }}"
+           hx-target="#catalog-left-body"
+           hx-swap="outerHTML">clear</a>
+    </div>
+{% endif %}
+<div class="catalog-list">
+    <div class="catalog-list__label">BROWSE BY DOMAIN</div>
+    {% for domain in left.domains %}
+        <div class="catalog-domain">
+            <a class="catalog-domain__head{% if domain.is_open %} catalog-domain__head--is-open{% endif %}"
+               data-domain="{{ domain.slug }}"
+               data-domain-open="{{ domain.is_open|yesno:"true,false" }}"
+               href="{{ domain.link.href }}"
+               hx-get="{{ domain.link.fragment }}"
+               hx-include="#catalog-query"
+               hx-target="#catalog-left-body"
+               hx-swap="outerHTML">
+                <span class="catalog-domain__caret" aria-hidden="true">{{ domain.caret }}</span>
+                <span class="catalog-domain__name">{{ domain.name }}</span>
+                <span class="catalog-domain__count">{{ domain.count }}</span>
+            </a>
+            {% if domain.is_open %}
+                <div class="catalog-domain__packages">
+                    {% for package in domain.packages %}
+                        <a class="catalog-row catalog-row--package{% if package.selected %} catalog-row--is-selected{% endif %}"
+                           data-package="{{ package.slug }}"
+                           href="{{ package.link.href }}"
+                           hx-get="{{ package.link.fragment }}"
+                           hx-include="#catalog-query"
+                           hx-target="#catalog-detail"
+                           hx-swap="outerHTML">
+                            <span class="catalog-row__name">{{ package.name }}</span>
+                            <span class="catalog-tag">{{ package.source_tag }}</span>
+                            <span class="catalog-row__meta">{{ package.version_label }}</span>
+                        </a>
+                    {% endfor %}
+                    {% if domain.show_all %}
+                        <a class="catalog-domain__more"
+                           href="{{ domain.show_all_link.href }}"
+                           hx-get="{{ domain.show_all_link.fragment }}"
+                           hx-include="#catalog-query"
+                           hx-target="#catalog-left-body"
+                           hx-swap="outerHTML">{{ domain.show_all_label }}</a>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
+    {% endfor %}
+</div>

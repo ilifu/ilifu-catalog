@@ -1,0 +1,45 @@
+{% comment %}
+  Search mode: the same column, now a result list.
+
+  A binary hit is a first-class row — `data-result-kind="binary"`, a meta
+  reading "in <package>/<version>", and a link that opens that package at
+  that version. It is not a child of a package row and is not styled as a
+  lesser thing; the only difference from a package row is what its tag and
+  meta say.
+{% endcomment %}
+<div class="catalog-list">
+    <div class="catalog-list__label">{{ left.results_label }}</div>
+    {% for result in left.results %}
+        <a class="catalog-row catalog-row--result{% if result.selected %} catalog-row--is-selected{% endif %}"
+           data-result="{{ result.name }}"
+           data-result-kind="{{ result.kind }}"
+           href="{{ result.link.href }}"
+           hx-get="{{ result.link.fragment }}"
+           hx-include="#catalog-query"
+           hx-target="#catalog-detail"
+           hx-swap="outerHTML">
+            <span class="catalog-row__head">
+                <span class="catalog-row__name catalog-row__name--result">{{ result.name }}</span>
+                <span class="catalog-tag">{{ result.kind }}</span>
+                <span class="catalog-row__meta">{{ result.meta }}</span>
+            </span>
+            <span class="catalog-row__blurb">{{ result.blurb }}</span>
+        </a>
+    {% endfor %}
+    {% if left.empty_title %}
+        <div class="catalog-empty">
+            <div class="catalog-empty__title">{{ left.empty_title }}</div>
+            <p class="catalog-empty__body u-prose">
+                Nothing in the modules or containers we scan provides this. If it's free and open
+                source, we can look at installing it.
+            </p>
+            {% comment %}
+        Plain navigation, not an htmx swap: this leaves the catalog for the
+        request form, carrying the query as the prefilled software name.
+        The form is M5 and does not exist yet — see the TODO on
+        REQUEST_FORM_PATH in views_catalog.py.
+            {% endcomment %}
+            <a class="catalog-empty__action" href="{{ left.request_url }}">request it →</a>
+        </div>
+    {% endif %}
+</div>

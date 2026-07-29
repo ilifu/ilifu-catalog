@@ -1,0 +1,191 @@
+"""Collector CLI: `scan` for one pass, `watch` to rescan a root on change.
+
+Both commands funnel through `run_scan`, which is dependency-injected (a
+clock, a `ContainerRuntime`, a client factory) so tests exercise the wiring
+without a real network call, a real apptainer binary, or a real clock.
+`watch` layers a debounced filesystem watcher on top: a burst of events
+(a rescan mid-rsync, dozens of module files landing at once) collapses into
+one rescan once the root goes quiet for `--debounce-seconds`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Annotated, Literal, cast
+
+import typer
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.observers import Observer
+
+from ilifu_collector import __version__
+from ilifu_collector.client import DEFAULT_BATCH_SIZE, SnapshotClient
+from ilifu_collector.containers import scan_container_root
+from ilifu_collector.modules import scan_module_root
+from ilifu_collector.runtime import ApptainerRuntime, ContainerRuntime
+from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted, SnapshotOpen
+
+logger = logging.getLogger(__name__)
+
+app = typer.Typer(
+    help='Scan ilifu module/container roots and upload the result to the catalog API.'
+)
+
+SnapshotKind = Literal['module', 'container']
+_VALID_KINDS = ('module', 'container')
+
+
+def _validate_kind(kind: str) -> SnapshotKind:
+    """Narrow a CLI-supplied `kind` string to the `SnapshotKind` literal, or raise."""
+    if kind not in _VALID_KINDS:
+        raise typer.BadParameter(f'kind must be one of {_VALID_KINDS}, got {kind!r}')
+    return cast(SnapshotKind, kind)
+
+
+def _scan_root(root: Path, kind: SnapshotKind, runtime: ContainerRuntime) -> list[PackagePayload]:
+    if kind == 'module':
+        return scan_module_root(root)
+    # TODO: pass `previous_versions` so the digest-skip actually engages. The
+    # parameter exists and is tested, but nothing persists a prior scan between
+    # runs, so every `watch`-triggered rescan re-execs apptainer for $PATH and
+    # $MANPATH, plus a find and a cat per man page, against every image on the
+    # root. Fixing it is a design choice: either the collector caches its last
+    # snapshot on the login node, or it fetches current digests from a new
+    # server endpoint. Deferred to M2 rather than picked unilaterally.
+    return scan_container_root(root, runtime)
+
+
+def run_scan(
+    root: Path,
+    kind: SnapshotKind,
+    api_base_url: str,
+    token: str,
+    batch_size: int,
+    *,
+    runtime: ContainerRuntime | None = None,
+    clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(tz=dt.UTC),
+    client_factory: Callable[[], SnapshotClient] | None = None,
+) -> SnapshotAccepted:
+    """Scan `root` once and upload it; return the server's acknowledgement.
+
+    The server enqueues the diff-and-apply rather than running it inline, so
+    what comes back is confirmation that the snapshot was accepted, not the
+    add/update/remove counts it will eventually produce.
+    """
+    packages = _scan_root(root, kind, runtime or ApptainerRuntime())
+    snapshot_open = SnapshotOpen(
+        root=str(root), kind=kind, scanned_at=clock(), collector_version=__version__
+    )
+    build_client = client_factory or (
+        lambda: SnapshotClient(api_base_url, token=token, batch_size=batch_size)
+    )
+    client = build_client()
+    try:
+        return client.upload(snapshot_open, packages)
+    finally:
+        client.close()
+
+
+@app.command()
+def scan(
+    root: Annotated[Path, typer.Option(help='Filesystem root to scan.')],
+    kind: Annotated[str, typer.Option(help="'module' or 'container'.")],
+    api_base_url: Annotated[str, typer.Option(help='Base URL of the ingest API.')],
+    token: Annotated[
+        str, typer.Option(help='Bearer token for the ingest API.', envvar='ILIFU_COLLECTOR_TOKEN')
+    ],
+    batch_size: Annotated[
+        int, typer.Option(help='Packages per upload batch.')
+    ] = DEFAULT_BATCH_SIZE,
+) -> None:
+    """Scan `root` once and upload the result."""
+    snapshot_kind = _validate_kind(kind)
+    acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+    typer.echo(f'snapshot {acceptance.snapshot_id} {acceptance.status}')
+
+
+class _DebouncedRescanHandler(FileSystemEventHandler):
+    """Coalesces a burst of filesystem events into one rescan once things go quiet."""
+
+    def __init__(
+        self,
+        on_settled: Callable[[], None],
+        debounce_seconds: float,
+        clock: Callable[[], float],
+    ) -> None:
+        self._on_settled = on_settled
+        self._debounce_seconds = debounce_seconds
+        self._clock = clock
+        self._last_event_at: float | None = None
+
+    def on_any_event(self, event: FileSystemEvent) -> None:
+        self._last_event_at = self._clock()
+
+    def settled(self) -> bool:
+        """True once at least one event has fired and the debounce window has elapsed."""
+        if self._last_event_at is None:
+            return False
+        return (self._clock() - self._last_event_at) >= self._debounce_seconds
+
+    def consume(self) -> None:
+        """Reset so the next call to `settled()` waits for a fresh event."""
+        self._last_event_at = None
+
+    def maybe_rescan(self) -> bool:
+        """If settled, consume the event and invoke the callback. Return whether it fired."""
+        if not self.settled():
+            return False
+        self.consume()
+        self._on_settled()
+        return True
+
+
+def _watch_loop(
+    handler: _DebouncedRescanHandler,
+    poll_interval: float,
+    sleep: Callable[[float], None],
+    iterations: int | None = None,
+) -> None:
+    """Poll `handler` for a settled debounce window, forever unless `iterations` is given."""
+    completed = 0
+    while iterations is None or completed < iterations:
+        sleep(poll_interval)
+        handler.maybe_rescan()
+        completed += 1
+
+
+@app.command()
+def watch(
+    root: Annotated[Path, typer.Option(help='Filesystem root to watch and rescan.')],
+    kind: Annotated[str, typer.Option(help="'module' or 'container'.")],
+    api_base_url: Annotated[str, typer.Option(help='Base URL of the ingest API.')],
+    token: Annotated[
+        str, typer.Option(help='Bearer token for the ingest API.', envvar='ILIFU_COLLECTOR_TOKEN')
+    ],
+    batch_size: Annotated[
+        int, typer.Option(help='Packages per upload batch.')
+    ] = DEFAULT_BATCH_SIZE,
+    debounce_seconds: Annotated[
+        float, typer.Option(help='Quiet period required before a rescan fires.')
+    ] = 5.0,
+) -> None:
+    """Watch `root` for changes and rescan (debounced) whenever it settles."""
+    snapshot_kind = _validate_kind(kind)
+
+    def rescan() -> None:
+        logger.info('rescanning %s', root)
+        acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+        logger.info('rescan uploaded: snapshot %d %s', acceptance.snapshot_id, acceptance.status)
+
+    handler = _DebouncedRescanHandler(rescan, debounce_seconds, time.monotonic)
+    observer = Observer()
+    observer.schedule(handler, str(root), recursive=True)
+    observer.start()
+    try:
+        _watch_loop(handler, poll_interval=min(debounce_seconds, 1.0), sleep=time.sleep)
+    finally:
+        observer.stop()
+        observer.join()

@@ -1,0 +1,55 @@
+{% comment %}
+  The search block: field, filter chips and the hidden mirror of the URL
+  state. Never swapped as a whole — the visible input must keep focus and
+  caret position while results stream in underneath it, so htmx only ever
+  replaces the two regions inside it that carry no focus (`#catalog-filters`
+  and `#catalog-form-state`, both out-of-band).
+
+  The form submits `q` from the live input plus every other key from the
+  hidden mirror, which every fragment response refreshes. Links elsewhere on
+  the screen do the reverse: they carry every key except `q` in their own
+  URL and pull `q` from `#catalog-query` with hx-include. The two sources are
+  disjoint, so htmx never has two values for one key.
+
+  Alpine owns only what is a pure function of the input's own value: the
+  trailing hint glyph (⌘K when empty, ✕ when not) and clearing. The clear
+  dispatches a real `input` event so the same debounced htmx trigger runs —
+  there is no second path for "the query changed".
+
+  ⌘K / Ctrl-K is one `@keydown.window` handler testing both modifiers rather
+  than the two Alpine shorthands (`@keydown.window.meta.k.prevent.stop` and
+  its `.ctrl` twin). djlint's H037 reads the second shorthand as a duplicate
+  of the first — they differ only in a modifier segment — and fails the
+  repo's own pre-commit lint. One handler is also one listener instead of two.
+{% endcomment %}
+<form id="catalog-search-form"
+      class="catalog-search"
+      hx-get="{% url 'catalog_results' %}"
+      hx-target="#catalog-left-body"
+      hx-swap="outerHTML"
+      hx-trigger="input changed delay:220ms from:#catalog-query, keyup[key=='Enter'] from:#catalog-query"
+      autocomplete="off"
+      x-data="{ query: '' }"
+      x-init="query = $refs.input.value"
+      @submit.prevent>
+    <div class="catalog-search__field">
+        <span class="catalog-search__glyph" aria-hidden="true">▻</span>
+        <input id="catalog-query"
+               class="catalog-search__input"
+               type="text"
+               name="q"
+               value="{{ left.query }}"
+               placeholder="search software, binaries, man pages…"
+               aria-label="search software, binaries and man pages"
+               x-ref="input"
+               x-model="query">
+        <button class="catalog-search__hint"
+                type="button"
+                x-text="query ? '✕' : '⌘K'"
+                :aria-label="query ? 'clear the search' : 'focus the search field'"
+                @click="if (query) { query = ''; $refs.input.dispatchEvent(new Event('input', { bubbles: true })) } $refs.input.focus()"
+                @keydown.window="if ($event.key === 'k' &amp;&amp; ($event.metaKey || $event.ctrlKey)) { $event.preventDefault(); $event.stopPropagation(); $refs.input.focus() }">⌘K</button>
+    </div>
+    {% include "software/partials/_filters.html" %}
+    {% include "software/partials/_form_state.html" %}
+</form>

@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% load static %}
+{% comment %}
+  Screen 3 of the handoff — public list (anonymous). See
+  design_handoff_ilifu_software_catalog/README.md, "Public list (anonymous)",
+  and ilifu_catalog.software.views_public for the security property this
+  template must never break: package *names* only, grouped by domain,
+  nothing clickable, and no version data anywhere in this document — there
+  is deliberately no context variable here that could carry one.
+
+  Context (all supplied by views_public.render_public_list_html):
+    header_nav_links -- see partials/app_header.html.
+    header_action    -- see partials/app_header.html ("Sign in with ilifu").
+    sign_in_url       -- str. Same destination as header_action.url, reused
+                        for the inline "Sign in" link in the intro copy.
+    domain_groups     -- list of {"name": str, "count": int,
+                        "package_names": list[str]}, Uncategorised excluded.
+{% endcomment %}
+{% block title %}Software on the ilifu cluster{% endblock %}
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/public.css' %}">
+{% endblock %}
+{% block header %}
+    {% include "partials/app_header.html" with header_nav_links=header_nav_links header_action=header_action %}
+{% endblock %}
+{% block content %}
+    <main class="public-list">
+        <div class="public-list__intro">
+            <h1 class="public-list__title">Software on the ilifu cluster</h1>
+            <p class="public-list__intro-copy u-prose">
+                Everything below is available to ilifu users as a Lua module or a Singularity
+                container. <a href="{{ sign_in_url }}">Sign in</a> to search, see which versions
+                are installed, read man pages, and request new software.
+            </p>
+        </div>
+        <div class="public-list__groups">
+            {% for group in domain_groups %}
+                <section class="public-list__group">
+                    <div class="public-list__group-heading">
+                        <span class="public-list__group-name">{{ group.name }}</span>
+                        <span class="public-list__group-count">{{ group.count }} packages</span>
+                    </div>
+                    <div class="public-list__chips">
+                        {% for package_name in group.package_names %}
+                            <span class="public-list__chip">{{ package_name }}</span>
+                        {% endfor %}
+                    </div>
+                </section>
+            {% endfor %}
+        </div>
+        <div class="public-list__request">
+            <p class="public-list__request-copy u-prose">
+                Need something that isn't listed? Free and open-source software can be requested
+                from inside the catalogue once you're signed in.
+            </p>
+            <a class="btn btn--outline-accent public-list__request-cta"
+               href="{{ sign_in_url }}">Sign in to request →</a>
+        </div>
+        <p class="public-list__footer">
+            Package names only · versions and documentation require an account · list
+            regenerated nightly
+        </p>
+    </main>
+{% endblock %}

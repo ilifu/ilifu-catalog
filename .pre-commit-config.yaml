@@ -1,0 +1,92 @@
+# Repo-wide exclusion: design_handoff_ilifu_software_catalog/ is a read-only,
+# third-party design reference bundle (hand-authored + generated JS). It must
+# never be reformatted or linted by any hook below.
+exclude: ^design_handoff_ilifu_software_catalog/
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.0
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/djlint/djlint
+    rev: v1.43.0
+    hooks:
+      - id: djlint-django
+        name: djlint (Django templates)
+        # djlint auto-detects its project root by walking up from the file
+        # being linted until it finds *any* pyproject.toml. In this uv
+        # workspace that stops at catalog/pyproject.toml (a workspace
+        # member manifest, not the repo root) and .djlintrc at the true
+        # repo root is never found. Pass --configuration explicitly so the
+        # ignore rules below always apply regardless of that mis-detection.
+        args: [--configuration=.djlintrc]
+        # `(.*/)?` is load-bearing: the project's templates live at
+        # `catalog/src/ilifu_catalog/templates/`, with no directory between
+        # `ilifu_catalog/` and `templates/`. The previous `.*/templates/`
+        # required one, so this hook silently matched nothing and reported
+        # "(no files to check)" while every template in the project went
+        # unlinted.
+        files: ^catalog/src/ilifu_catalog/(.*/)?templates/.*\.html$
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      # Vendored third-party assets are excluded from the two hooks that
+      # *rewrite* files. `catalog/src/ilifu_catalog/static/js/` holds
+      # upstream minified bundles (htmx, Alpine) and `static/fonts/` holds
+      # upstream OFL licence texts; both must stay byte-identical to what
+      # was downloaded, or `VENDORED.md`'s version/source record can no
+      # longer be checked against upstream by hash. Rewriting a minified
+      # single-line bundle is also a live hazard in its own right —
+      # trailing-whitespace strips line-end whitespace that can be
+      # significant inside a template literal or regex.
+      - id: trailing-whitespace
+        exclude: ^catalog/src/ilifu_catalog/static/(js|fonts)/
+      - id: end-of-file-fixer
+        exclude: ^catalog/src/ilifu_catalog/static/(js|fonts)/
+      - id: check-yaml
+        # --unsafe: parse for syntax only, without resolving tags. Docker
+        # Compose files use custom merge tags (e.g. `!reset` in
+        # compose.prod.yaml) that plain yaml.safe_load cannot construct even
+        # though the YAML itself is well-formed.
+        args: [--unsafe]
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: mixed-line-ending
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (contracts / collector / catalog)
+        # Shells out to the workspace's own resolved environment via `uv run`
+        # rather than letting pre-commit build an isolated venv for mypy: the
+        # catalog member needs Django + django-stubs (installed as part of
+        # the workspace's dev dependency group), which a bare mypy venv
+        # would not have.
+        #
+        # Only source trees that already contain at least one .py file are
+        # passed to mypy: early in the project (M0) some workspace members
+        # have no domain modules yet, and `mypy <empty dir>` is a hard error
+        # rather than a clean no-op. The whole run is skipped while
+        # catalog/src/ilifu_catalog/settings/test.py does not exist yet: the
+        # django-stubs plugin (configured repo-wide in [tool.mypy]) imports
+        # that settings module to initialise itself, so it fails before
+        # checking a single file even for contracts/collector-only changes
+        # until the Django skeleton lands.
+        entry: "bash -c 'set -e; if [ ! -f catalog/src/ilifu_catalog/settings/test.py ]; then echo \"mypy: ilifu_catalog.settings.test does not exist yet (Django skeleton pending) - skipping\"; exit 0; fi; dirs=; for d in contracts/src collector/src catalog/src; do find $d -name \"*.py\" 2>/dev/null | grep -q . && dirs=\"$dirs $d\"; done; uv run mypy $dirs'"
+        language: system
+        pass_filenames: false
+        require_serial: true
+        files: ^(contracts|collector|catalog)/src/.*\.py$
+
+      - id: uv-lock-check
+        name: uv lock --check
+        description: Fail if uv.lock is out of sync with any workspace pyproject.toml.
+        entry: uv lock --check
+        language: system
+        pass_filenames: false
+        files: ^(pyproject\.toml|uv\.lock|(contracts|collector|catalog)/pyproject\.toml)$

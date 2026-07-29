@@ -1,0 +1,62 @@
+# Production overlay. Apply on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.prod.yaml pull
+#   docker compose -f compose.yaml -f compose.prod.yaml up -d
+#
+# This removes the dev-only bits (source bind-mounts, building the image
+# locally) and runs a tagged image pulled from GHCR instead.
+#
+# The image name below must stay in step with what .github/workflows/ci.yml
+# pushes; both resolve to <registry>/ilifu-catalog, and the deploy job exports
+# IMAGE_REGISTRY and IMAGE_TAG before invoking compose here.
+#
+# DJANGO_SETTINGS_MODULE is pinned per-service rather than left to .env: the
+# image bakes in ilifu_catalog.settings.dev as its default, and a production
+# host whose .env forgot to override it would otherwise come up with
+# DEBUG=True and ALLOWED_HOSTS=['*']. `environment:` wins over `env_file:`, so
+# this cannot be defeated by a stale .env.
+
+services:
+  web:
+    build: !reset null
+    image: ${IMAGE_REGISTRY:-ghcr.io/ilifu}/ilifu-catalog:${IMAGE_TAG:-latest}
+    volumes: !reset []
+    environment:
+      DJANGO_SETTINGS_MODULE: ilifu_catalog.settings.prod
+    # gunicorn (declared in catalog/pyproject.toml) serving the WSGI
+    # entrypoint. Logs go to stdout/stderr so the container runtime collects
+    # them alongside Django's own structured JSON logging.
+    command:
+      [
+        "gunicorn",
+        "ilifu_catalog.wsgi:application",
+        "--bind",
+        "0.0.0.0:8000",
+        "--workers",
+        "4",
+        "--access-logfile",
+        "-",
+        "--error-logfile",
+        "-",
+      ]
+
+  worker:
+    build: !reset null
+    image: ${IMAGE_REGISTRY:-ghcr.io/ilifu}/ilifu-catalog:${IMAGE_TAG:-latest}
+    environment:
+      DJANGO_SETTINGS_MODULE: ilifu_catalog.settings.prod
+
+  beat:
+    build: !reset null
+    image: ${IMAGE_REGISTRY:-ghcr.io/ilifu}/ilifu-catalog:${IMAGE_TAG:-latest}
+    environment:
+      DJANGO_SETTINGS_MODULE: ilifu_catalog.settings.prod
+
+  caddy:
+    restart: always
+
+  db:
+    restart: always
+
+  redis:
+    restart: always

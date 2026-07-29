@@ -2,13 +2,63 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Commands
+
+```bash
+uv sync --all-packages                  # --all-packages is required: the workspace root is
+                                        # a virtual project, so a bare `uv sync` installs nothing
+uv run pytest                           # full suite
+uv run pytest -k <pattern>              # one test or subset
+uv run coverage run -m pytest && uv run coverage report
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+uv run pre-commit run --all-files       # what CI's lint job runs — the authority
+uv run ilifu-collector scan --root <path> --kind module --api-base-url <url> --token <tok>
+
+docker compose up -d                    # full stack on :80
+docker compose exec -T web python manage.py migrate
+docker compose exec -T web python manage.py recategorise
+```
+
+**Running DB-backed tests is not straightforward on a machine that already runs Postgres.**
+`settings/test.py` deliberately hardcodes `localhost:5432` (so an exported `DATABASE_URL`
+cannot change what mypy and the suite see), and most of the suite needs a real Postgres —
+SQLite cannot run the FTS or trigram code at all. If the host's own Postgres owns that port
+with different credentials, run the suite in containers sharing one network namespace:
+
+```bash
+docker run -d --rm --name tpg -e POSTGRES_USER=ilifu -e POSTGRES_PASSWORD=ilifu \
+  -e POSTGRES_DB=ilifu_catalog postgres:17-alpine
+docker run -d --rm --name tredis --network container:tpg redis:7-alpine
+docker run --rm --network container:tpg -v "$PWD:/repo" -w /repo \
+  -e UV_PROJECT_ENVIRONMENT=/opt/venv -e UV_CACHE_DIR=/tmp/uvcache \
+  ghcr.io/astral-sh/uv:python3.13-bookworm bash -c \
+  'apt-get update -qq && apt-get install -y -qq mandoc && uv sync --all-packages --frozen \
+   && uv run coverage run -m pytest -q -p no:cacheprovider && uv run coverage report'
+```
+
+`mandoc` matters: the man renderer's one real-subprocess test skips without it, so a run
+that lacks it silently tests the renderer only against a fake.
+
+**Two coverage gates, both enforced in CI.** 95% project-wide, plus a second pass requiring
+**100%** on `ingest.py`, `manpages.py`, `search.py`, `categories.py`, `claims.py`,
+`modules.py` and `containers.py`. Reaching that with assertion-free tests defeats the
+purpose; the gate exists to make those modules trustworthy.
+
+**`djlint --check` is not sufficient for templates.** It checks formatting only. The
+pre-commit hook additionally runs `--lint --configuration=.djlintrc`, which catches things
+`--check` passes — a template that passed `--check` and failed the hook turned CI red once.
+Run `pre-commit`, not `djlint`, before claiming a template is clean.
+
 ## Current state
 
-There is **no implementation yet**. The repository contains only
-`design_handoff_ilifu_software_catalog/` — a design reference bundle. There is no
-`pyproject.toml`, no test suite, no build system, and no git repo, so there are no build,
-lint, or test commands to run. The Django implementation is intended to land in this same
-directory alongside the handoff bundle; update this file with real commands once it exists.
+All six milestones are complete: the uv workspace and Compose stack, the domain model with
+chunked snapshot ingest and the cluster collector, and all four screens (public list,
+catalog, request form, admin). See the README's status table.
+
+The known gaps, ranked, are listed under "Open" in the README. The first is that **three
+themes ship and no UI control sets one** — the read path works, but the handoff never
+designed the control, so it was wired rather than invented.
 
 ## The product
 

@@ -1,0 +1,76 @@
+{% comment %}
+  The editable keyword/regex → domain map behind "Domains come from an
+  editable keyword map, not guesswork".
+
+  Ingest assigns a package's domain once, when the package is first seen, so
+  an edited rule changes nothing on its own. `re-apply rules to every
+  package` runs the existing `recategorise` management command and reports
+  its own summary line back verbatim — the same code path an operator gets
+  from a shell, not a second implementation of it.
+{% endcomment %}
+<div id="admin-rules" class="admin-rules">
+  <div class="admin-rootgroup__head">
+    <span class="u-label">Category mapping rules</span>
+    <span class="admin-rootgroup__explain">lowest priority number wins; the first matching rule takes the package</span>
+  </div>
+  {% if rule_error %}<p class="admin-error">{{ rule_error }}</p>{% endif %}
+  {% if recategorise_summary %}<p class="admin-rules__summary">{{ recategorise_summary }}</p>{% endif %}
+  <div class="admin-table">
+    <div class="admin-rule admin-rule--head">
+      <span>pattern</span>
+      <span>type</span>
+      <span>domain</span>
+      <span>priority</span>
+      {# the fifth grid column holds each row's `remove` control and needs no heading #}
+    </div>
+    {% for rule in rules %}
+      <div class="admin-rule">
+        <span class="admin-rule__pattern" title="{{ rule.pattern }}">{{ rule.pattern }}</span>
+        <span class="admin-rule__type">{{ rule.rule_type }}</span>
+        <span class="admin-rule__domain">{{ rule.domain_name }}</span>
+        <span class="admin-rule__priority">{{ rule.priority }}</span>
+        <form hx-post="{% url 'admin_category_rule_delete' rule.id %}"
+              hx-target="#admin-rules"
+              hx-swap="outerHTML">
+          <button class="admin-rule__remove" type="submit">remove</button>
+        </form>
+      </div>
+    {% empty %}
+      <div class="admin-rule">
+        <span class="admin-rule__pattern">No rules yet — every package falls to Uncategorised.</span>
+      </div>
+    {% endfor %}
+    <form class="admin-rule admin-rule--add"
+          hx-post="{% url 'admin_category_rules' %}"
+          hx-target="#admin-rules"
+          hx-swap="outerHTML">
+      <input class="admin-input"
+             type="text"
+             name="pattern"
+             placeholder="keyword or regex"
+             aria-label="rule pattern">
+      <select class="admin-select" name="rule_type" aria-label="rule type">
+        {% for value, label in rule_types %}<option value="{{ value }}">{{ label|lower }}</option>{% endfor %}
+      </select>
+      <select class="admin-select"
+              name="domain"
+              aria-label="domain this rule maps to">
+        {% for domain in rule_domains %}<option value="{{ domain.id }}">{{ domain.name }}</option>{% endfor %}
+      </select>
+      <input class="admin-input"
+             type="number"
+             name="priority"
+             value="100"
+             min="0"
+             aria-label="rule priority">
+      <button class="btn btn--outline-accent admin-btn" type="submit">add rule</button>
+    </form>
+  </div>
+  <form class="admin-rules__run"
+        hx-post="{% url 'admin_recategorise' %}"
+        hx-target="#admin-rules"
+        hx-swap="outerHTML">
+    <button class="btn btn--outline-accent admin-btn" type="submit">re-apply rules to every package</button>
+    <span class="admin-rules__hint">runs the recategorise command — ingest only categorises a package the first time it sees it</span>
+  </form>
+</div>

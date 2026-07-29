@@ -1,0 +1,578 @@
+/*
+ * The admin scan-configuration screen — screen 4 of the handoff design.
+ *
+ * Every measurement is the one the handoff README states for "Admin — scan
+ * configuration": the 22px/700 title, the two columns at gap 22px with a
+ * 300px sidebar, the `12px 1fr 130px 120px 60px` root row grid, the 8px
+ * status dots, the 10.5px/1.6 log. Nothing here is approximated, and every
+ * colour comes from a token in tokens.css — there is no hex literal in this
+ * file.
+ *
+ * `.u-label` and `.u-prose` (base.css) already carry the handoff's 10px /
+ * tracking .1em / dim / uppercase label treatment and the sans prose face,
+ * so this file never repeats them.
+ *
+ * Desktop only, by decision — see base.css's own note; no media query here.
+ * No shadows. Borders are 1px only.
+ */
+
+/* Alpine hides these until it initialises; without the rule the inline edit
+   and triage forms flash open on first paint. */
+[x-cloak] {
+  display: none !important;
+}
+
+/* ---- Layout ------------------------------------------------------------ */
+
+.admin {
+  max-width: 1180px;
+  margin: 0 auto;
+  /* 60px: the same page-bottom padding the request and public screens use —
+     see request.css's note; not on the handoff's spacing scale, used once. */
+  padding: var(--space-26) var(--space-22) 60px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-22);
+}
+
+.admin-titlerow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-11);
+}
+
+.admin-title {
+  margin: 0;
+}
+
+.admin-onlybadge {
+  font-size: var(--fs-10);
+  color: var(--warn);
+  border: var(--border-width) solid var(--warn);
+  border-radius: var(--radius-tiny);
+  padding: 1px var(--space-6);
+}
+
+.admin-group {
+  margin-left: auto;
+  font-size: var(--fs-11);
+  color: var(--dim);
+}
+
+.admin-columns {
+  display: flex;
+  gap: var(--space-22);
+  align-items: flex-start;
+}
+
+.admin-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-22);
+}
+
+.admin-sidebar {
+  width: 300px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---- Shared primitives -------------------------------------------------- */
+
+.admin-card {
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-md);
+  padding: var(--space-14);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-11);
+  background: var(--panel);
+}
+
+.admin-card__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8);
+}
+
+.admin-table {
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.admin-dot {
+  width: var(--space-8);
+  height: var(--space-8);
+  border-radius: var(--radius-full);
+}
+
+.admin-dot--accent {
+  background: var(--accent);
+}
+
+.admin-dot--warn {
+  background: var(--warn);
+}
+
+.admin-dot--err {
+  background: var(--err);
+}
+
+.admin-dot--dim {
+  background: var(--dim);
+}
+
+.admin-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--field);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  padding: var(--space-8) 10px;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11-5);
+  outline: 0;
+}
+
+.admin-select {
+  background: var(--field);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  padding: var(--space-6) var(--space-8);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  outline: 0;
+}
+
+.admin-btn {
+  border-radius: var(--radius-sm);
+  padding: var(--space-8) 12px;
+  font-size: var(--fs-11);
+  font-weight: 400;
+  flex: none;
+}
+
+.admin-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--fs-11);
+  color: var(--fg2);
+  flex: none;
+}
+
+.admin-error {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--err);
+}
+
+.admin-empty {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.55;
+}
+
+/* ---- Roots tables ------------------------------------------------------- */
+
+.admin-roots {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-22);
+}
+
+.admin-rootgroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-9);
+}
+
+.admin-rootgroup__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-9);
+}
+
+.admin-rootgroup__explain {
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+}
+
+.admin-root {
+  border-bottom: var(--border-width) solid var(--line);
+}
+
+.admin-root__line {
+  display: grid;
+  grid-template-columns: 12px 1fr 130px 120px 60px;
+  gap: var(--space-11);
+  align-items: center;
+  padding: var(--space-11) var(--space-13);
+  font-size: var(--fs-11-5);
+}
+
+.admin-root__path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-root__path--disabled {
+  color: var(--dim);
+  text-decoration: line-through;
+}
+
+.admin-root__count {
+  color: var(--dim);
+}
+
+.admin-root__status--accent {
+  color: var(--accent);
+}
+
+.admin-root__status--warn {
+  color: var(--warn);
+}
+
+.admin-root__status--err {
+  color: var(--err);
+}
+
+.admin-root__edit {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--dim);
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: var(--fs-11-5);
+  cursor: pointer;
+}
+
+.admin-root__edit:hover {
+  color: var(--fg);
+}
+
+.admin-root__form,
+.admin-root__add {
+  display: flex;
+  gap: var(--space-9);
+  align-items: center;
+  padding: 10px var(--space-13);
+}
+
+.admin-root__form {
+  background: var(--panel2);
+  border-top: var(--border-width) solid var(--line);
+}
+
+/* ---- Watcher ------------------------------------------------------------ */
+
+.admin-watcher {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-9);
+}
+
+.admin-watcher__card {
+  padding: var(--space-13);
+  background: transparent;
+}
+
+.admin-watcher__status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-11-5);
+}
+
+/* The status word never wraps or shrinks: it is the shortest and most
+   important thing on the line, and `.admin-watcher__detail` beside it
+   already ellipsises, so that is where a narrow row has to give. */
+.admin-watcher__state {
+  flex: none;
+  white-space: nowrap;
+}
+
+.admin-watcher__state--accent {
+  color: var(--accent);
+}
+
+.admin-watcher__state--warn {
+  color: var(--warn);
+}
+
+.admin-watcher__state--dim {
+  color: var(--dim);
+}
+
+.admin-watcher__detail {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Position only. The button itself is `.btn .btn--outline-neutral
+   .admin-btn`, like every other button on this screen — this used to restate
+   the whole outline-neutral variant and drifted 2px from it. */
+.admin-watcher__rescan {
+  margin-left: auto;
+  flex: none;
+}
+
+.admin-watcher__caveat {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  font-family: var(--font-sans);
+  line-height: 1.55;
+}
+
+.admin-log {
+  background: var(--code);
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: var(--space-11) var(--space-13);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--fs-10-5);
+  line-height: 1.6;
+}
+
+.admin-log__row {
+  display: flex;
+  gap: 10px;
+}
+
+/* Everything inside `.admin-log` sits on the `--code` surface, so it takes
+   the `--on-code*` family and never the plain `--dim`/`--fg2`/`--accent`/
+   `--warn`. In the idia theme `--code` is the same navy as `--fg`, and those
+   four measure 2.90:1, 1.51:1, 2.60:1 and 2.14:1 against it — the log would
+   be the least readable thing on the screen whose purpose is to be read. In
+   `dark` and `amber` the `--on-code*` values are defined equal to the plain
+   ones, so the design's specified colours are unchanged there. See
+   tokens.css, and the same reasoning at `.catalog-load__command`. */
+
+.admin-log__time {
+  color: var(--on-code-dim);
+  flex: none;
+}
+
+.admin-log__message {
+  color: var(--on-code);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-log__message--accent {
+  color: var(--on-code-accent);
+}
+
+.admin-log__message--warn {
+  color: var(--on-code-warn);
+}
+
+.admin-log__message--dim {
+  color: var(--on-code-dim);
+  white-space: normal;
+}
+
+/* ---- Sidebar: index ----------------------------------------------------- */
+
+.admin-stat {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8);
+  font-size: var(--fs-11-5);
+}
+
+.admin-stat__key {
+  color: var(--dim);
+}
+
+.admin-stat__value {
+  margin-left: auto;
+}
+
+/* A figure this system cannot measure is dimmed rather than dressed up as a
+   number — see views_admin's module docstring. */
+.admin-stat__value--unmeasured {
+  color: var(--dim);
+}
+
+/* ---- Sidebar: request queue --------------------------------------------- */
+
+.admin-queue__new {
+  margin-left: auto;
+  font-size: var(--fs-10);
+  color: var(--accent);
+}
+
+.admin-queue__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding-bottom: var(--space-9);
+  border-bottom: var(--border-width) solid var(--line);
+}
+
+.admin-queue__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11-5);
+  text-align: left;
+  cursor: pointer;
+}
+
+.admin-queue__row:hover {
+  color: var(--accent);
+}
+
+.admin-queue__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-queue__who {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--fs-10);
+  color: var(--dim);
+}
+
+.admin-queue__triage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.admin-badge {
+  font-size: var(--fs-9-5);
+  border: var(--border-width) solid currentcolor;
+  border-radius: var(--radius-tiny);
+  padding: 1px var(--space-4);
+  flex: none;
+}
+
+.admin-badge--accent {
+  color: var(--accent);
+}
+
+.admin-badge--warn {
+  color: var(--warn);
+}
+
+.admin-badge--err {
+  color: var(--err);
+}
+
+/* ---- Sidebar: category mapping ------------------------------------------ */
+
+.admin-mapping__copy {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+  line-height: 1.55;
+}
+
+.admin-mapping__link {
+  font-size: var(--fs-11);
+}
+
+/* ---- Category mapping rules panel --------------------------------------- */
+
+.admin-rules {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-9);
+}
+
+.admin-rules__summary {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  color: var(--accent);
+}
+
+.admin-rule {
+  display: grid;
+  grid-template-columns: 1fr 90px 180px 70px 90px;
+  gap: var(--space-11);
+  align-items: center;
+  padding: var(--space-9) var(--space-13);
+  border-bottom: var(--border-width) solid var(--line);
+  font-size: var(--fs-11-5);
+}
+
+.admin-rule--head {
+  background: var(--panel2);
+  font-size: var(--fs-10);
+  letter-spacing: 0.08em;
+  color: var(--dim);
+}
+
+.admin-rule--add {
+  border-bottom: 0;
+}
+
+.admin-rule__pattern {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-rule__type,
+.admin-rule__priority {
+  color: var(--dim);
+}
+
+.admin-rule__domain {
+  color: var(--fg2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-rule__remove {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  cursor: pointer;
+}
+
+.admin-rule__remove:hover {
+  color: var(--err);
+}
+
+.admin-rules__run {
+  display: flex;
+  align-items: center;
+  gap: var(--space-9);
+}
+
+.admin-rules__hint {
+  font-size: var(--fs-10-5);
+  color: var(--dim);
+}

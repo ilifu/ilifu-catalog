@@ -1,0 +1,28 @@
+[project]
+name = "ilifu-catalog-collector"
+version = "0.1.0"
+description = "Cluster-side collector that gathers software inventory for the ilifu Software Catalog."
+requires-python = ">=3.13"
+dependencies = [
+    "ilifu-catalog-contracts",
+    "httpx>=0.28",
+    "watchdog>=6",
+    "typer>=0.27",
+]
+
+# The README documents installing this on a cluster node with
+# `uv tool install ./collector`, which is only useful if it puts a command on
+# PATH. Without this the CLI is reachable only by importing the typer app by
+# hand, which is not a deployable interface.
+[project.scripts]
+ilifu-collector = "ilifu_collector.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ilifu_collector"]
+
+[tool.uv.sources]
+ilifu-catalog-contracts = { workspace = true }

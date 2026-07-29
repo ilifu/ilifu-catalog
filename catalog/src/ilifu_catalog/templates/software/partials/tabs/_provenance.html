@@ -1,0 +1,29 @@
+{% comment %}
+  Tab 4 — provenance: where this record came from.
+
+  Every value here is read off the `Version` row the scan wrote — the
+  modulefile it parsed, the image digest it hashed, the discovery method it
+  used, when it last ran. Nothing on this tab is computed to look plausible,
+  because a provenance tab that is merely plausible is worse than no
+  provenance tab: it invites trust it has not earned. See the module
+  docstring of `software.detail_panels`.
+
+  The report link is a real mailto to the support address with the package
+  and version already in the subject, so "report a problem with this entry"
+  reports this entry rather than opening an empty form.
+{% endcomment %}
+<div class="detail-panel detail-panel--prov" data-panel="prov">
+    <p class="detail-intro u-prose">{{ panel.intro }}</p>
+    <div class="detail-kv detail-kv--prov">
+        {% for row in panel.rows %}
+            <div class="detail-kv__row" data-prov-key="{{ row.key }}">
+                <span class="detail-kv__key">{{ row.key }}</span>
+                <span class="detail-kv__value" title="{{ row.value }}">{{ row.value }}</span>
+            </div>
+        {% endfor %}
+    </div>
+    <p class="detail-report">
+        <span>Something wrong here?</span>
+        <a href="{{ panel.report_url }}">report a problem with this entry</a>
+    </p>
+</div>
