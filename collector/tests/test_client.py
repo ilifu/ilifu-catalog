@@ -1,6 +1,7 @@
 """Tests for the chunked snapshot upload client, against a mocked HTTP API via respx."""
 
 import datetime as dt
+import gzip
 import json
 
 import httpx
@@ -12,7 +13,12 @@ from ilifu_collector.client import (
     SnapshotClient,
     SnapshotUploadError,
 )
-from ilifu_contracts.snapshot import PackagePayload, SnapshotOpen, VersionPayload
+from ilifu_contracts.snapshot import (
+    ManPagePayload,
+    PackagePayload,
+    SnapshotOpen,
+    VersionPayload,
+)
 
 BASE_URL = 'https://catalog.example.test'
 
@@ -62,8 +68,8 @@ class TestSnapshotClient:
         # NOTE: batch_size=2 over 3 packages means two batch requests.
         assert batch_route.call_count == 2
         assert complete_route.called
-        complete_body = complete_route.calls.last.request.content
-        assert b'"package_count":3' in complete_body
+        complete_body = gzip.decompress(complete_route.calls.last.request.content)
+        assert json.loads(complete_body)['package_count'] == 3
 
     @respx.mock
     def test_should_send_the_bearer_token_on_every_request(self, client: SnapshotClient) -> None:
@@ -205,12 +211,76 @@ class TestSnapshotClient:
 
         client.upload(_snapshot_open(), [_package('blast'), _package('samtools'), _package('bwa')])
 
-        sent = [json.loads(call.request.content) for call in batch_route.calls]
+        sent = [json.loads(gzip.decompress(call.request.content)) for call in batch_route.calls]
         assert [body['batch_index'] for body in sent] == [0, 0, 1]
         assert [len(body['packages']) for body in sent] == [2, 2, 1]
 
     def test_should_default_to_a_batch_size_suited_to_the_full_scan_scale(self) -> None:
         assert DEFAULT_BATCH_SIZE == 50
+
+    @respx.mock
+    def test_should_gzip_every_request_body(self, client: SnapshotClient) -> None:
+        open_route = respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 7})
+        )
+        batch_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/7/packages').mock(
+            return_value=httpx.Response(200, json={})
+        )
+        complete_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/7/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 7, 'status': 'accepted'})
+        )
+
+        client.upload(_snapshot_open(), [_package('blast')])
+
+        for route in (open_route, batch_route, complete_route):
+            request = route.calls.last.request
+            assert request.headers['content-encoding'] == 'gzip'
+            assert request.headers['content-type'] == 'application/json'
+            # Round-trips: the header is only true if the bytes are.
+            assert json.loads(gzip.decompress(request.content))
+
+    @respx.mock
+    def test_should_shrink_a_man_page_heavy_batch_when_it_compresses_the_body(
+        self, client: SnapshotClient
+    ) -> None:
+        """The point of compressing at all, asserted rather than assumed.
+
+        Roff is highly repetitive text: a real module root measures ~29 MB
+        uncompressed and ~3.4 MB gzipped. If a refactor ever sent the body
+        uncompressed again, every other assertion here would still hold —
+        this is the one that would not.
+        """
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 8})
+        )
+        batch_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/8/packages').mock(
+            return_value=httpx.Response(200, json={})
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/8/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 8, 'status': 'accepted'})
+        )
+        package = PackagePayload(
+            name='openmpi',
+            versions=[
+                VersionPayload(
+                    version='5.0.3',
+                    prefix='/software/common/openmpi/5.0.3',
+                    modulefile='/software/modules/common/openmpi/5.0.3.lua',
+                    manpages=[
+                        ManPagePayload(
+                            name='mpirun',
+                            section=1,
+                            roff='.TH MPIRUN 1\n' + '.PP\nrun a program\n' * 5000,
+                        )
+                    ],
+                )
+            ],
+        )
+
+        client.upload(_snapshot_open(), [package])
+
+        sent = batch_route.calls.last.request.content
+        assert len(sent) < len(gzip.decompress(sent)) // 10
 
     @respx.mock
     def test_should_upload_a_single_batch_when_there_are_no_packages(
