@@ -33,6 +33,8 @@ from ilifu_catalog.software.models import (
     BinaryDiscoveryMethod,
     Domain,
     EnvVar,
+    Library,
+    LibraryEcosystem,
     ManPage,
     ManPageDiscoveryMethod,
     Package,
@@ -395,6 +397,78 @@ class TestManPanel:
 # --------------------------------------------------------------------------
 
 
+class TestLibrariesPanel:
+    @staticmethod
+    def _add_library(
+        version: Version,
+        name: str,
+        *,
+        library_version: str = '1.0',
+        ecosystem: str = LibraryEcosystem.PYTHON,
+    ) -> Library:
+        return Library.objects.create(
+            version=version, ecosystem=ecosystem, name=name, library_version=library_version
+        )
+
+    def test_should_list_a_library_with_its_own_version(self) -> None:
+        version = make_version()
+        self._add_library(version, 'numpy', library_version='2.2.6')
+
+        panel = build(version, tab='libs')
+
+        assert panel.groups[0].rows == (detail_panels.LibraryRow(name='numpy', version='2.2.6'),)
+
+    def test_should_group_each_ecosystem_under_the_word_that_ecosystem_uses(self) -> None:
+        """R says "libraries", Python says "packages", and neither is wrong.
+
+        One neutral heading would be wrong for both, which is why
+        `LibraryEcosystem`'s labels are the domain's own words and this panel
+        prints them rather than inventing one.
+        """
+        version = make_version()
+        self._add_library(version, 'dplyr', ecosystem=LibraryEcosystem.R)
+        self._add_library(version, 'numpy', ecosystem=LibraryEcosystem.PYTHON)
+
+        panel = build(version, tab='libs')
+
+        assert [group.heading for group in panel.groups] == [
+            'Python packages (1)',
+            'R libraries (1)',
+        ]
+
+    def test_should_count_each_group_in_its_own_heading(self) -> None:
+        version = make_version()
+        for index in range(3):
+            self._add_library(version, f'lib{index}')
+
+        panel = build(version, tab='libs')
+
+        assert panel.groups[0].heading == 'Python packages (3)'
+
+    def test_should_list_libraries_alphabetically(self) -> None:
+        version = make_version()
+        self._add_library(version, 'zope')
+        self._add_library(version, 'attrs')
+
+        panel = build(version, tab='libs')
+
+        assert [row.name for row in panel.groups[0].rows] == ['attrs', 'zope']
+
+    def test_should_say_nothing_was_found_when_the_prefix_holds_no_library_tree(self) -> None:
+        # "Nothing is installed" and "nothing was recorded" are different
+        # claims, and only the second is ours to make.
+        panel = build(make_version(), tab='libs')
+
+        assert panel.groups == ()
+        assert 'no R library or Python site-packages tree' in panel.empty_note
+
+    def test_should_carry_no_empty_note_when_the_version_has_libraries(self) -> None:
+        version = make_version()
+        self._add_library(version, 'numpy')
+
+        assert build(version, tab='libs').empty_note == ''
+
+
 class TestBinariesPanel:
     def test_should_show_the_stored_path_when_the_version_is_a_module(self) -> None:
         version = make_version(prefix='/idia/software/casa/6.6.4')
@@ -628,11 +702,17 @@ def _populate(version: Version, *, size: int) -> None:
         add_binary(version, f'bin{index:02d}', has_man=index % 2 == 0)
         add_manpage(version, f'page{index:02d}')
         EnvVar.objects.create(version=version, key=f'VAR{index:02d}', value=f'/value/{index}')
+        Library.objects.create(
+            version=version,
+            ecosystem=LibraryEcosystem.PYTHON,
+            name=f'lib{index:02d}',
+            library_version='1.0',
+        )
 
 
 @pytest.mark.parametrize(
     ('tab', 'expected_queries'),
-    [('man', 2), ('bin', 0), ('env', 1), ('prov', 0)],
+    [('man', 2), ('bin', 0), ('libs', 1), ('env', 1), ('prov', 0)],
 )
 def test_should_use_a_fixed_number_of_queries_per_tab_when_the_version_grows(
     django_assert_num_queries: Any, tab: str, expected_queries: int
@@ -662,7 +742,7 @@ def _detail_query_count(client: Client, slug: str, tab: str) -> int:
     return len(captured)
 
 
-@pytest.mark.parametrize('tab', ['man', 'bin', 'env', 'prov'])
+@pytest.mark.parametrize('tab', ['man', 'bin', 'libs', 'env', 'prov'])
 def test_should_not_add_queries_to_the_detail_endpoint_when_the_version_grows(
     client: Client, tab: str
 ) -> None:

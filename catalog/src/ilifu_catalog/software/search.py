@@ -51,7 +51,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Lower
 
-from ilifu_catalog.software.models import Binary, ManPage, Package, SoftwareKind
+from ilifu_catalog.software.models import Binary, Library, ManPage, Package, SoftwareKind
 
 #: `source` filter value meaning "don't filter by source at all".
 ALL_SOURCES = 'all'
@@ -115,8 +115,37 @@ class BinaryHit:
     rank: float
 
 
+@dataclass(frozen=True)
+class LibraryHit:
+    """One R library or Python distribution matching a query — also first-class.
+
+    First-class for exactly the reason a binary is: `numpy` is what someone
+    types, and nothing in the catalogue is *named* `numpy` — it lives inside
+    `python/3.13.2`. A result list that could not say so would answer "no such
+    software" to a question whose answer is `module load python/3.13.2`.
+
+    Carries the owning package and version so the row can render "in
+    `python/3.13.2`" and navigate straight there, without the view layer
+    touching the ORM.
+    """
+
+    kind: ClassVar[str] = 'library'
+
+    library_id: int
+    name: str
+    ecosystem: str
+    library_version: str
+    package_id: int
+    package_slug: str
+    package_name: str
+    version_id: int
+    version: str
+    source: str
+    rank: float
+
+
 #: The heterogeneous result row type `search()` returns, interleaved by rank.
-SearchHit = PackageHit | BinaryHit
+SearchHit = PackageHit | BinaryHit | LibraryHit
 
 
 @dataclass(frozen=True)
@@ -200,8 +229,9 @@ def search(
 
     package_hits = _matching_packages(tsquery, normalized_query, source, has_man_only, limit)
     binary_hits = _matching_binaries(tsquery, normalized_query, source, has_man_only, limit)
+    library_hits = _matching_libraries(tsquery, normalized_query, source, has_man_only, limit)
 
-    all_hits: list[SearchHit] = [*package_hits, *binary_hits]
+    all_hits: list[SearchHit] = [*package_hits, *binary_hits, *library_hits]
     combined = sorted(all_hits, key=lambda hit: (-hit.rank, hit.name))[:limit]
 
     return SearchResult(
@@ -382,6 +412,47 @@ def _matching_binaries(
     ]
 
 
+# -- library hits -------------------------------------------------------------
+
+
+def _matching_libraries(
+    tsquery: SearchQuery, query_text: str, source: str, has_man_only: bool, limit: int
+) -> list[LibraryHit]:
+    if has_man_only:
+        # The `has man` chip promises documentation, and a library has no man
+        # page of its own — its docs are `?numpy` in a REPL, or a website.
+        # Excluding libraries outright is the honest reading. The tempting
+        # alternative (does the enclosing *version* have man pages) would let
+        # the one filter whose job is guaranteeing documentation return rows
+        # that carry none.
+        return []
+
+    queryset = Library.objects.filter(_name_or_full_text_match(tsquery, query_text)).select_related(
+        'version', 'version__package'
+    )
+    queryset = queryset.annotate(rank=_rank_expression(tsquery, query_text))
+    if source != ALL_SOURCES:
+        queryset = queryset.filter(version__package__source=source)
+
+    return [
+        LibraryHit(
+            library_id=library.pk,
+            name=library.name,
+            ecosystem=library.ecosystem,
+            library_version=library.library_version,
+            package_id=library.version.package_id,
+            package_slug=library.version.package.slug,
+            package_name=library.version.package.name,
+            version_id=library.version_id,
+            version=library.version.version,
+            source=library.version.package.source,
+            rank=library.rank,
+        )
+        # See the identical slice in `_matching_packages`.
+        for library in queryset.order_by('-rank', 'name')[:limit]
+    ]
+
+
 # -- facets -------------------------------------------------------------------
 
 
@@ -392,6 +463,7 @@ def _facet_counts(
         Package.objects.filter(_name_or_full_text_match(tsquery, query_text))
     )
     binaries = Binary.objects.filter(_name_or_full_text_match(tsquery, query_text))
+    libraries = Library.objects.filter(_name_or_full_text_match(tsquery, query_text))
 
     def package_count(*, filter_source: str | None, filter_has_man: bool) -> int:
         queryset = packages
@@ -409,25 +481,28 @@ def _facet_counts(
             queryset = queryset.filter(has_man=True)
         return queryset.count()
 
+    def library_count(*, filter_source: str | None, filter_has_man: bool) -> int:
+        # Zero whenever the documented filter is on, matching
+        # `_matching_libraries`. A facet has to describe the list its filter
+        # would actually produce, or it promises results the filter refuses.
+        if filter_has_man:
+            return 0
+        queryset = libraries
+        if filter_source is not None:
+            queryset = queryset.filter(version__package__source=filter_source)
+        return queryset.count()
+
+    def total(*, filter_source: str | None, filter_has_man: bool) -> int:
+        return (
+            package_count(filter_source=filter_source, filter_has_man=filter_has_man)
+            + binary_count(filter_source=filter_source, filter_has_man=filter_has_man)
+            + library_count(filter_source=filter_source, filter_has_man=filter_has_man)
+        )
+
+    active_source = source if source != ALL_SOURCES else None
     return FacetCounts(
-        all_sources=(
-            package_count(filter_source=None, filter_has_man=has_man_only)
-            + binary_count(filter_source=None, filter_has_man=has_man_only)
-        ),
-        module=(
-            package_count(filter_source=SoftwareKind.MODULE, filter_has_man=has_man_only)
-            + binary_count(filter_source=SoftwareKind.MODULE, filter_has_man=has_man_only)
-        ),
-        container=(
-            package_count(filter_source=SoftwareKind.CONTAINER, filter_has_man=has_man_only)
-            + binary_count(filter_source=SoftwareKind.CONTAINER, filter_has_man=has_man_only)
-        ),
-        has_man=(
-            package_count(
-                filter_source=source if source != ALL_SOURCES else None, filter_has_man=True
-            )
-            + binary_count(
-                filter_source=source if source != ALL_SOURCES else None, filter_has_man=True
-            )
-        ),
+        all_sources=total(filter_source=None, filter_has_man=has_man_only),
+        module=total(filter_source=SoftwareKind.MODULE, filter_has_man=has_man_only),
+        container=total(filter_source=SoftwareKind.CONTAINER, filter_has_man=has_man_only),
+        has_man=total(filter_source=active_source, filter_has_man=True),
     )

@@ -19,6 +19,8 @@ from ilifu_catalog.software.models import (
     Binary,
     BinaryDiscoveryMethod,
     Domain,
+    Library,
+    LibraryEcosystem,
     ManPage,
     ManPageDiscoveryMethod,
     Package,
@@ -29,6 +31,7 @@ from ilifu_catalog.software.models import (
 from ilifu_catalog.software.search import (
     BinaryHit,
     FacetCounts,
+    LibraryHit,
     PackageHit,
     SearchResult,
     check_name_exists,
@@ -104,6 +107,18 @@ def _make_binary(version: Version, *, name: str, has_man: bool = False) -> Binar
     return Binary.objects.create(version=version, name=name, path=f'/bin/{name}', has_man=has_man)
 
 
+def _make_library(
+    version: Version,
+    *,
+    name: str,
+    library_version: str = '1.0',
+    ecosystem: str = LibraryEcosystem.PYTHON,
+) -> Library:
+    return Library.objects.create(
+        version=version, ecosystem=ecosystem, name=name, library_version=library_version
+    )
+
+
 def _make_manpage(
     version: Version, *, name: str, section: int = 1, roff: str = '', rendered_html: str = ''
 ) -> ManPage:
@@ -177,6 +192,108 @@ def test_should_return_a_binary_hit_as_a_first_class_result() -> None:
     assert hit.package_name == 'samtools'
     assert hit.version_id == version.pk
     assert hit.version == '1.19'
+
+
+def test_should_return_a_library_hit_as_a_first_class_result() -> None:
+    """`numpy` is what someone types, and nothing is *named* numpy.
+
+    It lives inside `python/3.13.2`, and a result list that could not say so
+    would answer "no such software" to a question whose answer is
+    `module load python/3.13.2`. Same rule the design already states for
+    binaries.
+    """
+    domain = _make_domain()
+    package = _make_package(domain, name='python', slug='python')
+    version = _make_module_version(package, _make_scan_root(), version='3.13.2')
+    _make_library(version, name='numpy', library_version='2.2.6')
+
+    result = search('numpy')
+
+    assert len(result.hits) == 1
+    hit = result.hits[0]
+    assert isinstance(hit, LibraryHit)
+    assert hit.name == 'numpy'
+    assert hit.ecosystem == LibraryEcosystem.PYTHON
+    assert hit.library_version == '2.2.6'
+    assert hit.package_slug == 'python'
+    assert hit.package_name == 'python'
+    assert hit.version_id == version.pk
+    assert hit.version == '3.13.2'
+
+
+def test_should_find_a_library_by_a_prefix_of_its_name() -> None:
+    # Search-as-you-type: `ggpl` has to reach `ggplot2` before the last two
+    # characters are typed, and full-text search alone would not — `ggplot2`
+    # stems to its own lexeme.
+    domain = _make_domain()
+    package = _make_package(domain, name='R', slug='r')
+    version = _make_module_version(package, _make_scan_root(), version='4.4.1')
+    _make_library(version, name='ggplot2', ecosystem=LibraryEcosystem.R, library_version='3.5.1')
+
+    result = search('ggpl')
+
+    assert [hit.name for hit in result.hits] == ['ggplot2']
+
+
+def test_should_filter_library_hits_by_source() -> None:
+    domain = _make_domain()
+    package = _make_package(domain, name='python', slug='python')
+    version = _make_module_version(package, _make_scan_root(), version='3.13.2')
+    _make_library(version, name='numpy', library_version='2.2.6')
+
+    assert search('numpy', source=SoftwareKind.MODULE).hits
+    assert not search('numpy', source=SoftwareKind.CONTAINER).hits
+
+
+def test_should_return_no_library_hits_when_filtering_to_documented_results() -> None:
+    """The `has man` chip promises documentation, and a library has none.
+
+    Its docs are `?numpy` in a REPL or a website, never a man page. Answering
+    with libraries because their *enclosing version* has man pages would let
+    the one chip whose job is guaranteeing documentation return rows that
+    carry none.
+    """
+    domain = _make_domain()
+    package = _make_package(domain, name='python', slug='python')
+    version = _make_module_version(package, _make_scan_root(), version='3.13.2')
+    _make_library(version, name='numpy', library_version='2.2.6')
+    _make_manpage(version, name='numpy')
+
+    result = search('numpy', has_man_only=True)
+
+    assert not [hit for hit in result.hits if isinstance(hit, LibraryHit)]
+
+
+def test_should_leave_libraries_out_of_the_documented_facet_count() -> None:
+    # The facet has to describe the list the filter would produce, or it
+    # promises results the filter then refuses to show.
+    domain = _make_domain()
+    package = _make_package(domain, name='python', slug='python')
+    version = _make_module_version(package, _make_scan_root(), version='3.13.2')
+    _make_library(version, name='numpy', library_version='2.2.6')
+
+    facets = search('numpy').facets
+
+    assert facets is not None
+    assert facets.all_sources == 1
+    assert facets.module == 1
+    assert facets.has_man == 0
+
+
+def test_should_not_offer_a_library_as_an_existing_name_on_the_request_form() -> None:
+    """Requesting `pandas` must not be told it already exists.
+
+    It is vendored inside one Python install, which is true and sometimes
+    useful — but as a duplicate warning it would suppress a legitimate request
+    for a standalone module. Deciding needs the ops team, so `claims.py` and
+    the request form stay untouched.
+    """
+    domain = _make_domain()
+    package = _make_package(domain, name='python', slug='python')
+    version = _make_module_version(package, _make_scan_root(), version='3.13.2')
+    _make_library(version, name='pandas', library_version='2.2.3')
+
+    assert check_name_exists('pandas') == ()
 
 
 def test_should_match_man_page_text() -> None:
@@ -406,15 +523,17 @@ def test_should_run_no_facet_count_queries_when_the_caller_opts_out(
 ) -> None:
     """The catalog screen runs `search()` on every keystroke and never draws a facet.
 
-    Eight of the fourteen queries a `/software/results` fragment used to make
-    were facet `COUNT`s nothing rendered — and unlike the hit queries they
-    carry no `LIMIT`, so each one scans the whole match set.
+    The facet `COUNT`s nothing rendered were the expensive part: unlike the
+    hit queries they carry no `LIMIT`, so each one scans the whole match set.
+    Without them the cost is one bounded query per result kind — three now
+    that libraries are searchable, and it stays proportional to the kinds
+    rather than to the size of the catalogue.
     """
     domain = _make_domain()
     package = _make_package(domain, name='blast')
     _make_module_version(package, _make_scan_root())
 
-    with django_assert_max_num_queries(2) as captured:  # type: ignore[operator]
+    with django_assert_max_num_queries(3) as captured:  # type: ignore[operator]
         search('blast', with_facets=False)
 
     assert [q['sql'] for q in captured.captured_queries if 'COUNT(*)' in q['sql'].upper()] == []

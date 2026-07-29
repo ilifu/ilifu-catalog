@@ -1,5 +1,5 @@
 {% comment %}
-  The four tab panels of the detail pane.
+  The tab panels of the detail pane.
 
   Everything the M3 seam promised still holds: `detail.tab` is validated,
   `detail.version_id` names the version, and `detail.man` is a man page that
@@ -25,6 +25,8 @@
         {% include "software/partials/tabs/_man.html" with panel=detail.panel %}
     {% elif detail.tab == "bin" %}
         {% include "software/partials/tabs/_binaries.html" with panel=detail.panel %}
+    {% elif detail.tab == "libs" %}
+        {% include "software/partials/tabs/_libraries.html" with panel=detail.panel %}
     {% elif detail.tab == "env" %}
         {% include "software/partials/tabs/_environment.html" with panel=detail.panel %}
     {% else %}

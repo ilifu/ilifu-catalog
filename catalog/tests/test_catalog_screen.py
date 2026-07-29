@@ -30,6 +30,8 @@ from ilifu_catalog.software.models import (
     Binary,
     BinaryDiscoveryMethod,
     Domain,
+    Library,
+    LibraryEcosystem,
     ManPage,
     ManPageDiscoveryMethod,
     Package,
@@ -82,8 +84,9 @@ def make_package(
     versions: tuple[str, ...] = ('1.0',),
     binaries: tuple[str, ...] = (),
     manpages: tuple[str, ...] = (),
+    libraries: tuple[str, ...] = (),
 ) -> Package:
-    """Create a package with versions; binaries and man pages go on every version."""
+    """Create a package with versions; binaries, man pages and libraries go on every version."""
     package = Package.objects.create(
         slug=name,
         name=name,
@@ -121,6 +124,13 @@ def make_package(
                 name=binary_name,
                 path=f'/software/{name}/{version_string}/bin/{binary_name}',
                 has_man=binary_name in manpages,
+            )
+        for library_name in libraries:
+            Library.objects.create(
+                version=version,
+                ecosystem=LibraryEcosystem.PYTHON,
+                name=library_name,
+                library_version='2.1.0',
             )
         for manpage_name in manpages:
             ManPage.objects.create(
@@ -582,6 +592,59 @@ def test_should_name_the_newest_providing_version_when_a_binary_row_is_collapsed
 
     assert 'in blast/2.15.0' in body
     assert 'in blast/2.10.0' not in body
+
+
+def test_should_render_a_library_hit_as_a_first_class_row_when_a_library_matches(
+    client: Client,
+) -> None:
+    """Nothing in the catalogue is named `numpy`; it lives inside a python.
+
+    A result list that could not say so would answer "no such software" to a
+    question whose answer is `module load python/3.13.2`.
+    """
+    make_package(name='python', versions=('3.13.2',), libraries=('numpy',))
+
+    body = client.get(CATALOG_URL, {'q': 'numpy'}).content.decode()
+
+    assert 'data-result="numpy"' in body
+    assert 'data-result-kind="library"' in body
+    assert 'in python/3.13.2' in body
+    assert 'Python packages 2.1.0' in body
+
+
+def test_should_open_the_libraries_tab_when_a_library_hit_is_selected(client: Client) -> None:
+    """Landing a `numpy` click on `man pages (0)` would hide what was clicked.
+
+    A documented exception to the selection cascade, and the reason the
+    libraries tab has to be a tab at all: `tab` is URL state a link can carry,
+    a scroll position within another tab is not.
+    """
+    make_package(name='python', versions=('3.13.2',), libraries=('numpy',))
+
+    body = client.get(CATALOG_URL, {'q': 'numpy'}).content.decode()
+    row = tag_with(body, 'a', 'data-result', 'numpy')
+
+    assert 'pkg=python' in row
+    assert 'version=3.13.2' in row
+    assert 'tab=libs' in row
+
+
+def test_should_collapse_one_library_to_one_row_when_many_versions_provide_it(
+    client: Client,
+) -> None:
+    """`pip` is installed in all nineteen pythons on the real cluster.
+
+    Uncollapsed that is nineteen of the design's fourteen slots spent saying
+    one thing — libraries make this far worse than binaries ever did, where
+    the worst real case was a handful of versions.
+    """
+    versions = tuple(f'3.{minor}.0' for minor in range(6, 20))
+    make_package(name='python', versions=versions, libraries=('pip',))
+
+    body = client.get(CATALOG_URL, {'q': 'pip'}).content.decode()
+
+    assert body.count('data-result="pip"') == 1
+    assert 'in python/3.19.0' in body
 
 
 def test_should_keep_same_named_binaries_of_different_packages_apart_when_both_match(

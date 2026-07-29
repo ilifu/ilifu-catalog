@@ -20,6 +20,7 @@ one binary and a version with twenty:
 |---|---|
 | man pages | 2 — the page index, then the selected page's stored HTML |
 | binaries | 0 — reuses the list `views_catalog` already fetched |
+| libraries | 1 — every `Library` row for the version, grouped in Python |
 | environment | 1 — every `EnvVar` row for the version, grouped in Python |
 | provenance | 0 — every field is on the `Version` row itself |
 
@@ -52,7 +53,14 @@ from django.conf import settings
 from django.urls import reverse
 from django.utils.timesince import timesince
 
-from ilifu_catalog.software.models import Binary, ManPage, Package, SoftwareKind, Version
+from ilifu_catalog.software.models import (
+    Binary,
+    LibraryEcosystem,
+    ManPage,
+    Package,
+    SoftwareKind,
+    Version,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle broken at runtime
     from ilifu_catalog.software.views_catalog import Link
@@ -63,15 +71,16 @@ if TYPE_CHECKING:  # pragma: no cover - import cycle broken at runtime
 #: this one free of screen state.
 ManLinkBuilder = Callable[[str], 'Link']
 
-#: The four tab keys. `views_catalog.TABS` is the authority on which tabs the
-#: screen offers; a test asserts these two agree, so a fifth tab added there
-#: fails loudly here instead of rendering a blank panel.
+#: The tab keys. `views_catalog.TABS` is the authority on which tabs the
+#: screen offers; a test asserts these two agree, so a tab added there fails
+#: loudly here instead of rendering a blank panel.
 TAB_MAN: Final[str] = 'man'
 TAB_BINARIES: Final[str] = 'bin'
+TAB_LIBRARIES: Final[str] = 'libs'
 TAB_ENVIRONMENT: Final[str] = 'env'
 TAB_PROVENANCE: Final[str] = 'prov'
 PANEL_TABS: Final[frozenset[str]] = frozenset(
-    {TAB_MAN, TAB_BINARIES, TAB_ENVIRONMENT, TAB_PROVENANCE}
+    {TAB_MAN, TAB_BINARIES, TAB_LIBRARIES, TAB_ENVIRONMENT, TAB_PROVENANCE}
 )
 
 #: The design's sbatch block, verbatim: `--job-name` on its own line, the
@@ -146,6 +155,12 @@ _NO_VARIABLES: Final[str] = 'This version’s scan recorded no environment varia
 _BINARIES_INTRO: Final[str] = (
     "Executables found on this version's PATH. Names in the accent colour have a man page."
 )
+_LIBRARIES_INTRO: Final[str] = (
+    "Libraries installed alongside this version, read from the install prefix's own metadata."
+)
+_NO_LIBRARIES: Final[str] = (
+    'This version’s scan found no R library or Python site-packages tree in its prefix.'
+)
 _PROVENANCE_INTRO: Final[str] = 'Where this record came from, so you can verify it yourself.'
 
 
@@ -202,6 +217,32 @@ class BinariesPanel:
 
 
 @dataclass(frozen=True)
+class LibraryRow:
+    name: str
+    version: str
+
+
+@dataclass(frozen=True)
+class LibraryGroup:
+    """One ecosystem's libraries, under its own heading.
+
+    Grouped so each heading can use the domain's own word — R calls them
+    libraries, Python calls them packages — rather than one neutral term that
+    is wrong for both.
+    """
+
+    heading: str
+    rows: tuple[LibraryRow, ...]
+
+
+@dataclass(frozen=True)
+class LibrariesPanel:
+    intro: str
+    groups: tuple[LibraryGroup, ...]
+    empty_note: str
+
+
+@dataclass(frozen=True)
 class EnvRow:
     key: str
     value: str
@@ -230,7 +271,7 @@ class ProvenancePanel:
 
 #: What `build_panel` returns. The template renders exactly one branch, so
 #: only that branch's attributes are ever touched.
-TabPanel = ManPanel | BinariesPanel | EnvironmentPanel | ProvenancePanel
+TabPanel = ManPanel | BinariesPanel | LibrariesPanel | EnvironmentPanel | ProvenancePanel
 
 
 # --------------------------------------------------------------------------
@@ -257,6 +298,8 @@ def build_panel(
         return _man_panel(package, version, selected_man, man_link)
     if tab == TAB_BINARIES:
         return _binaries_panel(version, binaries)
+    if tab == TAB_LIBRARIES:
+        return _libraries_panel(version)
     if tab == TAB_ENVIRONMENT:
         return _environment_panel(package, version, binaries)
     if tab == TAB_PROVENANCE:
@@ -463,6 +506,47 @@ def _binaries_panel(version: Version, binaries: Sequence[Binary]) -> BinariesPan
             )
             for binary in binaries
         ),
+    )
+
+
+# --------------------------------------------------------------------------
+# libraries
+# --------------------------------------------------------------------------
+
+
+def _libraries_panel(version: Version) -> LibrariesPanel:
+    """The R libraries and Python distributions installed in this version's prefix.
+
+    One query, grouped in Python — the same shape as `_environment_panel`,
+    and for the same reason: a `GROUP BY` per ecosystem would be two queries
+    to sort a list the database has already handed over in order.
+
+    `Library.Meta.ordering` is `['ecosystem', 'name']`, so the rows arrive
+    grouped and alphabetised and this only has to split them.
+    """
+    rows_by_ecosystem: dict[str, list[LibraryRow]] = {}
+    for ecosystem, name, library_version in version.libraries.values_list(
+        'ecosystem', 'name', 'library_version'
+    ):
+        rows_by_ecosystem.setdefault(ecosystem, []).append(
+            LibraryRow(name=name, version=library_version)
+        )
+
+    groups = tuple(
+        LibraryGroup(
+            heading=f'{LibraryEcosystem(ecosystem).label} ({len(rows)})',
+            rows=tuple(rows),
+        )
+        for ecosystem, rows in rows_by_ecosystem.items()
+    )
+    return LibrariesPanel(
+        intro=_LIBRARIES_INTRO,
+        groups=groups,
+        # "Nothing is installed" and "nothing was recorded" are different
+        # claims, and only the second is ours to make — the same rule
+        # `_NO_VARIABLES` follows. A container version has no prefix scanned
+        # for libraries at all, so saying otherwise would be a guess.
+        empty_note='' if groups else _NO_LIBRARIES,
     )
 
 
