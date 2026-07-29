@@ -10,6 +10,7 @@ regression in either the key or `Meta.ordering` shows up.
 from __future__ import annotations
 
 import hashlib
+from typing import get_args
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -29,6 +30,8 @@ from ilifu_catalog.software.models import (
     CollectorToken,
     Domain,
     EnvVar,
+    Library,
+    LibraryEcosystem,
     ManPage,
     ManPageDiscoveryMethod,
     Package,
@@ -39,6 +42,7 @@ from ilifu_catalog.software.models import (
     hash_token,
     version_sort_key,
 )
+from ilifu_contracts.snapshot import LibraryPayload
 
 pytestmark = pytest.mark.django_db
 
@@ -462,6 +466,108 @@ def test_should_render_the_binary_name_as_its_string_representation() -> None:
     binary = Binary.objects.create(version=version, name='samtools', path='/bin/samtools')
 
     assert str(binary) == 'samtools'
+
+
+# --- Library -------------------------------------------------------------------
+
+
+def test_should_offer_exactly_the_ecosystems_the_contract_allows() -> None:
+    """The model's choices and the wire contract's literal must agree.
+
+    They are declared in two packages that never import each other, so
+    nothing but this test connects them — and a value added on one side alone
+    surfaces as a 422 from a cluster login node, which is a long way from the
+    line that caused it.
+    """
+    contract_values = set(get_args(LibraryPayload.model_fields['ecosystem'].annotation))
+
+    assert set(LibraryEcosystem.values) == contract_values
+
+
+def test_should_reject_a_duplicate_library_name_in_the_same_ecosystem_on_one_version() -> None:
+    domain = _make_domain()
+    package = _make_package(domain)
+    scan_root = _make_scan_root()
+    version = _make_module_version(package, scan_root, '1.0')
+    Library.objects.create(
+        version=version, ecosystem=LibraryEcosystem.R, name='dplyr', library_version='1.1.4'
+    )
+
+    with pytest.raises(IntegrityError):
+        Library.objects.create(
+            version=version, ecosystem=LibraryEcosystem.R, name='dplyr', library_version='1.1.3'
+        )
+
+
+def test_should_allow_one_name_in_both_ecosystems_on_the_same_version() -> None:
+    # `jsonlite` is on CRAN and on PyPI, and they are unrelated projects — so
+    # the uniqueness key has to include the ecosystem.
+    domain = _make_domain()
+    package = _make_package(domain)
+    scan_root = _make_scan_root()
+    version = _make_module_version(package, scan_root, '1.0')
+
+    Library.objects.create(
+        version=version, ecosystem=LibraryEcosystem.R, name='jsonlite', library_version='1.8.9'
+    )
+    Library.objects.create(
+        version=version, ecosystem=LibraryEcosystem.PYTHON, name='jsonlite', library_version='0.1.0'
+    )
+
+    assert version.libraries.count() == 2
+
+
+def test_should_delete_libraries_when_their_version_is_deleted() -> None:
+    domain = _make_domain()
+    package = _make_package(domain)
+    scan_root = _make_scan_root()
+    version = _make_module_version(package, scan_root, '1.0')
+    Library.objects.create(
+        version=version, ecosystem=LibraryEcosystem.PYTHON, name='numpy', library_version='2.1.0'
+    )
+
+    version.delete()
+
+    assert Library.objects.count() == 0
+
+
+def test_should_render_the_library_name_and_version_as_its_string_representation() -> None:
+    domain = _make_domain()
+    package = _make_package(domain)
+    scan_root = _make_scan_root()
+    version = _make_module_version(package, scan_root, '1.0')
+
+    library = Library.objects.create(
+        version=version, ecosystem=LibraryEcosystem.PYTHON, name='numpy', library_version='2.1.0'
+    )
+
+    assert str(library) == 'numpy 2.1.0'
+
+
+def test_should_populate_the_library_search_vector_on_a_bulk_created_row() -> None:
+    """Ingest writes libraries with `bulk_create`, which fires no `post_save`.
+
+    So the vector has to come from a database trigger, exactly as `Binary`'s
+    does — without one, every library would be invisible to search while
+    looking perfectly correct in the detail pane.
+    """
+    domain = _make_domain()
+    package = _make_package(domain)
+    scan_root = _make_scan_root()
+    version = _make_module_version(package, scan_root, '1.0')
+
+    Library.objects.bulk_create(
+        [
+            Library(
+                version=version,
+                ecosystem=LibraryEcosystem.PYTHON,
+                name='numpy',
+                library_version='2.1.0',
+            )
+        ]
+    )
+
+    assert Library.objects.filter(search_vector='numpy').exists()
 
 
 # --- ManPage ---------------------------------------------------------------------

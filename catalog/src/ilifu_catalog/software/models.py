@@ -98,6 +98,21 @@ class ManPageDiscoveryMethod(models.TextChoices):
     )
 
 
+class LibraryEcosystem(models.TextChoices):
+    """The two library trees the collector reads out of an install prefix.
+
+    The values mirror `ilifu_contracts.snapshot.LibraryPayload.ecosystem`, and
+    a test asserts the two agree — so a value added on one side fails in the
+    suite rather than arriving as a 422 from a cluster login node.
+
+    The labels are the domain's own words rather than a uniform one: R calls
+    them libraries, Python calls them packages, and the detail pane says so.
+    """
+
+    R = 'r', 'R libraries'
+    PYTHON = 'python', 'Python packages'
+
+
 class ChangeEventKind(models.TextChoices):
     ADDED = 'added', 'Added'
     UPDATED = 'updated', 'Updated'
@@ -337,6 +352,47 @@ class Binary(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class Library(models.Model):
+    """One R library or Python distribution installed inside a `Version`'s prefix.
+
+    `Library`, not `Package`, even though Python's own word is "package":
+    `Package` is this catalogue's top-level entity, and a `numpy` inside
+    `python/3.13.2` is not one of those — it has no domain, no slug, and no
+    versions of its own in the catalogue's sense. `library_version` rather
+    than `version` for the mirror-image reason: `version` is the FK to the
+    enclosing `Version`, matching `Binary` and `ManPage`.
+    """
+
+    version = models.ForeignKey(Version, on_delete=models.CASCADE, related_name='libraries')
+    ecosystem = models.CharField(max_length=10, choices=LibraryEcosystem.choices)
+    name = models.CharField(max_length=200)
+    library_version = models.CharField(max_length=100)
+    # NOTE: trigger-maintained, same as `Binary.search_vector` and for the
+    # same reason — ingest writes these with `bulk_create`, for which Django
+    # sends no `post_save`. It depends on `name` alone, its own row, so the
+    # 0006 migration uses Postgres' built-in `tsvector_update_trigger` rather
+    # than the statement-level machinery `Package.search_vector` needs.
+    search_vector = SearchVectorField(editable=False, null=True)
+
+    class Meta:
+        ordering = ['ecosystem', 'name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['version', 'ecosystem', 'name'], name='unique_version_library'
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['name']),
+            GinIndex(fields=['search_vector'], name='lib_search_vector_gin'),
+            # See the identical `# NOTE:` on `Package.Meta.indexes` — the
+            # trigram index on `lower(name)` is created by hand-written SQL
+            # in the 0006 migration instead of `GinIndex(OpClass(...))`.
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.name} {self.library_version}'
 
 
 class ManPage(models.Model):
