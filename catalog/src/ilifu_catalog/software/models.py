@@ -236,16 +236,19 @@ class Package(models.Model):
             GinIndex(fields=['search_vector'], name='pkg_search_vector_gin'),
             # NOTE: the trigram GIN index backing `search.check_name_exists`'s
             # fuzzy lookup (`gin_trgm_ops` on `lower(name)`) is *not* declared
-            # here as a `GinIndex(OpClass(...))`: this Django version's
-            # `IndexExpression` always checks whether the *outer* `OpClass`
-            # instance resolves to a plain column (it never does — `OpClass`
-            # is itself a `Func`), so it always wraps the whole `expression
-            # opclass` pair in one parenthesis instead of just the
-            # expression, which Postgres rejects
-            # (`syntax error at or near "gin_trgm_ops"`), for both a bare
-            # field and a transform like `Lower()`. Confirmed directly
-            # against Postgres 17 rather than assumed. The 0004 migration
-            # creates that index with hand-written SQL instead.
+            # here as a `GinIndex(OpClass(Lower('name'), ...))`, and the
+            # reason is ordering, not expressiveness. Django 6 emits correct
+            # SQL for that form — verified, it produces
+            # `USING gin ((LOWER("name")) gin_trgm_ops)` — but a
+            # model-declared index is created by `0001_initial`, and
+            # `gin_trgm_ops` does not exist until `TrigramExtension()` has
+            # run in `0002`. Postgres rejects the index outright
+            # (`operator class "gin_trgm_ops" does not exist`). Declaring it
+            # here would therefore mean hand-editing a generated migration to
+            # hoist the extension, which is the practice that let a stale
+            # trigger survive in a dev database once already. The 0004
+            # migration creates the index with hand-written SQL instead,
+            # after the extension exists.
         ]
 
     def __str__(self) -> str:
