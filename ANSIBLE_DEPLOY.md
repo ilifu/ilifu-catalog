@@ -192,6 +192,10 @@ Deploying it is a separate job with different prerequisites:
 
 - a Python 3.13 environment with `uv`, and this repo's `collector` package installed;
 - read access to the module and container trees being scanned;
+- **lmod, for module roots.** The scanner reads modulefiles through `module show` rather
+  than parsing Lua itself, so it needs `LMOD_CMD` and `LMOD_DIR` in its environment (a
+  login shell that sourced lmod's init exports both) or `lmod` on `PATH`. Without it,
+  `scan --kind module` refuses to start and says so;
 - `apptainer` on `PATH` for container roots;
 - `$ILIFU_COLLECTOR_TOKEN` set to the plaintext from §6.3, and network reach to the site.
 

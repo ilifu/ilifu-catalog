@@ -137,6 +137,7 @@ jobs:
             modules.py
             containers.py
             middleware.py
+            lmod.py
           )
 
           found_files=()

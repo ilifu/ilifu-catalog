@@ -1,24 +1,36 @@
 """Scan an lmod module root into snapshot payloads.
 
-Layout convention: `<root>/<name>/<version>.lua` — one modulefile per
-installed version. Each modulefile is parsed *textually* (there is no lua
-interpreter here, deliberately: the collector never executes cluster-provided
-code) for the handful of constructs real modulefiles actually use:
+lmod enumerates the root and renders each modulefile (`lmod.py`); this module
+reads the result and walks the filesystem it points at. The split matters:
+everything below is about `PATH` entries, executable bits and man page files,
+and none of it knows what lua is.
 
-- `local <var> = "<literal>"` and `local <var> = pathJoin(<args>)` — lua
-  locals that later `prepend_path`/`setenv` calls typically reference rather
-  than repeating a literal path.
-- `prepend_path("PATH"|"MANPATH", <expr>)` — the multi-valued env vars this
-  collector cares about; `<expr>` may be a string literal, a `pathJoin(...)`
-  call, or a bare reference to an already-seen local.
-- `setenv("<NAME>", <expr>)` — any other single-valued env var, most commonly
-  `<NAME>_HOME`.
+## Why lmod does the reading
 
-Anything shaped differently (a modulefile computing a path from
-`os.getenv(...)`, string concatenation, an empty `pathJoin()`) is logged via
-`logger.warning` and skipped rather than silently dropped or crashing the
-whole scan — one modulefile with an unusual line should not take down a
-~1400-package scan.
+This module used to parse modulefiles as text, and could not. lmod's language
+is a real language and real modulefiles use it — locals, `pathJoin`,
+`os.getenv`, conditionals — so a text parser is an incomplete interpreter that
+fails silently, dropping a version's whole inventory rather than erroring.
+`lmod.py`'s docstring has the measurements. What arrives here instead is the
+modulefile *after* lmod evaluated it:
+
+    prepend_path("PATH","/software/common/R/4.4.1/bin")
+    prepend_path("MANPATH","/software/common/R/4.4.1/share/man")
+    whatis("Description: R 4.4.1")
+
+Absolute paths, no locals, uniform quoting — two regexes over string literals.
+
+## What is read out of it
+
+Every `prepend_path` variable, not just `PATH` and `MANPATH`: `LD_LIBRARY_PATH`,
+`LIBRARY_PATH`, `INCLUDE` and `PKG_CONFIG_PATH` all appear on the real cluster,
+the environment panel already expects to show them, and now that lmod resolves
+them there is no cost to keeping them. `setenv` gives the single-valued rest.
+
+`help([[ ... ]])` blocks are skipped wholesale rather than parsed line by line.
+They contain arbitrary prose — one real modulefile's help text explains how to
+run `pip install` — and a directive-shaped line inside documentation is not a
+directive.
 """
 
 from __future__ import annotations
@@ -27,22 +39,27 @@ import gzip
 import logging
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Final
 
+from ilifu_collector.lmod import LmodQueryError, LmodRuntime, ModuleRecord
 from ilifu_collector.manpage_naming import parse_manpage_filename
 from ilifu_contracts.snapshot import BinaryPayload, ManPagePayload, PackagePayload, VersionPayload
 
 logger = logging.getLogger(__name__)
 
-_LOCAL_STRING_RE = re.compile(r'^local\s+(?P<var>\w+)\s*=\s*"(?P<value>[^"]*)"$')
-_LOCAL_PATHJOIN_RE = re.compile(r'^local\s+(?P<var>\w+)\s*=\s*pathJoin\((?P<args>.*)\)$')
 _PREPEND_PATH_RE = re.compile(
-    r'^prepend_path\(\s*"(?P<variable>PATH|MANPATH)"\s*,\s*(?P<expr>.+?)\s*\)$'
+    r'^prepend_path\s*\(\s*"(?P<variable>[^"]+)"\s*,\s*"(?P<value>[^"]*)"\s*\)$'
 )
-_SETENV_RE = re.compile(r'^setenv\(\s*"(?P<name>[^"]+)"\s*,\s*(?P<expr>.+?)\s*\)$')
-_QUOTED_LITERAL_RE = re.compile(r'^"(?P<value>[^"]*)"$')
-_PATHJOIN_CALL_RE = re.compile(r'^pathJoin\((?P<args>.*)\)$')
-_BARE_IDENTIFIER_RE = re.compile(r'^\w+$')
+_SETENV_RE = re.compile(r'^setenv\s*\(\s*"(?P<name>[^"]+)"\s*,\s*"(?P<value>[^"]*)"\s*\)$')
+_HELP_BLOCK_OPEN = 'help(['
+_HELP_BLOCK_CLOSE = ']])'
+
+#: Directory names that sit *inside* an install prefix rather than being it.
+_BIN_DIR_NAMES: Final = frozenset({'bin', 'sbin'})
+
+PATH_VARIABLE: Final = 'PATH'
+MANPATH_VARIABLE: Final = 'MANPATH'
 
 
 class ModuleRootNotFoundError(Exception):
@@ -51,144 +68,129 @@ class ModuleRootNotFoundError(Exception):
 
 @dataclass(frozen=True)
 class _ParsedModulefile:
-    prefix: str
-    path_dirs: list[str] = field(default_factory=list)
-    manpath_dirs: list[str] = field(default_factory=list)
-    other_env: dict[str, list[str]] = field(default_factory=dict)
+    path_lists: dict[str, list[str]] = field(default_factory=dict)
+    single_values: dict[str, str] = field(default_factory=dict)
 
 
-def scan_module_root(root: Path) -> list[PackagePayload]:
-    """Scan every `<root>/<name>/<version>.lua` modulefile into packages."""
+def scan_module_root(root: Path, lmod: LmodRuntime) -> list[PackagePayload]:
+    """Scan every module lmod finds under `root` into packages.
+
+    The package blurb is the first description any of its versions declares.
+    Descriptions are per *version* (`whatis("Description: R 4.4.1")`) while a
+    blurb belongs to the package, so some version's has to be picked; taking
+    the first over lmod's sorted order at least makes the choice stable across
+    scans, which is what stops it writing a change event on every rescan.
+    """
     if not root.is_dir():
         raise ModuleRootNotFoundError(f'module root does not exist: {root}')
 
-    # TODO: survive an unreadable directory. Parse failures are already isolated
-    # per modulefile, but PermissionError and OSError from the directory walk and
-    # from reading man pages still propagate out of here, so one EACCES directory
-    # on shared cluster storage takes down a whole ~1400-package scan. Needs to
-    # record the unreadable path and continue, and surface the count to the admin
-    # screen so a permissions problem is visible rather than silently narrowing
-    # the catalogue.
+    # TODO: survive an unreadable directory. Parse failures are isolated per
+    # modulefile, but PermissionError and OSError from the PATH walk and from
+    # reading man pages still propagate out of here, so one EACCES directory
+    # on shared cluster storage takes down a whole ~1400-package scan. Needs
+    # to record the unreadable path and continue, and surface the count to the
+    # admin screen so a permissions problem is visible rather than silently
+    # narrowing the catalogue.
 
-    packages = []
-    for package_dir in sorted(entry for entry in root.iterdir() if entry.is_dir()):
-        versions = [
-            _scan_modulefile(modulefile) for modulefile in sorted(package_dir.glob('*.lua'))
-        ]
-        if versions:
-            packages.append(PackagePayload(name=package_dir.name, versions=versions))
-    return packages
+    versions_by_package: dict[str, list[VersionPayload]] = {}
+    blurb_by_package: dict[str, str] = {}
+    for record in lmod.list_modules(root):
+        version = _scan_module(root, record, lmod)
+        if version is None:
+            continue
+        versions_by_package.setdefault(record.name, []).append(version)
+        if record.description and record.name not in blurb_by_package:
+            blurb_by_package[record.name] = record.description
 
-
-def _scan_modulefile(modulefile: Path) -> VersionPayload:
-    parsed = _parse_modulefile_text(modulefile.read_text(errors='replace'), modulefile)
-
-    env: dict[str, list[str]] = {}
-    if parsed.path_dirs:
-        env['PATH'] = parsed.path_dirs
-    if parsed.manpath_dirs:
-        env['MANPATH'] = parsed.manpath_dirs
-    env.update(parsed.other_env)
-
-    binaries = [
-        binary for directory in parsed.path_dirs for binary in _find_executables(Path(directory))
+    return [
+        PackagePayload(name=name, blurb=blurb_by_package.get(name), versions=versions)
+        for name, versions in sorted(versions_by_package.items())
     ]
-    manpages = [
-        manpage for directory in parsed.manpath_dirs for manpage in _read_manpages(Path(directory))
-    ]
+
+
+def _scan_module(root: Path, record: ModuleRecord, lmod: LmodRuntime) -> VersionPayload | None:
+    """One module's payload, or None if lmod could not render its modulefile.
+
+    A module that fails to render is skipped with a warning rather than
+    aborting the root: `module show` fails for reasons specific to one
+    modulefile (a lua error, a `load()` of something absent), and losing a
+    whole root's catalogue to one broken file is the worse outcome.
+    """
+    try:
+        shown = lmod.show(root, record.full_name)
+    except LmodQueryError as error:
+        logger.warning('could not read modulefile %s: %s', record.full_name, error)
+        return None
+
+    parsed = _parse_shown_modulefile(shown)
+    path_dirs = parsed.path_lists.get(PATH_VARIABLE, [])
+    manpath_dirs = parsed.path_lists.get(MANPATH_VARIABLE, [])
+
+    env: dict[str, list[str]] = dict(parsed.path_lists)
+    env.update({name: [value] for name, value in parsed.single_values.items()})
 
     return VersionPayload(
-        version=modulefile.stem,
-        prefix=parsed.prefix,
-        modulefile=str(modulefile),
+        version=record.version,
+        prefix=_derive_prefix(path_dirs, record),
+        modulefile=record.modulefile,
         env=env,
-        binaries=binaries,
-        manpages=manpages,
+        binaries=[
+            binary for directory in path_dirs for binary in _find_executables(Path(directory))
+        ],
+        manpages=[page for directory in manpath_dirs for page in _read_manpages(Path(directory))],
     )
 
 
-def _parse_modulefile_text(text: str, modulefile: Path) -> _ParsedModulefile:
-    local_vars: dict[str, str] = {}
-    path_dirs: list[str] = []
-    manpath_dirs: list[str] = []
-    other_env: dict[str, list[str]] = {}
+def _parse_shown_modulefile(shown: str) -> _ParsedModulefile:
+    path_lists: dict[str, list[str]] = {}
+    single_values: dict[str, str] = {}
+    in_help_block = False
 
-    for raw_line in text.splitlines():
+    for raw_line in shown.splitlines():
         line = raw_line.strip()
 
-        local_string_match = _LOCAL_STRING_RE.match(line)
-        if local_string_match:
-            local_vars[local_string_match['var']] = local_string_match['value']
+        if in_help_block:
+            in_help_block = _HELP_BLOCK_CLOSE not in line
+            continue
+        if line.startswith(_HELP_BLOCK_OPEN):
+            in_help_block = _HELP_BLOCK_CLOSE not in line
             continue
 
-        local_pathjoin_match = _LOCAL_PATHJOIN_RE.match(line)
-        if local_pathjoin_match:
-            resolved = _resolve_pathjoin_args(local_pathjoin_match['args'], local_vars)
-            if resolved is None:
-                logger.warning('unparsed modulefile expression in %s: %s', modulefile, line)
-            else:
-                local_vars[local_pathjoin_match['var']] = resolved
-            continue
-
-        prepend_path_match = _PREPEND_PATH_RE.match(line)
-        if prepend_path_match:
-            resolved = _resolve_lua_expression(prepend_path_match['expr'], local_vars)
-            if resolved is None:
-                logger.warning('unparsed modulefile expression in %s: %s', modulefile, line)
-            elif prepend_path_match['variable'] == 'PATH':
-                path_dirs.append(resolved)
-            else:
-                manpath_dirs.append(resolved)
+        prepend_match = _PREPEND_PATH_RE.match(line)
+        if prepend_match:
+            path_lists.setdefault(prepend_match['variable'], []).append(prepend_match['value'])
             continue
 
         setenv_match = _SETENV_RE.match(line)
         if setenv_match:
-            resolved = _resolve_lua_expression(setenv_match['expr'], local_vars)
-            if resolved is None:
-                logger.warning('unparsed modulefile expression in %s: %s', modulefile, line)
-            else:
-                other_env[setenv_match['name']] = [resolved]
-            continue
+            single_values[setenv_match['name']] = setenv_match['value']
 
-    prefix = local_vars.get('root', str(modulefile.parent))
-    return _ParsedModulefile(
-        prefix=prefix, path_dirs=path_dirs, manpath_dirs=manpath_dirs, other_env=other_env
-    )
+    return _ParsedModulefile(path_lists=path_lists, single_values=single_values)
 
 
-def _resolve_lua_expression(expr: str, local_vars: dict[str, str]) -> str | None:
-    """Resolve a lua-source-level expression: a literal, `pathJoin(...)`, or a local ref."""
-    quoted_literal_match = _QUOTED_LITERAL_RE.match(expr)
-    if quoted_literal_match:
-        return quoted_literal_match['value']
+def _derive_prefix(path_dirs: list[str], record: ModuleRecord) -> str:
+    """The install prefix, taken from where the modulefile puts executables.
 
-    pathjoin_call_match = _PATHJOIN_CALL_RE.match(expr)
-    if pathjoin_call_match:
-        return _resolve_pathjoin_args(pathjoin_call_match['args'], local_vars)
+    There is nothing else to take it from. A modulefile is free to name its
+    locals anything — `r_dir`, `python_dir`, `jdk_dir`; `root` appears in none
+    of the 187 on the real cluster — and lmod's rendered output has resolved
+    them away entirely, so there is no local left to inspect. What every
+    modulefile does state truthfully is where its executables live, and that
+    is `<prefix>/bin` by near-universal convention.
 
-    if _BARE_IDENTIFIER_RE.match(expr):
-        return local_vars.get(expr)
-
-    return None
-
-
-def _resolve_pathjoin_args(args_text: str, local_vars: dict[str, str]) -> str | None:
-    """Resolve `pathJoin(a, b, ...)` arguments, joining flat (non-nested) segments."""
-    # NOTE: `''.split(',')` yields `['']`, never `[]`, so `resolved_parts` is
-    # never empty here — an unparseable (e.g. blank) first argument already
-    # returns `None` above, which is what makes `pathJoin()` with no
-    # arguments resolve to "unparsed" rather than reaching this line.
-    resolved_parts = []
-    for raw_arg in args_text.split(','):
-        resolved_arg = _resolve_lua_expression(raw_arg.strip(), local_vars)
-        if resolved_arg is None:
-            return None
-        resolved_parts.append(resolved_arg)
-
-    joined = resolved_parts[0].rstrip('/')
-    for part in resolved_parts[1:]:
-        joined = f'{joined}/{part.strip("/")}'
-    return joined
+    A `PATH` entry that is not a bin directory is treated as the prefix
+    itself: real installs (`git-lfs`, `gocryptfs`) drop executables at the top
+    of their prefix, and a *container wrapper* modulefile points `PATH` at a
+    directory of shell scripts — which is correctly not an install prefix, and
+    simply has nothing under it for a library scan to find.
+    """
+    for directory in path_dirs:
+        candidate = PurePosixPath(directory)
+        if candidate.name in _BIN_DIR_NAMES:
+            return str(candidate.parent)
+    if path_dirs:
+        return path_dirs[0]
+    return str(Path(record.modulefile).parent)
 
 
 def _find_executables(directory: Path) -> list[BinaryPayload]:

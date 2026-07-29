@@ -24,6 +24,7 @@ from watchdog.observers import Observer
 from ilifu_collector import __version__
 from ilifu_collector.client import DEFAULT_BATCH_SIZE, SnapshotClient
 from ilifu_collector.containers import scan_container_root
+from ilifu_collector.lmod import LmodNotAvailableError, LmodRuntime, RealLmodRuntime
 from ilifu_collector.modules import scan_module_root
 from ilifu_collector.runtime import ApptainerRuntime, ContainerRuntime
 from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted, SnapshotOpen
@@ -45,9 +46,11 @@ def _validate_kind(kind: str) -> SnapshotKind:
     return cast(SnapshotKind, kind)
 
 
-def _scan_root(root: Path, kind: SnapshotKind, runtime: ContainerRuntime) -> list[PackagePayload]:
+def _scan_root(
+    root: Path, kind: SnapshotKind, runtime: ContainerRuntime, lmod: LmodRuntime
+) -> list[PackagePayload]:
     if kind == 'module':
-        return scan_module_root(root)
+        return scan_module_root(root, lmod)
     # TODO: pass `previous_versions` so the digest-skip actually engages. The
     # parameter exists and is tested, but nothing persists a prior scan between
     # runs, so every `watch`-triggered rescan re-execs apptainer for $PATH and
@@ -66,6 +69,7 @@ def run_scan(
     batch_size: int,
     *,
     runtime: ContainerRuntime | None = None,
+    lmod: LmodRuntime | None = None,
     clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(tz=dt.UTC),
     client_factory: Callable[[], SnapshotClient] | None = None,
 ) -> SnapshotAccepted:
@@ -75,7 +79,7 @@ def run_scan(
     what comes back is confirmation that the snapshot was accepted, not the
     add/update/remove counts it will eventually produce.
     """
-    packages = _scan_root(root, kind, runtime or ApptainerRuntime())
+    packages = _scan_root(root, kind, runtime or ApptainerRuntime(), lmod or RealLmodRuntime())
     snapshot_open = SnapshotOpen(
         root=str(root), kind=kind, scanned_at=clock(), collector_version=__version__
     )
@@ -103,7 +107,13 @@ def scan(
 ) -> None:
     """Scan `root` once and upload the result."""
     snapshot_kind = _validate_kind(kind)
-    acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+    try:
+        acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+    except LmodNotAvailableError as error:
+        # Surfaced as a CLI error rather than a traceback: this is the failure
+        # someone meets when they run the collector on the wrong machine, and
+        # the fix (run it on a node that has the modules) is a sentence.
+        raise typer.BadParameter(str(error)) from error
     typer.echo(f'snapshot {acceptance.snapshot_id} {acceptance.status}')
 
 

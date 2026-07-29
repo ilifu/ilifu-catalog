@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ilifu_collector.cli import _DebouncedRescanHandler, _watch_loop, app, run_scan
+from ilifu_collector.lmod import LmodNotAvailableError
 from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted
 
 runner = CliRunner()
@@ -19,7 +20,7 @@ class TestRunScan:
     ) -> None:
         scanned_root: list[Path] = []
 
-        def _fake_scan_module_root(root: Path) -> list[PackagePayload]:
+        def _fake_scan_module_root(root: Path, lmod: object) -> list[PackagePayload]:
             scanned_root.append(root)
             return []
 
@@ -70,7 +71,7 @@ class TestRunScan:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         packages = [PackagePayload(name='blast', versions=[])]
-        monkeypatch.setattr('ilifu_collector.cli.scan_module_root', lambda root: packages)
+        monkeypatch.setattr('ilifu_collector.cli.scan_module_root', lambda root, lmod: packages)
         fake_client = Mock()
         fake_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
 
@@ -84,7 +85,7 @@ class TestRunScan:
     def test_should_close_the_client_even_when_upload_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr('ilifu_collector.cli.scan_module_root', lambda root: [])
+        monkeypatch.setattr('ilifu_collector.cli.scan_module_root', lambda root, lmod: [])
         fake_client = Mock()
         fake_client.upload.side_effect = RuntimeError('boom')
 
@@ -127,6 +128,39 @@ class TestScanCommand:
 
         assert invocation.exit_code == 0
         assert 'snapshot 7 accepted' in invocation.stdout
+
+    def test_should_explain_itself_when_lmod_is_not_installed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Running the collector on the wrong machine is a message, not a traceback.
+
+        A container cannot see cluster storage and has no lmod, so "I ran it
+        on the server" is the most likely way this fails — and the remedy is
+        one sentence, which a stack trace buries.
+        """
+
+        def _no_lmod(*args: object, **kwargs: object) -> None:
+            raise LmodNotAvailableError('lmod was not found: neither LMOD_CMD is set nor ...')
+
+        monkeypatch.setattr('ilifu_collector.cli.run_scan', _no_lmod)
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'module',
+                '--api-base-url',
+                'https://api.test',
+                '--token',
+                'secret',
+            ],
+        )
+
+        assert invocation.exit_code != 0
+        assert 'lmod was not found' in invocation.output
 
     def test_should_reject_an_invalid_kind(self, tmp_path: Path) -> None:
         invocation = runner.invoke(
