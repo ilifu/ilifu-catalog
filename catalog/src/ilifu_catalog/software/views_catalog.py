@@ -74,7 +74,7 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.utils.timesince import timesince
 
-from ilifu_catalog.accounts.permissions import login_required
+from ilifu_catalog.accounts.permissions import admin_nav_links, login_required
 from ilifu_catalog.software import detail_panels
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.models import (
@@ -372,6 +372,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'request software', 'url': reverse(REQUEST_FORM_ROUTE)},
+            *admin_nav_links(request),
             {'label': 'docs', 'url': DOCS_URL},
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],

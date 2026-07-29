@@ -1,10 +1,11 @@
-"""Tests for the theme control and the sign-out link in the app header.
+"""Tests for the app header's controls: theme, sign out, and the admin link.
 
-Three themes have shipped since M0 and `UserProfile.theme` has been the
-highest-precedence input to `theming.resolve_theme` throughout — but nothing
-wrote it, so it was the one shipped feature a user could not reach. These
-cover the control that writes it, and the sign-out link beside it, which had
-a route (`oidc_logout`) and no way to reach it either.
+A theme of shipped-but-unreachable runs through all three. Three themes have
+existed since M0 and `UserProfile.theme` has been the highest-precedence
+input to `theming.resolve_theme` throughout — but nothing wrote it.
+`oidc_logout` was routed and no page linked to it. The admin screen was built,
+gated and mounted, and no screen linked to it either, so the only way in was
+to know and type the URL.
 """
 
 from __future__ import annotations
@@ -184,3 +185,50 @@ class TestHeaderControl:
 
         assert response.status_code == 302
         assert '_auth_user_id' not in client.session
+
+
+class TestAdminLink:
+    """The admin screen is reachable from the header, for admins only.
+
+    `admin_required` already refuses everyone else at the view, so this is
+    about discoverability rather than access: an unlinked screen is one only
+    somebody who already knows the URL can use.
+    """
+
+    @pytest.fixture
+    def plain_client(self) -> Client:
+        plain_user = User.objects.create_user(username='r.plain', password='irrelevant')
+        signed_in = Client()
+        signed_in.force_login(plain_user)
+        return signed_in
+
+    @pytest.mark.parametrize('url', ['/', '/request'])
+    def test_should_offer_the_admin_screen_to_an_admin(self, client: Client, url: str) -> None:
+        body = client.get(url).content.decode()
+
+        assert reverse('admin_scan') in body
+        assert 'data-admin-link' in body
+
+    @pytest.mark.parametrize('url', ['/', '/request'])
+    def test_should_not_offer_the_admin_screen_to_a_plain_user(
+        self, plain_client: Client, url: str
+    ) -> None:
+        body = plain_client.get(url).content.decode()
+
+        assert 'data-admin-link' not in body
+
+    def test_should_not_offer_the_admin_screen_to_an_anonymous_visitor(self) -> None:
+        body = Client().get('/').content.decode()
+
+        assert 'data-admin-link' not in body
+
+    def test_should_not_link_the_admin_screen_to_itself(self, client: Client) -> None:
+        # The admin screen's own header links back to the catalogue; a link
+        # to the page you are already on is one users only click by mistake.
+        body = client.get('/admin/scan').content.decode()
+
+        assert 'data-admin-link' not in body
+
+    def test_should_still_refuse_a_plain_user_who_types_the_url(self, plain_client: Client) -> None:
+        """Hiding the link is not the gate, and must not be mistaken for one."""
+        assert plain_client.get('/admin/scan').status_code == 403

@@ -16,7 +16,10 @@
   Context variables, all optional:
     header_stats     -- str. e.g. "1,412 packages · 8,930 binaries · scanned 12 min ago".
     header_nav_links -- iterable of {"label": str, "url": str}, rendered as
-                        plain links, in order.
+                        plain links, in order. An entry may also carry
+                        "admin_only": True (see `permissions.admin_nav_links`),
+                        which only marks it in the markup — the screen it
+                        points at does its own gating.
     header_action    -- {"label": str, "url": str}. Rendered as a solid
                         accent button after the nav links (the public
                         screen's "Sign in with ilifu").
@@ -48,7 +51,12 @@
     {% endif %}
     <nav class="app-header__nav">
         {% for link in header_nav_links %}
-            <a href="{{ link.url }}">{{ link.label }}</a>
+            {# `data-admin-link` marks an entry only admins are shown, from #}
+            {# the link's own `admin_only` flag rather than by matching its #}
+            {# label, so renaming the label cannot silently drop the hook. It #}
+            {# is a test and devtools marker, never a gate: `admin_required` #}
+            {# refuses everyone else at the view whatever the header renders. #}
+            <a href="{{ link.url }}"{% if link.admin_only %} data-admin-link{% endif %}>{{ link.label }}</a>
         {% endfor %}
         {% if header_action %}
             <a class="btn btn--solid" href="{{ header_action.url }}">{{ header_action.label }}</a>

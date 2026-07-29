@@ -26,6 +26,7 @@ from django.contrib.auth.mixins import UserPassesTestMixin
 from django.contrib.auth.models import AbstractBaseUser, AbstractUser, AnonymousUser
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
+from django.urls import reverse
 
 from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
 
@@ -50,6 +51,27 @@ def user_is_software_admin(user: AbstractBaseUser | AnonymousUser) -> bool:
     if not user.is_authenticated:
         return False
     return cast(AbstractUser, user).groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+
+def admin_nav_links(request: HttpRequest) -> list[dict[str, object]]:
+    """The header nav entries only an admin should see — today, just one.
+
+    A list rather than an optional link so a screen can splat it into its own
+    `header_nav_links` wherever it wants the entries to sit, and so a second
+    admin-only destination needs no new plumbing.
+
+    The condition lives here, once, rather than in each screen's
+    `_header_context`: a screen that forgot it would either hide the admin
+    screen from admins or advertise it to everyone, and both are the kind of
+    mistake that survives review because the page still renders.
+
+    This is **discoverability, not access**. `admin_required` is the gate and
+    stays the gate — hiding a link has never stopped anyone typing a URL, and
+    a test asserts a plain user still gets a 403 from the screen itself.
+    """
+    if not user_is_software_admin(getattr(request, 'user', AnonymousUser())):
+        return []
+    return [{'label': 'admin', 'url': reverse('admin_scan'), 'admin_only': True}]
 
 
 def admin_required(view_func: _ViewFunc) -> _ViewFunc:
