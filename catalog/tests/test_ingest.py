@@ -48,6 +48,7 @@ from ilifu_catalog.software.models import (
     ChangeEventKind,
     Domain,
     EnvVar,
+    Library,
     ManPage,
     Package,
     ScanRoot,
@@ -57,6 +58,7 @@ from ilifu_catalog.software.models import (
 )
 from ilifu_contracts.snapshot import (
     BinaryPayload,
+    LibraryPayload,
     ManPagePayload,
     PackagePayload,
     SnapshotOpen,
@@ -132,6 +134,7 @@ def _module_version(
     name: str = 'samtools',
     binaries: Sequence[BinaryPayload] = (),
     manpages: Sequence[ManPagePayload] = (),
+    libraries: Sequence[LibraryPayload] = (),
     env: dict[str, list[str]] | None = None,
     prefix: str | None = None,
     modulefile: str | None = None,
@@ -143,6 +146,7 @@ def _module_version(
         env=env if env is not None else {},
         binaries=list(binaries),
         manpages=list(manpages),
+        libraries=list(libraries),
     )
 
 
@@ -598,6 +602,120 @@ def test_should_remove_a_man_page_when_the_snapshot_dropped_one() -> None:
     assert (report.added, report.updated, report.removed) == (0, 1, 0)
     assert list(ManPage.objects.values_list('name', flat=True)) == ['samtools']
     assert 'man pages' in ChangeEvent.objects.get(kind=ChangeEventKind.UPDATED).target_description
+
+
+# --------------------------------------------------------------------------
+# libraries
+# --------------------------------------------------------------------------
+
+
+NUMPY_LIB = LibraryPayload(ecosystem='python', name='numpy', version='2.1.0')
+PANDAS_LIB = LibraryPayload(ecosystem='python', name='pandas', version='2.2.3')
+
+
+def _package_with_libraries(*libraries: LibraryPayload) -> list[PackagePayload]:
+    return [_package(versions=[_module_version(libraries=list(libraries))])]
+
+
+def test_should_store_a_versions_libraries_when_first_ingested() -> None:
+    # Two added events: the package, and its one version. The libraries ride
+    # along inside the version rather than being change events of their own.
+    report = _apply(_scan_root(), _package_with_libraries(NUMPY_LIB, PANDAS_LIB))
+
+    assert report.added == 2
+    assert list(
+        Library.objects.order_by('name').values_list('ecosystem', 'name', 'library_version')
+    ) == [('python', 'numpy', '2.1.0'), ('python', 'pandas', '2.2.3')]
+
+
+def test_should_write_no_change_event_when_the_same_libraries_are_ingested_twice() -> None:
+    scan_root = _scan_root()
+    _apply(scan_root, _package_with_libraries(NUMPY_LIB, PANDAS_LIB))
+    ChangeEvent.objects.all().delete()
+
+    report = _apply(scan_root, _package_with_libraries(NUMPY_LIB, PANDAS_LIB))
+
+    assert (report.added, report.updated, report.removed) == (0, 0, 0)
+    assert ChangeEvent.objects.count() == 0
+
+
+def test_should_write_no_change_event_when_only_the_library_order_differs() -> None:
+    """The comparison must not depend on the order the collector walked in.
+
+    The collector sorts, but `os.scandir` order is not a promise and the sort
+    is one refactor away from being lost. If this compared lists, every
+    version carrying libraries would report "updated ... libraries" on every
+    scan — thousands of change events describing nothing, on a screen whose
+    whole job is showing what changed.
+    """
+    scan_root = _scan_root()
+    _apply(scan_root, _package_with_libraries(NUMPY_LIB, PANDAS_LIB))
+    ChangeEvent.objects.all().delete()
+
+    report = _apply(scan_root, _package_with_libraries(PANDAS_LIB, NUMPY_LIB))
+
+    assert (report.added, report.updated, report.removed) == (0, 0, 0)
+    assert ChangeEvent.objects.count() == 0
+
+
+def test_should_record_an_update_when_a_library_was_upgraded() -> None:
+    scan_root = _scan_root()
+    _apply(scan_root, _package_with_libraries(NUMPY_LIB))
+    ChangeEvent.objects.all().delete()
+
+    report = _apply(
+        scan_root,
+        _package_with_libraries(LibraryPayload(ecosystem='python', name='numpy', version='2.2.6')),
+    )
+
+    assert report.updated == 1
+    assert 'libraries' in ChangeEvent.objects.get(kind=ChangeEventKind.UPDATED).target_description
+    assert Library.objects.get().library_version == '2.2.6'
+
+
+def test_should_remove_a_library_that_is_no_longer_installed() -> None:
+    scan_root = _scan_root()
+    _apply(scan_root, _package_with_libraries(NUMPY_LIB, PANDAS_LIB))
+    ChangeEvent.objects.all().delete()
+
+    report = _apply(scan_root, _package_with_libraries(NUMPY_LIB))
+
+    assert report.updated == 1
+    assert list(Library.objects.values_list('name', flat=True)) == ['numpy']
+
+
+def test_should_leave_a_container_version_alone_when_it_carries_no_libraries() -> None:
+    # Container roots are not scanned for libraries yet, so every container
+    # version compares empty-to-empty. That must be a no-op, not an update.
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+    declaration = _declaration(root=CONTAINER_ROOT, kind='container')
+    packages = [_package(name='casa', versions=[_container_version()])]
+    _apply(scan_root, packages, declaration=declaration)
+    ChangeEvent.objects.all().delete()
+
+    report = _apply(scan_root, packages, declaration=declaration)
+
+    assert (report.added, report.updated, report.removed) == (0, 0, 0)
+    assert Library.objects.count() == 0
+
+
+def test_should_batch_library_writes_rather_than_scale_queries_with_library_count() -> None:
+    """179 R libraries must not cost 179 times one.
+
+    This is the largest inventory any version carries — bigger than its
+    binaries — and a real root has thousands of them across its versions.
+    """
+    scan_root = _scan_root()
+    many = [
+        LibraryPayload(ecosystem='python', name=f'lib{index:03d}', version='1.0')
+        for index in range(50)
+    ]
+
+    with CaptureQueriesContext(connection) as captured:
+        _apply(scan_root, _package_with_libraries(*many))
+
+    assert Library.objects.count() == 50
+    assert len(captured) < 40
 
 
 def test_should_refuse_a_man_page_that_still_references_its_roff_by_digest() -> None:

@@ -63,6 +63,7 @@ from ilifu_catalog.software.models import (
     ChangeEventKind,
     Domain,
     EnvVar,
+    Library,
     ManPage,
     ManPageDiscoveryMethod,
     Package,
@@ -452,10 +453,11 @@ class _SnapshotApplication:
     def _sync_children(
         self, package: Package, version: Version, payload: VersionPayload
     ) -> list[str]:
-        """Reconcile a version's env vars, man pages and binaries, in that order.
+        """Reconcile a version's env vars, man pages, binaries and libraries.
 
         Man pages come before binaries because `Binary.has_man` is derived
-        from the man page inventory of the same version.
+        from the man page inventory of the same version. Libraries depend on
+        none of the others and go last.
         """
         changes: list[str] = []
         if self._sync_env_vars(version, payload):
@@ -465,6 +467,8 @@ class _SnapshotApplication:
             changes.append('man pages')
         if self._sync_binaries(version, payload, documented_names):
             changes.append('binaries')
+        if self._sync_libraries(version, payload):
+            changes.append('libraries')
         return changes
 
     # -- a version's children ---------------------------------------------
@@ -593,6 +597,40 @@ class _SnapshotApplication:
         Binary.objects.bulk_create(
             Binary(version=version, name=name, path=path, has_man=has_man)
             for name, (path, has_man) in incoming.items()
+        )
+        return True
+
+    def _sync_libraries(self, version: Version, payload: VersionPayload) -> bool:
+        """Reconcile the R libraries and Python distributions this version installs.
+
+        Keyed on `(ecosystem, name)` and compared as *dicts*, so the
+        comparison cannot depend on order. That is the load-bearing choice
+        here: the collector builds these by walking a filesystem, and
+        `os.scandir` order is not a promise on shared cluster storage. An
+        order-sensitive comparison would write an "updated … libraries" change
+        event on every scan of an install nobody had touched — on the real
+        cluster that is two thousand rows across twenty-five versions, every
+        night, burying the events that mean something.
+
+        Replaced wholesale rather than diffed row by row, like env vars and
+        binaries above. Unlike man pages there is nothing expensive to
+        preserve — no rendering, no mandoc — so a per-row diff would buy only
+        branches. A container version compares empty to empty and returns on
+        the first line.
+        """
+        stored = {(row.ecosystem, row.name): row.library_version for row in version.libraries.all()}
+        incoming = {
+            (library.ecosystem, library.name): library.version for library in payload.libraries
+        }
+        if stored == incoming:
+            return False
+
+        version.libraries.all().delete()
+        Library.objects.bulk_create(
+            Library(
+                version=version, ecosystem=ecosystem, name=name, library_version=library_version
+            )
+            for (ecosystem, name), library_version in incoming.items()
         )
         return True
 
