@@ -43,12 +43,21 @@ services:
   worker:
     build: !reset null
     image: ${IMAGE_REGISTRY:-ghcr.io/ilifu}/ilifu-catalog:${IMAGE_TAG:-latest}
+    volumes: !reset []
     environment:
       DJANGO_SETTINGS_MODULE: ilifu_catalog.settings.prod
 
   beat:
     build: !reset null
     image: ${IMAGE_REGISTRY:-ghcr.io/ilifu}/ilifu-catalog:${IMAGE_TAG:-latest}
+    # Not `!reset []` like the other two: beat's dev volume list is the source
+    # mounts *plus* its schedule volume, and that one has to survive into
+    # production — without it the shelve file lives in the container's
+    # writable layer and beat forgets every task's last-run time whenever the
+    # container is replaced. So this re-declares the volume list rather than
+    # emptying it.
+    volumes: !override
+      - beat_schedule:/var/lib/celery
     environment:
       DJANGO_SETTINGS_MODULE: ilifu_catalog.settings.prod
 

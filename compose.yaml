@@ -26,11 +26,18 @@ services:
   web:
     <<: *django-app
     command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
-    volumes:
-      # Bind-mount source for live editing. The image installs these same
-      # packages editable, pointed at these exact paths, so overlaying the
-      # host copy here is all that's needed for the dev server's
-      # autoreloader to pick up changes immediately.
+    # Bind-mount source for live editing. The image installs these same
+    # packages editable, pointed at these exact paths, so overlaying the
+    # host copy here is all that's needed for the dev server's autoreloader
+    # to pick up changes immediately.
+    #
+    # All three app services mount the identical set, and must keep doing so:
+    # a container without them runs the source baked in at last build, which
+    # diverges from the working tree silently. The `<<: *django-app` merge
+    # cannot carry the list — a YAML merge key does not combine lists — hence
+    # the anchor below, and `volumes:` per service. compose.prod.yaml drops
+    # all three.
+    volumes: &django-app-source
       - ./catalog/src:/app/catalog/src
       - ./catalog/manage.py:/app/catalog/manage.py
       - ./contracts/src:/app/contracts/src
@@ -38,6 +45,12 @@ services:
   worker:
     <<: *django-app
     command: ["celery", "-A", "ilifu_catalog.celery:app", "worker", "--loglevel=info"]
+    # Same mounts as web, so the worker executes the working tree. Unlike web
+    # it does not reload on edit: Celery has no autoreloader (removed in 4.x,
+    # and the replacement, watchmedo, needs watchdog — which
+    # docker/django.Dockerfile deliberately keeps out of the runtime image),
+    # so an edit takes `docker compose restart worker`.
+    volumes: *django-app-source
 
   beat:
     <<: *django-app
@@ -53,7 +66,13 @@ services:
         "--loglevel=info",
         "--schedule=/var/lib/celery/celerybeat-schedule",
       ]
+    # The source mounts web and worker take, plus beat's own schedule volume.
+    # Spelled out rather than aliased because YAML merge cannot append to a
+    # list, and a bare `*django-app-source` here would drop beat_schedule.
     volumes:
+      - ./catalog/src:/app/catalog/src
+      - ./catalog/manage.py:/app/catalog/manage.py
+      - ./contracts/src:/app/contracts/src
       - beat_schedule:/var/lib/celery
 
   db:
