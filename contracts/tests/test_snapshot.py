@@ -138,6 +138,26 @@ class TestManPagePayloadSection:
             ManPagePayload(name='ls', section=10, roff='.TH LS 1')
 
 
+class TestSnapshotBatch:
+    def test_should_require_a_batch_index(self) -> None:
+        """No index, no idempotency — so the field is required, not defaulted.
+
+        A default would let a collector omit it and have every chunk land on
+        index 0, silently overwriting the previous one: the whole upload would
+        reduce to its last batch and the `/complete` count check would be the
+        only thing that noticed.
+        """
+        with pytest.raises(ValidationError):
+            SnapshotBatch(packages=[])
+
+    def test_should_reject_a_negative_batch_index(self) -> None:
+        with pytest.raises(ValidationError):
+            SnapshotBatch(batch_index=-1, packages=[])
+
+    def test_should_accept_an_empty_batch(self) -> None:
+        assert SnapshotBatch(batch_index=0, packages=[]).packages == []
+
+
 class TestBinaryPayload:
     def test_should_accept_binary_when_name_and_path_are_set(self) -> None:
         binary = BinaryPayload(name='ls', path='/usr/bin/ls')
@@ -302,11 +322,12 @@ class TestRoundTripThroughJson:
 
     def test_should_round_trip_snapshot_batch_through_json(self) -> None:
         original = SnapshotBatch(
+            batch_index=3,
             packages=[
                 PackagePayload(
                     name='example', blurb=None, versions=[VersionPayload(**_module_version())]
                 )
-            ]
+            ],
         )
 
         restored = SnapshotBatch.model_validate(json.loads(original.model_dump_json()))

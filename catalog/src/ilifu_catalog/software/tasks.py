@@ -40,16 +40,28 @@ def apply_pending_snapshot(snapshot_id: int) -> dict[str, Any]:
     """Apply the snapshot staged under `snapshot_id`, if it is still there.
 
     Logs and returns `{}` — rather than raising — when there is nothing left
-    to apply (the staged entry expired, or a duplicate task run already
-    consumed it) or when the scan root it names no longer exists: by the
-    time this task runs there is no HTTP requester left on the other end to
-    hand an error back to, and `apply_snapshot` itself is idempotent, so a
-    second, redundant run of this task for the same snapshot is harmless.
+    to apply, or when the scan root it names no longer exists: by the time
+    this task runs there is no HTTP requester left on the other end to hand
+    an error back to. Running twice for one snapshot is expected rather than
+    exceptional (`api.py` enqueues on every `/complete`, including a retry)
+    and is harmless, because `apply_snapshot` is idempotent.
+
+    # NOTE: "nothing staged" is logged at ERROR, not WARNING. Staging is not
+    # consumed on read, so a second run of this task for a snapshot that is
+    # still cached finds it and re-applies it — which means reaching this
+    # branch does not indicate a duplicate run. It indicates the staged entry
+    # is *gone*: it outlived `COMPLETED_SNAPSHOT_RETENTION_SECONDS`, or a
+    # batch of it did. Either way a scan the collector was told had been
+    # accepted will never be applied, and this line is the only place that
+    # fact surfaces at all.
     """
     staged = take_completed_snapshot(snapshot_id)
     if staged is None:
-        logger.warning(
-            'snapshot %s: nothing staged to apply (expired, or already applied)', snapshot_id
+        logger.error(
+            'snapshot %s: nothing left to apply — the staged snapshot expired before this task '
+            'ran, so an accepted scan has been lost and the root keeps its previous contents '
+            'until the collector uploads again',
+            snapshot_id,
         )
         return {}
 

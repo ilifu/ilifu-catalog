@@ -112,7 +112,7 @@ def add_packages_view(
     declaration = _require_declaration(snapshot_id)
     _require_authorized(_authenticated_token(request), declaration)
     try:
-        received = stage_batch(snapshot_id, payload.packages)
+        received = stage_batch(snapshot_id, payload.batch_index, payload.packages)
     except UnknownSnapshotError as error:
         raise HttpError(404, str(error)) from error
     except SnapshotAlreadyCompletedError as error:
@@ -129,20 +129,41 @@ def complete_snapshot_view(
     """Validate the declared package count and enqueue the apply.
 
     Safe to call twice: completing an already-completed snapshot again
-    returns the same accepted response without re-validating the count or
-    enqueueing a second apply (see `snapshots.complete_snapshot`).
+    re-validates nothing and returns the same accepted response (see
+    `snapshots.complete_snapshot`).
     """
+    # NOTE: the enqueue is unconditional — it deliberately does *not* skip an
+    # already-completed snapshot. Marking a snapshot complete and enqueueing
+    # its apply are two steps that cannot be made atomic (one writes to the
+    # cache, the other to the broker), so the failure to design around is the
+    # gap between them: if `.delay()` raises, the snapshot is already flagged
+    # completed, and a guard on `already_completed` would mean the collector's
+    # retry — the one remaining chance to schedule the work — is exactly the
+    # call that declines to schedule it. The snapshot would sit staged and
+    # accepted until its TTL lapsed, with the collector already told 202 and
+    # nothing anywhere reporting a failure.
+    #
+    # Enqueueing every time removes that state entirely, and costs only a
+    # redundant task run in the case it is insuring against, because
+    # `apply_snapshot` is idempotent by construction: a second apply of the
+    # same snapshot compares every value against what is stored, finds no
+    # differences, and writes no change events. That property is load-bearing
+    # here rather than incidental — see `ingest.py`'s module docstring.
+    #
+    # The order below matters for the same reason: `complete_snapshot` runs
+    # first so the staged entry is already flagged completed by the time a
+    # worker can pick the task up. Enqueueing first would open a race where a
+    # fast worker finds a snapshot not yet marked complete and drops it.
     declaration = _require_declaration(snapshot_id)
     _require_authorized(_authenticated_token(request), declaration)
     try:
-        outcome = complete_snapshot(snapshot_id, payload.package_count)
+        complete_snapshot(snapshot_id, payload.package_count)
     except UnknownSnapshotError as error:
         raise HttpError(404, str(error)) from error
     except PackageCountMismatchError as error:
         raise HttpError(409, str(error)) from error
 
-    if not outcome.already_completed:
-        apply_pending_snapshot.delay(snapshot_id)
+    apply_pending_snapshot.delay(snapshot_id)
     return SnapshotAccepted(snapshot_id=snapshot_id)
 
 

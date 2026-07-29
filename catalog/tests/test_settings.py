@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from ilifu_catalog.settings.base import Settings, django_settings_from
+from ilifu_catalog.software.snapshots import INGEST_CACHE_ALIAS
 
 
 def test_should_split_allowed_hosts_when_read_as_a_comma_separated_env_var(
@@ -79,16 +80,39 @@ def test_should_reject_the_configuration_when_the_database_url_is_not_postgres(
         django_settings_from(Settings())
 
 
-def test_should_route_celery_and_the_cache_to_separate_redis_databases(
+def test_should_route_celery_the_cache_and_ingest_staging_to_separate_redis_databases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Three consumers, three logical databases, none able to evict another.
+
+    Ingest staging is the one that matters: a snapshot in flight is far larger
+    than everything else cached, so sharing a database with it means a scan can
+    push out the application cache — and it is the only cached value whose loss
+    is not self-correcting within the request that noticed.
+    """
     monkeypatch.setenv('REDIS_URL', 'redis://redis:6379/0')
     monkeypatch.setenv('CELERY_BROKER_URL', 'redis://redis:6379/1')
+    monkeypatch.setenv('INGEST_REDIS_URL', 'redis://redis:6379/2')
 
     django_settings = django_settings_from(Settings())
 
     assert django_settings['CACHES']['default']['LOCATION'] == 'redis://redis:6379/0'
     assert django_settings['CELERY_BROKER_URL'] == 'redis://redis:6379/1'
+    assert django_settings['CACHES'][INGEST_CACHE_ALIAS]['LOCATION'] == 'redis://redis:6379/2'
+
+
+def test_should_keep_sessions_readable_when_the_cache_loses_everything() -> None:
+    """Sessions must not be a pure-cache value.
+
+    They were, which meant any event costing Redis its keys signed out every
+    user at once — a restart (nothing here configures persistence), an
+    eviction under the memory pressure a large scan routinely creates, or an
+    operator clearing a stale page. `cached_db` keeps the cache on the read
+    path but puts the record of truth in Postgres.
+    """
+    django_settings = django_settings_from(Settings())
+
+    assert django_settings['SESSION_ENGINE'] == 'django.contrib.sessions.backends.cached_db'
 
 
 def test_should_pass_djangos_own_system_checks_with_no_errors() -> None:

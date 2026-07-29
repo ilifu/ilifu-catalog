@@ -147,8 +147,21 @@ class SnapshotOpened(SnapshotPayload):
 
 
 class SnapshotBatch(SnapshotPayload):
-    """Request body for one `POST /api/ingest/snapshots/{id}/packages` chunk."""
+    """Request body for one `POST /api/ingest/snapshots/{id}/packages` chunk.
 
+    `batch_index` is the chunk's own zero-based position in the upload, and it
+    is what makes a batch POST *idempotent*. The collector retries a request
+    that timed out or returned 5xx, and it cannot tell a request the server
+    never saw from one whose response was lost on the way back — so without an
+    index, staging could only ever append, and a retry of an already-staged
+    batch would silently double its packages. The count check in
+    `SnapshotComplete` would then fail the whole scan, blaming a *duplicated*
+    chunk on the mechanism meant to catch a *dropped* one. Keyed by index, a
+    re-sent batch overwrites its own slot and staging converges on the same
+    state however many times any batch is delivered.
+    """
+
+    batch_index: int = Field(ge=0)
     packages: list[PackagePayload]
 
 

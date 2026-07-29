@@ -2,10 +2,23 @@
 
 A full scan is one root: ~1400 packages carrying ~4300 man page roff
 sources, too much for one request. `SnapshotClient.upload` walks the three
-ingest endpoints in order — open, N package batches, complete — retrying a
-failed request with backoff before giving up, and raising a clear
-`SnapshotUploadError` (rather than a bare `httpx` exception) whenever the
-server rejects the request outright (422) or a batch keeps failing.
+ingest endpoints in order — open, N package batches, complete.
+
+Every failure leaves this module as a `SnapshotUploadError`, never as a bare
+`httpx` exception, and the two kinds of failure are treated differently
+because they call for different things:
+
+- **Transient** — a connection error, or 5xx. Retried with backoff, and
+  reported only once the retries are exhausted. Retrying a *batch* is only
+  safe because each one carries a `batch_index` the server stages it under
+  (see `SnapshotBatch.batch_index`); without that, a retry after a lost
+  response would stage the same packages twice.
+- **Refused** — 422 (the payload does not satisfy the contract) or any other
+  4xx: 401/403 for a token that is missing, wrong, or not scoped to the root
+  it named, 404 for a snapshot that expired mid-upload, 409 for a package
+  count that disagrees. None of these change on a second attempt, so they are
+  raised immediately, carrying the server's own response body — which is
+  where the server explains what to fix.
 """
 
 from __future__ import annotations
@@ -45,9 +58,17 @@ class SnapshotUploadError(Exception):
     """Raised when the ingest API rejects a snapshot request, or retries are exhausted."""
 
 
-def _chunked(packages: list[PackagePayload], batch_size: int) -> Iterator[list[PackagePayload]]:
-    for start in range(0, len(packages), batch_size):
-        yield packages[start : start + batch_size]
+def _chunked(
+    packages: list[PackagePayload], batch_size: int
+) -> Iterator[tuple[int, list[PackagePayload]]]:
+    """Yield `(batch index, batch)` pairs. The index goes on the wire.
+
+    See `SnapshotBatch.batch_index`: it is what lets the server treat a
+    re-delivered batch as a replacement rather than an addition, which is what
+    makes `_request_with_retry` safe to use for a batch POST at all.
+    """
+    for batch_index, start in enumerate(range(0, len(packages), batch_size)):
+        yield batch_index, packages[start : start + batch_size]
 
 
 class SnapshotClient:
@@ -83,8 +104,8 @@ class SnapshotClient:
         returns.
         """
         snapshot_id = self._open_snapshot(snapshot_open)
-        for batch in _chunked(packages, self._batch_size):
-            self._post_batch(snapshot_id, batch)
+        for batch_index, batch in _chunked(packages, self._batch_size):
+            self._post_batch(snapshot_id, batch_index, batch)
         return self._complete(snapshot_id, len(packages))
 
     def close(self) -> None:
@@ -96,8 +117,8 @@ class SnapshotClient:
         )
         return SnapshotOpened.model_validate_json(response.content).snapshot_id
 
-    def _post_batch(self, snapshot_id: int, batch: list[PackagePayload]) -> None:
-        body = SnapshotBatch(packages=batch)
+    def _post_batch(self, snapshot_id: int, batch_index: int, batch: list[PackagePayload]) -> None:
+        body = SnapshotBatch(batch_index=batch_index, packages=batch)
         self._request_with_retry(
             f'/api/ingest/snapshots/{snapshot_id}/packages', body.model_dump(mode='json')
         )
@@ -126,7 +147,21 @@ class SnapshotClient:
                         f'{url} rejected the request contract (422): {response.text}'
                     )
                 if response.status_code < httpx.codes.INTERNAL_SERVER_ERROR:
-                    response.raise_for_status()
+                    if response.is_error:
+                        # 4xx is the server's considered answer, not a blip:
+                        # 403 (this token is not scoped to the root it named),
+                        # 404 (the snapshot expired), 409 (the package count
+                        # disagrees). Retrying cannot change any of them, and
+                        # every one is an operator-fixable misconfiguration —
+                        # 403 most of all — so it is raised immediately and as
+                        # this module's own error type. Letting
+                        # `raise_for_status()` do it instead surfaced the most
+                        # common real failure as a bare `httpx.HTTPStatusError`
+                        # escaping a function documented to raise
+                        # `SnapshotUploadError`.
+                        raise SnapshotUploadError(
+                            f'{url} was rejected with {response.status_code}: {response.text}'
+                        )
                     return response
                 last_error = SnapshotUploadError(
                     f'{url} returned {response.status_code}: {response.text}'

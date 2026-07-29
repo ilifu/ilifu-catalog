@@ -1,6 +1,7 @@
 """Tests for the chunked snapshot upload client, against a mocked HTTP API via respx."""
 
 import datetime as dt
+import json
 
 import httpx
 import pytest
@@ -146,15 +147,67 @@ class TestSnapshotClient:
         assert acceptance.status == 'accepted'
 
     @respx.mock
-    def test_should_raise_http_status_error_when_the_server_rejects_auth(
+    def test_should_raise_snapshot_upload_error_when_the_server_rejects_auth(
         self, client: SnapshotClient
     ) -> None:
+        """A 4xx is this module's error type, not a leaked `httpx` one.
+
+        This test previously pinned `httpx.HTTPStatusError`, which was the
+        behaviour but contradicted the module's own promise to raise "a clear
+        `SnapshotUploadError` (rather than a bare `httpx` exception)". It
+        matters most for exactly this case: 401/403 is what a misconfigured or
+        unscoped collector token produces, which is the failure an operator is
+        most likely to meet and most able to fix.
+        """
         respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
             return_value=httpx.Response(401, text='unauthorized')
         )
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(SnapshotUploadError, match='unauthorized'):
             client.upload(_snapshot_open(), [_package('blast')])
+
+    @respx.mock
+    def test_should_not_retry_a_request_the_server_refused(self, client: SnapshotClient) -> None:
+        """403 is a decision, not a blip — retrying it only delays the error."""
+        open_route = respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(403, text='token not scoped to root')
+        )
+
+        with pytest.raises(SnapshotUploadError, match='not scoped'):
+            client.upload(_snapshot_open(), [_package('blast')])
+
+        assert open_route.call_count == 1
+
+    @respx.mock
+    def test_should_number_every_batch_so_a_retry_replaces_rather_than_appends(
+        self, client: SnapshotClient
+    ) -> None:
+        """Each chunk carries its own index, and a retry re-sends the same one.
+
+        Without the index the server can only append, so a batch whose
+        response was lost is staged twice and the `/complete` package count
+        fails the whole scan. `batch_size=2` against three packages gives two
+        chunks; the first is made to fail once so its retry is observable.
+        """
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 5})
+        )
+        batch_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/5/packages').mock(
+            side_effect=[
+                httpx.Response(503, text='service unavailable'),
+                httpx.Response(200, json={}),
+                httpx.Response(200, json={}),
+            ]
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/5/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 5, 'status': 'accepted'})
+        )
+
+        client.upload(_snapshot_open(), [_package('blast'), _package('samtools'), _package('bwa')])
+
+        sent = [json.loads(call.request.content) for call in batch_route.calls]
+        assert [body['batch_index'] for body in sent] == [0, 0, 1]
+        assert [len(body['packages']) for body in sent] == [2, 2, 1]
 
     def test_should_default_to_a_batch_size_suited_to_the_full_scan_scale(self) -> None:
         assert DEFAULT_BATCH_SIZE == 50
