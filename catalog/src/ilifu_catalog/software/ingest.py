@@ -474,34 +474,55 @@ class _SnapshotApplication:
         what is stored keeps its existing HTML and is never re-rendered. That
         is what makes re-applying an unchanged snapshot cheap as well as
         correct.
+
+        # NOTE: the diff is per page but the *writes* are batched into at most
+        # three statements — one delete, one insert, one update. That is not a
+        # round-trip micro-optimisation. `software_manpage` carries the trigger
+        # that refreshes `Package.search_vector` (see the 0004 migration), and
+        # that refresh re-aggregates the text of every man page of every
+        # version of the package from scratch. Writing pages one at a time made
+        # the cost of ingesting a package quadratic in its own man pages —
+        # thirty pages meant thirty refreshes, each reading all thirty
+        # documents back out of TOAST — on the single hottest path in the
+        # system. Batched writes plus the statement-level trigger the migration
+        # now installs make it a fixed handful of refreshes per version
+        # regardless of page count.
         """
         stored = {(row.name, row.section): row for row in version.manpages.all()}
         incoming = {(page.name, page.section): page for page in payload.manpages}
-        changed = False
 
-        for key in stored.keys() - incoming.keys():
-            stored[key].delete()
-            changed = True
+        removed_keys = stored.keys() - incoming.keys()
+        if removed_keys:
+            ManPage.objects.filter(pk__in=[stored[key].pk for key in removed_keys]).delete()
 
+        to_create: list[ManPage] = []
+        to_update: list[ManPage] = []
         for key, page in incoming.items():
             current = stored.get(key)
             if current is not None and current.roff_source == page.roff:
                 continue
             rendered_html = self._render_manpage(package, version, page)
             if current is None:
-                ManPage.objects.create(
-                    version=version,
-                    name=page.name,
-                    section=page.section,
-                    roff_source=page.roff,
-                    rendered_html=rendered_html,
+                to_create.append(
+                    ManPage(
+                        version=version,
+                        name=page.name,
+                        section=page.section,
+                        roff_source=page.roff,
+                        rendered_html=rendered_html,
+                    )
                 )
             else:
                 current.roff_source = page.roff
                 current.rendered_html = rendered_html
-                current.save(update_fields=['roff_source', 'rendered_html'])
-            changed = True
+                to_update.append(current)
 
+        if to_create:
+            ManPage.objects.bulk_create(to_create)
+        if to_update:
+            ManPage.objects.bulk_update(to_update, ['roff_source', 'rendered_html'])
+
+        changed = bool(removed_keys or to_create or to_update)
         return {name for name, _ in incoming}, changed
 
     def _render_manpage(self, package: Package, version: Version, page: ManPagePayload) -> str:

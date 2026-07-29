@@ -24,7 +24,9 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
 import pytest
+from django.db import connection
 from django.db.utils import DataError
+from django.test.utils import CaptureQueriesContext
 
 from ilifu_catalog.software.ingest import (
     Clock,
@@ -594,6 +596,39 @@ def test_should_remove_a_man_page_when_the_snapshot_dropped_one() -> None:
     assert (report.added, report.updated, report.removed) == (0, 1, 0)
     assert list(ManPage.objects.values_list('name', flat=True)) == ['samtools']
     assert 'man pages' in ChangeEvent.objects.get(kind=ChangeEventKind.UPDATED).target_description
+
+
+def test_should_batch_man_page_writes_rather_than_scale_queries_with_page_count() -> None:
+    """Ingesting twenty pages must not cost twenty times ingesting one.
+
+    Not a round-trip micro-optimisation. Every write to `software_manpage`
+    fires the trigger that rebuilds `Package.search_vector` by re-aggregating
+    the text of every man page of every version of the package (0004
+    migration), so a write per page made indexing a package quadratic in its
+    own documentation — on the hottest path in the system. This pins the
+    batching that keeps it linear; the statement-level trigger is the other
+    half, and only both together are worth anything.
+    """
+    pages = [
+        ManPagePayload(name=f'tool{index}', section=1, roff=f'.TH TOOL{index} 1\n')
+        for index in range(20)
+    ]
+
+    def _snapshot(name: str, *carried: ManPagePayload) -> list[PackagePayload]:
+        # Distinct package names per root: `(package, version)` is unique
+        # catalogue-wide, so reusing one name would have the second root's
+        # version refused outright and this test would measure nothing.
+        return [_package(name=name, versions=[_module_version(name=name, manpages=list(carried))])]
+
+    with CaptureQueriesContext(connection) as single:
+        _apply(_scan_root(path='/software/one'), _snapshot('one-page-tool', pages[0]))
+    with CaptureQueriesContext(connection) as twenty:
+        _apply(_scan_root(path='/software/many'), _snapshot('many-page-tool', *pages))
+
+    # Twenty times the pages, and the query count barely moves — the
+    # difference is bounded by the handful of statements the batch itself
+    # needs, not by the number of pages in it.
+    assert len(twenty) <= len(single) + 2
 
 
 def test_should_rerender_a_man_page_when_its_roff_source_changed() -> None:

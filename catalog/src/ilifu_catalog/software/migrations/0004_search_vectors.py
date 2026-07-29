@@ -24,9 +24,12 @@ only, weight A).
 built-in `tsvector_update_trigger` helper. `Package.search_vector` also
 depends on `ManPage` rows two joins away (manpage -> version -> package), so
 it needs a real function: `software_refresh_package_search_vector` recomputes
-one package's vector from scratch, called by a trigger on `software_package`
-itself (name/blurb changes) and by a trigger on `software_manpage` (insert,
-update, delete — resolving the affected package via the man page's version).
+one package's vector from scratch, called by a row-level trigger on
+`software_package` itself (name/blurb changes) and by *statement*-level
+triggers on `software_manpage` (insert, update, delete — resolving the
+affected packages from the statement's transition table). The row/statement
+asymmetry is deliberate and load-bearing; see the comment above
+`_CREATE_MANPAGE_TRIGGER_FUNCTIONS`.
 
 Man page text is indexed from `rendered_html` with tags stripped by a plain
 regex, falling back to the raw `roff_source` when rendering has failed (empty
@@ -107,28 +110,61 @@ AFTER INSERT OR UPDATE OF name, blurb ON software_package
 FOR EACH ROW EXECUTE FUNCTION software_package_search_vector_trigger();
 """
 
-_CREATE_MANPAGE_TRIGGER_FUNCTION = """
-CREATE OR REPLACE FUNCTION software_manpage_search_vector_trigger() RETURNS trigger AS $$
-DECLARE
-    affected_package_id bigint;
+# Statement-level, not row-level, and this is the whole point of the pair of
+# functions below. `software_refresh_package_search_vector` recomputes a
+# package's vector from *every* man page of *every* one of its versions, so its
+# cost scales with the package, not with the row that triggered it. Fired per
+# row while ingest wrote man pages one at a time, indexing a package cost
+# O(pages^2) document reads. Fired per statement — against ingest's batched
+# insert/update/delete (see `ingest.py`'s `_sync_manpages`) — it collapses to
+# one refresh per affected package per statement.
+#
+# Two functions rather than one because Postgres allows a transition table
+# only on a single-event trigger, and names OLD TABLE / NEW TABLE separately.
+# The UPDATE trigger reads NEW TABLE alone: `ManPage.version_id` is never
+# reassigned (a page belongs to the version it was scanned from for life), so
+# the old and new rows always resolve to the same package.
+_CREATE_MANPAGE_TRIGGER_FUNCTIONS = """
+CREATE OR REPLACE FUNCTION software_manpage_search_vector_inserted() RETURNS trigger AS $$
 BEGIN
-    SELECT v.package_id INTO affected_package_id
-    FROM software_version v
-    WHERE v.id = COALESCE(NEW.version_id, OLD.version_id);
+    PERFORM software_refresh_package_search_vector(package_id)
+    FROM (
+        SELECT DISTINCT v.package_id
+        FROM new_manpages n
+        JOIN software_version v ON v.id = n.version_id
+    ) AS affected;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
 
-    IF affected_package_id IS NOT NULL THEN
-        PERFORM software_refresh_package_search_vector(affected_package_id);
-    END IF;
-
+CREATE OR REPLACE FUNCTION software_manpage_search_vector_deleted() RETURNS trigger AS $$
+BEGIN
+    PERFORM software_refresh_package_search_vector(package_id)
+    FROM (
+        SELECT DISTINCT v.package_id
+        FROM old_manpages o
+        JOIN software_version v ON v.id = o.version_id
+    ) AS affected;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
 """
 
-_CREATE_MANPAGE_TRIGGER = """
-CREATE TRIGGER manpage_search_vector_trigger
-AFTER INSERT OR UPDATE OR DELETE ON software_manpage
-FOR EACH ROW EXECUTE FUNCTION software_manpage_search_vector_trigger();
+_CREATE_MANPAGE_TRIGGERS = """
+CREATE TRIGGER manpage_search_vector_insert_trigger
+AFTER INSERT ON software_manpage
+REFERENCING NEW TABLE AS new_manpages
+FOR EACH STATEMENT EXECUTE FUNCTION software_manpage_search_vector_inserted();
+
+CREATE TRIGGER manpage_search_vector_update_trigger
+AFTER UPDATE ON software_manpage
+REFERENCING NEW TABLE AS new_manpages
+FOR EACH STATEMENT EXECUTE FUNCTION software_manpage_search_vector_inserted();
+
+CREATE TRIGGER manpage_search_vector_delete_trigger
+AFTER DELETE ON software_manpage
+REFERENCING OLD TABLE AS old_manpages
+FOR EACH STATEMENT EXECUTE FUNCTION software_manpage_search_vector_deleted();
 """
 
 _CREATE_BINARY_TRIGGER = """
@@ -166,8 +202,8 @@ _FORWARD_SQL = '\n'.join(
         _CREATE_PACKAGE_VECTOR_FUNCTION,
         _CREATE_PACKAGE_ROW_TRIGGER_FUNCTION,
         _CREATE_PACKAGE_TRIGGER,
-        _CREATE_MANPAGE_TRIGGER_FUNCTION,
-        _CREATE_MANPAGE_TRIGGER,
+        _CREATE_MANPAGE_TRIGGER_FUNCTIONS,
+        _CREATE_MANPAGE_TRIGGERS,
         _CREATE_BINARY_TRIGGER,
         _BACKFILL_PACKAGE_VECTORS,
         _BACKFILL_BINARY_VECTORS,
@@ -180,8 +216,11 @@ _REVERSE_SQL = """
 DROP INDEX IF EXISTS bin_name_lower_trgm_gin;
 DROP INDEX IF EXISTS pkg_name_lower_trgm_gin;
 DROP TRIGGER IF EXISTS binary_search_vector_trigger ON software_binary;
-DROP TRIGGER IF EXISTS manpage_search_vector_trigger ON software_manpage;
-DROP FUNCTION IF EXISTS software_manpage_search_vector_trigger();
+DROP TRIGGER IF EXISTS manpage_search_vector_delete_trigger ON software_manpage;
+DROP TRIGGER IF EXISTS manpage_search_vector_update_trigger ON software_manpage;
+DROP TRIGGER IF EXISTS manpage_search_vector_insert_trigger ON software_manpage;
+DROP FUNCTION IF EXISTS software_manpage_search_vector_deleted();
+DROP FUNCTION IF EXISTS software_manpage_search_vector_inserted();
 DROP TRIGGER IF EXISTS package_search_vector_trigger ON software_package;
 DROP FUNCTION IF EXISTS software_package_search_vector_trigger();
 DROP FUNCTION IF EXISTS software_refresh_package_search_vector(bigint);
