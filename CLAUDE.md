@@ -83,9 +83,9 @@ Run `pre-commit`, not `djlint`, before claiming a template is clean.
 
 ## Current state
 
-All six milestones are complete: the uv workspace and Compose stack, the domain model with
-chunked snapshot ingest and the cluster collector, and all four screens (public list,
-catalog, request form, admin). See the README's status table.
+Everything is built: the uv workspace and Compose stack, the domain model with chunked
+snapshot ingest and the cluster collector, and all four screens (public list, catalog,
+request form, admin).
 
 This is a **working implementation, not a finished product.** The known gaps, ranked, are
 listed under "Open" in the README — read that list before concluding something is missing by

@@ -11,23 +11,6 @@ Signed-in users get search, version detail, man pages and a software-request for
 visitors get a names-only public list. Administrators configure which filesystem roots are
 scanned.
 
-## Status
-
-| Milestone | Scope | State |
-|---|---|---|
-| **M0** | uv workspace, Docker Compose stack, pre-commit, CI/CD, Django skeleton | ✅ complete |
-| **M1** | Domain models, snapshot contract, ingest API, diff engine, collector | ✅ complete |
-| **M2** | Public list (anonymous, nightly regenerated) | ✅ complete |
-| **M3** | Catalog browse + search | ✅ complete |
-| **M4** | Version detail — man pages, binaries, environment, provenance | ✅ complete |
-| **M5** | Software request form | ✅ complete |
-| **M6** | Admin — scan roots, watcher status, request queue | ✅ complete |
-
-All four screens of the handoff design are built. The one deliberate gap is a
-**theme control**: three themes ship and every authenticated screen honours
-`accounts.UserProfile.theme`, but nothing in the UI lets a user set it yet —
-the handoff calls the theme "a user preference" and never designs the control.
-
 ## Architecture
 
 The central constraint: **the application runs in Docker, but the data lives on cluster
