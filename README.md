@@ -75,7 +75,71 @@ curl localhost/healthz        # {"status": "ok"}
 
 Six services come up: `caddy`, `web`, `worker`, `beat`, `db`, `redis`. Caddy serves plain
 HTTP on `:80` in development; setting `SITE_ADDRESS` to a real hostname makes it provision
-TLS automatically, with no other change.
+TLS automatically, with no other change. Migrations run themselves on startup — the
+entrypoint waits for Postgres and applies them under an advisory lock, so `web`, `worker`
+and `beat` starting together cannot race.
+
+## First run
+
+`docker compose up -d` gives you a working application and an **empty catalogue**. Four steps
+fill it. Nothing seeds or bootstraps them for you, and the token step has no management
+command, so the whole loop is written out here.
+
+**1. Sign in.** Open <http://localhost/software> — anonymously that is the public list — and
+press *Sign in*. In development the OIDC provider is `ilifu_catalog.devauth`, a fake
+in-process issuer that offers two fixture identities: a plain researcher, and one in
+`ilifu-software-admin`. Pick the admin. (devauth is mounted only when `DEBUG` is on, and
+`settings.prod` hardcodes `DEBUG = False`, so it cannot exist in production. Against real
+Keycloak this step is an ordinary redirect and the fixture picker never appears.)
+
+**2. Register a scan root** at <http://localhost/admin/software/scan> — the path the
+collector will scan, and whether it holds lmod modules or `.sif` images. Nothing can be
+ingested for a root the server has not been told about.
+
+**3. Issue a collector token** and scope it to that root. The plaintext is returned once and
+never stored; only its SHA-256 is persisted, so there is no way to recover it later.
+
+```bash
+docker compose exec -T web python manage.py shell -c \
+  "from ilifu_catalog.software.models import CollectorToken, ScanRoot; \
+   token, raw = CollectorToken.issue(name='login1'); \
+   token.allowed_roots.set(ScanRoot.objects.filter(path='/software/modules')); \
+   print(raw)"
+```
+
+The scoping is enforced on all three ingest endpoints, not just the first — a token cannot
+write into, or complete, a snapshot for a root it does not own, even if it learns that
+snapshot's id. A token scoped to nothing can ingest nothing.
+
+**4. Scan.** On a cluster login node — not in the container, which cannot see cluster
+storage:
+
+```bash
+uv tool install ./collector
+export ILIFU_COLLECTOR_TOKEN=<the token from step 3>
+ilifu-collector scan --root /software/modules --kind module \
+  --api-base-url https://catalog.ilifu.ac.za
+ilifu-collector watch --root /software/modules --kind module \
+  --api-base-url https://catalog.ilifu.ac.za    # debounced rescan on change
+```
+
+`--api-base-url` is the **site root**, not the API prefix — the client appends
+`/api/ingest/...` itself. Passing `.../api` produces 404s on every request.
+
+The collector uploads a full snapshot in batches and prints `snapshot <id> accepted`.
+*Accepted* is all `/complete` can honestly say: the server stages the snapshot and enqueues
+the diff, which the `worker` container applies off the request cycle — a ~1400-package root
+must never be diffed on a request. So `scan` returning does not mean the catalogue has
+changed yet. Watch the worker, or reload the screen a moment later.
+
+To try the pipeline without a cluster, point `--root` at a directory laid out the way the
+collector expects: `<root>/<name>/<version>.lua` for modules, `<root>/<name>/<version>.sif`
+for containers.
+
+> **When editing anything the worker runs, rebuild.** `compose.yaml` bind-mounts the source
+> into `web` only, so `worker` and `beat` keep running the image as last built. Use
+> `docker compose up -d --build` after touching tasks, ingest or models — otherwise the
+> screens show your changes and the background work silently does not.
 
 ## Development
 
@@ -95,9 +159,17 @@ dependencies of its own, so a bare `uv sync` installs nothing at all.
 
 **Coverage is gated twice in CI.** The project as a whole must stay above 95%. A second,
 narrower gate requires **100%** on the modules where a bug is silent rather than loud — the
-ingest diff engine, the man renderer, the category mapper, the OIDC claim mapping, and the
-collector's parsers. Reaching that number with assertion-free tests defeats the point; the
-gate exists to make those modules trustworthy, not to produce a badge.
+ingest diff engine, the man renderer, search, the category mapper, the OIDC claim mapping,
+and the collector's two parsers (`ingest.py`, `manpages.py`, `search.py`, `categories.py`,
+`claims.py`, `modules.py`, `containers.py`). Reaching that number with assertion-free tests
+defeats the point; the gate exists to make those modules trustworthy, not to produce a badge.
+
+The suite needs a real Postgres — SQLite cannot run the FTS or trigram code — and
+`settings/test.py` deliberately hardcodes `localhost:5432` so an exported `DATABASE_URL`
+cannot change what mypy and the tests see. On a machine whose own Postgres already owns that
+port, run the suite in containers instead; `CLAUDE.md` has the exact incantation. Install
+`mandoc` too: without it the man renderer's one real-subprocess test skips, and the renderer
+is then only ever tested against a fake.
 
 ## Repository layout
 
@@ -117,22 +189,60 @@ design_handoff_ilifu_software_catalog/
 Install the collector on a cluster node with `uv tool install ./collector`; it pulls in
 almost nothing.
 
+Inside `catalog/src/ilifu_catalog/`, four Django apps and the modules worth knowing by name:
+
+```
+software/     the domain. models, the ingest API (api.py) and its staging
+              (snapshots.py), the diff engine (ingest.py), search, category
+              rules, the man renderer, Celery tasks, and one view module per
+              screen (views_catalog / views_public / views_admin / views_manpage)
+accounts/     OIDC backend and claim mapping (claims.py — the admin gate),
+              UserProfile (theme)
+requests_app/ the software request form and its licence gating
+devauth/      fake in-process OIDC issuer. DEBUG-only, twice guarded, never prod
+settings/     base.py holds the typed Settings model; dev/prod/test build on it
+templates/    server-rendered screens; partials/ are the htmx fragment targets
+static/       CSS (tokens.css is the theme table), vendored htmx + Alpine,
+              self-hosted fonts — nothing loads from an external origin
+```
+
 ## Configuration
 
-One set of variable names, read identically by Compose, Django settings and CI. See
-`.env.example` for the annotated list.
+One set of variable names, read identically by Compose, Django settings and CI. They are a
+typed pydantic-settings model (`settings/base.py::Settings`), not scattered `os.environ`
+reads, so a malformed value fails at startup rather than at first use. See `.env.example`
+for the annotated list.
 
-| Variable | Purpose |
-|---|---|
-| `DJANGO_SETTINGS_MODULE` | `…settings.dev` / `.prod` / `.test` |
-| `DJANGO_SECRET_KEY` | Django secret; generate a fresh one per deployment |
-| `DJANGO_DEBUG` | `1` or `0` |
-| `DJANGO_ALLOWED_HOSTS` | comma-separated hostnames |
-| `DATABASE_URL` | Postgres connection string |
-| `REDIS_URL` | Django cache and sessions |
-| `CELERY_BROKER_URL` | Celery broker — a separate logical Redis database |
-| `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod |
-| `SUPPORT_EMAIL` | shown to users; receives software requests |
+Every variable has a development default, which is why the stack runs on a fresh clone.
+**Production removes the defaults that must not be shared** — `ProductionSettings` makes the
+secret key, the allowed hosts and all six OIDC fields required, so a deployment that omits
+one fails to boot rather than quietly running on a placeholder.
+
+| Variable | Purpose | Required in prod |
+|---|---|---|
+| `DJANGO_SETTINGS_MODULE` | `…settings.dev` / `.prod` / `.test` | pinned by Compose |
+| `DJANGO_SECRET_KEY` | Django secret; generate a fresh one per deployment | **yes** |
+| `DJANGO_DEBUG` | `1` or `0` — ignored by `settings.prod`, which hardcodes `False` | no |
+| `DJANGO_ALLOWED_HOSTS` | comma-separated hostnames | **yes** |
+| `POSTGRES_USER` / `_PASSWORD` / `_DB` | what the `db` container initialises Postgres with, on first boot of an empty volume only | yes |
+| `DATABASE_URL` | Postgres connection string; nothing checks it agrees with the three above | yes |
+| `REDIS_URL` | Django cache and sessions | yes |
+| `CELERY_BROKER_URL` | Celery broker — its own logical Redis database | yes |
+| `INGEST_REDIS_URL` | staged ingest snapshots — a third logical database, so a cache flush cannot discard an upload in flight | yes |
+| `REDIS_MAXMEMORY` | ceiling for the Redis container; sized to hold a full staged snapshot alongside the cache | no |
+| `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod | yes |
+| `SUPPORT_EMAIL` | shown to users; receives software requests | no |
+| `OIDC_RP_CLIENT_ID` / `_SECRET` | Keycloak client credentials | **yes** |
+| `OIDC_OP_AUTHORIZATION_ENDPOINT` | front-channel: the browser is redirected here | **yes** |
+| `OIDC_OP_TOKEN_ENDPOINT` | back-channel: fetched by the app server | **yes** |
+| `OIDC_OP_USER_ENDPOINT` | back-channel | **yes** |
+| `OIDC_OP_JWKS_ENDPOINT` | back-channel | **yes** |
+| `IMAGE_REGISTRY` / `IMAGE_TAG` | deploy host only — which image `compose.prod.yaml` pulls. CI exports both | no |
+
+The front-channel/back-channel split matters only against the development issuer, where the
+two sides see different origins (the browser reaches Caddy on `:80`; the app server reaches
+itself on `localhost:8000`). Against real Keycloak all four URLs are externally reachable
+and the distinction disappears.
 
 `compose.prod.yaml` pins `settings.prod` per service, so a stale `.env` cannot boot the
 production stack in debug mode.
