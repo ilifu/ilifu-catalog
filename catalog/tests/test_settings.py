@@ -5,6 +5,8 @@ which is the path compose and CI actually exercise — and the path that a test
 constructing `Settings(...)` with explicit keyword arguments never touches.
 """
 
+from urllib.parse import urlsplit
+
 import pytest
 
 from ilifu_catalog.settings.base import Settings, django_settings_from
@@ -104,3 +106,53 @@ def test_should_pass_djangos_own_system_checks_with_no_errors() -> None:
     errors = [issue for issue in run_checks() if isinstance(issue, Error)]
 
     assert errors == [], '\n'.join(str(error) for error in errors)
+
+
+def test_should_point_back_channel_oidc_endpoints_at_the_app_itself_by_default() -> None:
+    """The token/userinfo/jwks endpoints are fetched by Django, not by the browser.
+
+    Only the authorization endpoint is front-channel: the browser follows a
+    redirect to it, so it must carry the origin the *user* types. The other
+    three are back-channel — `mozilla_django_oidc` calls them with `requests`
+    from inside the app server, where the browser-facing origin is Caddy on
+    port 80 in a different container and simply refuses the connection.
+
+    Getting this wrong produces a login that reaches the identity provider,
+    renders its picker, redirects back with a valid code, and only then 500s on
+    the callback — which is exactly what shipped, because every auth test uses
+    Django's test client and never makes a real back-channel request.
+    """
+    settings = Settings()
+
+    front_channel = urlsplit(settings.oidc_op_authorization_endpoint)
+    assert front_channel.netloc == 'localhost', (
+        'the browser must be redirected to the origin the user typed'
+    )
+
+    for endpoint in (
+        settings.oidc_op_token_endpoint,
+        settings.oidc_op_user_endpoint,
+        settings.oidc_op_jwks_endpoint,
+    ):
+        back_channel = urlsplit(endpoint)
+        assert back_channel.port is not None, (
+            f'{endpoint} has no explicit port, so it resolves to the proxy on :80 '
+            f'which the app server cannot reach from inside its own container'
+        )
+        assert back_channel.netloc != front_channel.netloc
+
+
+@pytest.mark.parametrize('setting_name', ['LOGIN_REDIRECT_URL', 'LOGOUT_REDIRECT_URL'])
+def test_should_resolve_the_post_auth_redirect_targets_to_a_real_view(setting_name: str) -> None:
+    """Signing in must not land the user on a 404.
+
+    Nothing is mounted at '/', so a redirect target of '/' means a successful
+    login ends on a Not Found page — the first thing a new user sees. No test
+    caught it because they all assert the callback returns 302 and never follow
+    where it points.
+    """
+    from django.urls import resolve
+
+    target = django_settings_from(Settings())[setting_name]
+
+    resolve(target)  # raises Resolver404 if nothing is mounted there

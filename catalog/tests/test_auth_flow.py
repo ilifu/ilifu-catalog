@@ -301,7 +301,11 @@ def test_should_run_a_full_devauth_login_and_sync_the_admin_group(
         callback_response = client.get(authorize_submit.url)
 
     assert callback_response.status_code == 302
-    assert callback_response.url == '/'
+    # Follow it rather than pinning the literal. This assertion previously read
+    # `== '/'`, which is a 404 — the test proved login redirects somewhere and
+    # never that the somewhere exists, so it locked in a broken landing page.
+    landing = client.get(callback_response.url)
+    assert landing.status_code == 200
 
     user = get_user_model().objects.get(username=ADMIN_USER.key)
     assert user.email == ADMIN_USER.email

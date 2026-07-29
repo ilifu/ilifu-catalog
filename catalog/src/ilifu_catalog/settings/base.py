@@ -65,10 +65,18 @@ class Settings(BaseSettings):
     # pointed at a fake issuer or a shared placeholder client secret.
     oidc_rp_client_id: str = 'ilifu-catalog-dev'
     oidc_rp_client_secret: str = 'dev-client-secret-not-for-production'
+    # NOTE: the authorization endpoint is FRONT-CHANNEL — the browser follows a redirect
+    # to it, so it must carry the origin the user typed. The other three are BACK-CHANNEL:
+    # mozilla_django_oidc fetches them with `requests` from inside the app server, where
+    # the browser-facing origin is Caddy on :80 in a different container and refuses the
+    # connection. localhost:8000 is the app talking to itself, which also holds when
+    # someone runs `manage.py runserver` directly instead of through compose.
+    # Against real Keycloak all four are externally reachable and this distinction
+    # disappears — it only bites the in-process dev issuer.
     oidc_op_authorization_endpoint: str = 'http://localhost/dev-oidc/authorize'
-    oidc_op_token_endpoint: str = 'http://localhost/dev-oidc/token'
-    oidc_op_user_endpoint: str = 'http://localhost/dev-oidc/userinfo'
-    oidc_op_jwks_endpoint: str = 'http://localhost/dev-oidc/jwks'
+    oidc_op_token_endpoint: str = 'http://localhost:8000/dev-oidc/token'
+    oidc_op_user_endpoint: str = 'http://localhost:8000/dev-oidc/userinfo'
+    oidc_op_jwks_endpoint: str = 'http://localhost:8000/dev-oidc/jwks'
 
     @field_validator('django_allowed_hosts')
     @classmethod
@@ -199,8 +207,12 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         # Reversed by name (`oidc_authentication_init`), not by path — see
         # `accounts/urls.py` for why that name resolves unnamespaced.
         'LOGIN_URL': 'oidc_authentication_init',
-        'LOGIN_REDIRECT_URL': '/',
-        'LOGOUT_REDIRECT_URL': '/',
+        # NOTE: '/software' rather than '/'. Nothing is mounted at the root, so the
+        # previous default landed every successful login on a 404. /software is the
+        # right destination anyway: it serves the catalog to a signed-in user and the
+        # public list to an anonymous one, so it is correct for both directions.
+        'LOGIN_REDIRECT_URL': '/software',
+        'LOGOUT_REDIRECT_URL': '/software',
         'OIDC_RP_CLIENT_ID': settings.oidc_rp_client_id,
         'OIDC_RP_CLIENT_SECRET': settings.oidc_rp_client_secret,
         'OIDC_RP_SIGN_ALGO': 'RS256',
