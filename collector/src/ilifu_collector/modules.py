@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Final
 
+from ilifu_collector.libraries import scan_libraries
 from ilifu_collector.lmod import LmodQueryError, LmodRuntime, ModuleRecord
 from ilifu_collector.manpage_naming import parse_manpage_filename
 from ilifu_contracts.snapshot import BinaryPayload, ManPagePayload, PackagePayload, VersionPayload
@@ -128,12 +129,14 @@ def _scan_module(root: Path, record: ModuleRecord, lmod: LmodRuntime) -> Version
 
     env: dict[str, list[str]] = dict(parsed.path_lists)
     env.update({name: [value] for name, value in parsed.single_values.items()})
+    prefix = _derive_prefix(path_dirs, record)
 
     return VersionPayload(
         version=record.version,
-        prefix=_derive_prefix(path_dirs, record),
+        prefix=prefix,
         modulefile=record.modulefile,
         env=env,
+        libraries=scan_libraries(Path(prefix)),
         binaries=[
             binary for directory in path_dirs for binary in _find_executables(Path(directory))
         ],

@@ -154,23 +154,64 @@ def test_should_fall_back_to_the_modulefile_directory_when_nothing_is_put_on_pat
     assert packages[0].versions[0].prefix == str(root / 'blast')
 
 
-def test_should_yield_no_binaries_when_path_points_at_a_container_wrapper_directory(
+def test_should_inventory_the_wrappers_but_no_libraries_for_a_container_wrapper_module(
     tmp_path: Path,
 ) -> None:
-    """A wrapper module is not an error, it just has nothing to inventory.
+    """A wrapper module is not an error, it just has less to inventory.
 
-    Several real 'modules' are shell scripts that invoke a `.sif`. Their PATH
-    entry is a directory of wrappers, so the derived prefix is that directory
-    — correctly not an install prefix — and the scan finds no executables
-    under a path that does not exist locally.
+    Several real 'modules' — RStudio, python-ml — are shell scripts that
+    invoke a `.sif`. Their PATH entry is a directory of wrappers, so those
+    wrappers are genuinely the executables the module puts on PATH and are
+    reported as such; but the derived prefix is that wrapper directory, which
+    is correctly not an install prefix, so no library tree is found under it.
+    Whatever R libraries live inside the image stay invisible until container
+    roots are scanned for them, which is a separate piece of work.
     """
     root = _root(tmp_path)
-    shown = 'prepend_path("PATH","/software/bio/containers/RStudio/2026.07.0-139-R4.6.1")'
-    runtime = _runtime(root, {'R/RStudio2026.07.0-139-R4.6.1': shown})
+    wrapper_dir = tmp_path / 'containers' / 'RStudio' / '2026.07.0-139-R4.6.1'
+    _make_executable(wrapper_dir / 'R')
+    _make_executable(wrapper_dir / 'Rscript')
+    runtime = _runtime(root, {'R/RStudio2026.07': f'prepend_path("PATH","{wrapper_dir}")'})
 
     packages = scan_module_root(root, runtime)
 
-    assert packages[0].versions[0].binaries == []
+    version = packages[0].versions[0]
+    assert [binary.name for binary in version.binaries] == ['R', 'Rscript']
+    assert version.prefix == str(wrapper_dir)
+    assert version.libraries == []
+
+
+def test_should_read_the_libraries_installed_under_the_derived_prefix(tmp_path: Path) -> None:
+    """The prefix fix and the library scan are one feature, joined here.
+
+    Deriving the prefix from PATH is what makes this reachable at all: the
+    old fallback pointed at the modulefile's own directory, under which no
+    install tree has ever existed.
+    """
+    root = _root(tmp_path)
+    prefix = tmp_path / 'software' / 'R' / '4.4.1'
+    (prefix / 'lib' / 'R' / 'library' / 'dplyr').mkdir(parents=True)
+    (prefix / 'lib' / 'R' / 'library' / 'dplyr' / 'DESCRIPTION').write_text(
+        'Package: dplyr\nVersion: 1.1.4\n'
+    )
+    runtime = _runtime(root, {'R/4.4.1': f'prepend_path("PATH","{prefix}/bin")'})
+
+    packages = scan_module_root(root, runtime)
+
+    version = packages[0].versions[0]
+    assert version.prefix == str(prefix)
+    assert [(lib.ecosystem, lib.name, lib.version) for lib in version.libraries] == [
+        ('r', 'dplyr', '1.1.4')
+    ]
+
+
+def test_should_carry_no_libraries_when_the_prefix_holds_no_library_tree(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    runtime = _runtime(root, {'blast/2.15.0': 'prepend_path("PATH","/software/blast/bin")'})
+
+    packages = scan_module_root(root, runtime)
+
+    assert packages[0].versions[0].libraries == []
 
 
 def test_should_read_setenv_lines_into_env(tmp_path: Path) -> None:
