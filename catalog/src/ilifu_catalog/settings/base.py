@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     ingest_redis_url: str = 'redis://redis:6379/2'
     site_address: str = ':80'
     support_email: str = 'support@ilifu.ac.za'
+    # Django's own default is 2.5 MB, which a real ingest batch exceeds many
+    # times over: a batch carries whole man pages as raw roff, and `openmpi`
+    # alone ships ~16 MB across its four installed versions. Above the limit
+    # `request.body` raises RequestDataTooBig, and `collector.client` treats
+    # the resulting 4xx as "refused, do not retry" — so the whole scan dies on
+    # one package. Lowering the collector's batch size cannot help, because a
+    # batch cannot be smaller than a single package.
+    data_upload_max_memory_size: int = 64 * 1024 * 1024
 
     # OIDC (Keycloak in production; `ilifu_catalog.devauth` in development —
     # see its module docstring). Defaults point at devauth's own routes, so
@@ -138,6 +146,7 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'ALLOWED_HOSTS': settings.allowed_hosts,
         'SUPPORT_EMAIL': settings.support_email,
         'SITE_ADDRESS': settings.site_address,
+        'DATA_UPLOAD_MAX_MEMORY_SIZE': settings.data_upload_max_memory_size,
         'ROOT_URLCONF': 'ilifu_catalog.urls',
         'WSGI_APPLICATION': 'ilifu_catalog.wsgi.application',
         'ASGI_APPLICATION': 'ilifu_catalog.asgi.application',

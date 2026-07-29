@@ -213,6 +213,7 @@ one fails to boot rather than quietly running on a placeholder.
 | `CELERY_BROKER_URL` | Celery broker — its own logical Redis database | yes |
 | `INGEST_REDIS_URL` | staged ingest snapshots — a third logical database, so a cache flush cannot discard an upload in flight | yes |
 | `REDIS_MAXMEMORY` | ceiling for the Redis container; sized to hold a full staged snapshot alongside the cache | no |
+| `DATA_UPLOAD_MAX_MEMORY_SIZE` | largest request body Django will read. Django's 2.5 MB default is far below one ingest batch — see `.env.example` | no |
 | `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod | yes |
 | `SUPPORT_EMAIL` | shown to users; receives software requests | no |
 | `OIDC_RP_CLIENT_ID` / `_SECRET` | Keycloak client credentials | **yes** |
