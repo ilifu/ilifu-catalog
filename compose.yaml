@@ -58,15 +58,27 @@ services:
 
   db:
     image: postgres:17-alpine
+    # Interpolated, not hardcoded. These were literals, which meant a
+    # production host had no supported way to set a real password at all —
+    # compose.prod.yaml overrides the application services but not this one,
+    # so every deployment ran Postgres as ilifu/ilifu whatever its .env said.
+    # Defaults keep `docker compose up` working on a fresh clone with no .env,
+    # matching how SITE_ADDRESS is handled below. Set all three in the .env on
+    # a real host, and keep DATABASE_URL in step with them — the app reads the
+    # URL, this service reads these three, and nothing checks that they agree.
     environment:
-      # Must match the credentials baked into DATABASE_URL in .env.example.
-      POSTGRES_USER: ilifu
-      POSTGRES_PASSWORD: ilifu
-      POSTGRES_DB: ilifu_catalog
+      POSTGRES_USER: ${POSTGRES_USER:-ilifu}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ilifu}
+      POSTGRES_DB: ${POSTGRES_DB:-ilifu_catalog}
+    # No `env_file:` here on purpose. Compose already reads ./.env for the
+    # interpolation above; adding the file as well would additionally inject
+    # every application variable it holds — DJANGO_SECRET_KEY included — into
+    # a container that has no use for any of them.
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ilifu -d ilifu_catalog"]
+      test:
+        ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -74,6 +86,24 @@ services:
 
   redis:
     image: redis:7-alpine
+    # An explicit memory ceiling and eviction policy, rather than Redis'
+    # default of "grow until the host kills me". This instance holds the
+    # application cache, sessions and staged ingest snapshots, and a snapshot
+    # in flight is much larger than everything else combined — so unbounded is
+    # not a stable resting state, it is an OOM waiting for the first full
+    # scan. `allkeys-lru` is safe here specifically because nothing on this
+    # instance is the sole record of anything: sessions are `cached_db` (see
+    # settings/base.py) and a discarded staged snapshot is reported at ERROR
+    # and re-uploaded by the next scan.
+    command:
+      [
+        "redis-server",
+        "--maxmemory",
+        "${REDIS_MAXMEMORY:-1gb}",
+        "--maxmemory-policy",
+        "allkeys-lru",
+      ]
+    # No `env_file:` — see the note on the `db` service above.
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

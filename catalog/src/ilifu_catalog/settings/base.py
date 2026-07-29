@@ -54,6 +54,14 @@ class Settings(BaseSettings):
     database_url: str = 'postgresql://ilifu:ilifu@db:5432/ilifu_catalog'
     redis_url: str = 'redis://redis:6379/0'
     celery_broker_url: str = 'redis://redis:6379/1'
+    # Its own logical database, for the same reason the broker has one: a
+    # snapshot in flight is far larger than everything else this application
+    # caches put together (~1400 packages / ~4300 roff sources), and it is the
+    # one cached value whose loss is not self-correcting. Separating it means
+    # a flush of the application cache cannot discard an upload in progress,
+    # and the two can be moved to separate Redis instances without touching
+    # any code. See `software.snapshots`' module docstring.
+    ingest_redis_url: str = 'redis://redis:6379/2'
     site_address: str = ':80'
     support_email: str = 'support@ilifu.ac.za'
 
@@ -193,8 +201,29 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
                 'BACKEND': 'django.core.cache.backends.redis.RedisCache',
                 'LOCATION': settings.redis_url,
             },
+            # Must stay equal to `software.snapshots.INGEST_CACHE_ALIAS`,
+            # spelled as a literal rather than imported: a settings module
+            # importing an application module inverts the load order Django
+            # relies on. `test_settings.py` asserts the two agree, so a rename
+            # on either side fails the suite instead of silently sending
+            # staging back to the default cache.
+            'ingest': {
+                'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+                'LOCATION': settings.ingest_redis_url,
+            },
         },
-        'SESSION_ENGINE': 'django.contrib.sessions.backends.cache',
+        # NOTE: `cached_db`, not `cache`. Sessions were pure-cache, which made
+        # every signed-in user's session a Redis key with no copy anywhere
+        # else — so any event that cost Redis its keys signed the entire user
+        # base out: a restart (this deployment configures no persistence), an
+        # eviction under memory pressure, or an operator flushing the cache to
+        # clear a stale page. Ingest staging shares that instance and is
+        # measured in hundreds of megabytes, which makes memory pressure a
+        # routine consequence of a large scan rather than a rare accident.
+        # `cached_db` keeps the same read path — the cache still answers
+        # essentially every request — but the database is the record of truth,
+        # so cache loss costs a query rather than a login.
+        'SESSION_ENGINE': 'django.contrib.sessions.backends.cached_db',
         'SESSION_CACHE_ALIAS': 'default',
         'AUTHENTICATION_BACKENDS': [
             'ilifu_catalog.accounts.backends.IlifuOIDCAuthenticationBackend',

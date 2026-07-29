@@ -16,6 +16,7 @@ settings = Settings(
     database_url='postgresql://ilifu:ilifu@localhost:5432/ilifu_catalog_test',
     redis_url='redis://localhost:6379/0',
     celery_broker_url='redis://localhost:6379/1',
+    ingest_redis_url='redis://localhost:6379/2',
     site_address=':80',
     support_email='support@ilifu.ac.za',
 )
