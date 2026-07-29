@@ -42,9 +42,9 @@ from ilifu_catalog.software.models import (
 
 pytestmark = pytest.mark.django_db
 
-CATALOG_URL = '/software'
-RESULTS_URL = '/software/results'
-DETAIL_URL = '/software/detail'
+CATALOG_URL = '/'
+RESULTS_URL = '/results'
+DETAIL_URL = '/detail'
 LEFT_BODY_END_MARKER = '<!--/catalog-left-body-->'
 
 

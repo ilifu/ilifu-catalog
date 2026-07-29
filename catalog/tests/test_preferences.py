@@ -21,12 +21,12 @@ from ilifu_catalog.theming import DEFAULT_THEME
 
 pytestmark = pytest.mark.django_db
 
-PREFERENCES_URL = '/software/preferences'
+PREFERENCES_URL = '/preferences'
 
 #: Every screen carrying the signed-in header. Parametrised so a fourth one
 #: cannot appear without the control, the way the stored preference itself
 #: was once ignored by every screen at once.
-AUTHENTICATED_SCREENS = ['/software', '/software/request', '/admin/software/scan']
+AUTHENTICATED_SCREENS = ['/', '/request', '/admin/scan']
 
 
 def _squashed(markup: str) -> str:
@@ -56,7 +56,7 @@ class TestSetTheme:
     def test_should_store_the_theme_when_a_signed_in_user_chooses_one(
         self, client: Client, user: User
     ) -> None:
-        client.post(PREFERENCES_URL, {'theme': 'amber', 'next': '/software'})
+        client.post(PREFERENCES_URL, {'theme': 'amber', 'next': '/'})
 
         user.profile.refresh_from_db()
         assert user.profile.theme == 'amber'
@@ -65,15 +65,15 @@ class TestSetTheme:
         # The whole point of the control: the read path already worked, so
         # this is what makes the round trip real rather than a stored value
         # nothing renders.
-        client.post(PREFERENCES_URL, {'theme': 'idia', 'next': '/software'})
+        client.post(PREFERENCES_URL, {'theme': 'idia', 'next': '/'})
 
-        assert b'data-theme="idia"' in client.get('/software').content
+        assert b'data-theme="idia"' in client.get('/').content
 
     def test_should_return_to_the_page_the_choice_was_made_on(self, client: Client) -> None:
-        response = client.post(PREFERENCES_URL, {'theme': 'amber', 'next': '/software/request'})
+        response = client.post(PREFERENCES_URL, {'theme': 'amber', 'next': '/request'})
 
         assert response.status_code == 302
-        assert response.headers['Location'] == '/software/request'
+        assert response.headers['Location'] == '/request'
 
     def test_should_fall_back_to_the_catalog_when_no_return_page_is_given(
         self, client: Client
@@ -102,7 +102,7 @@ class TestSetTheme:
         # declares, so storing one would be a silent, permanent wrong render
         # for that user — `resolve_theme` guards the read path for the same
         # reason, and this guards the write path.
-        client.post(PREFERENCES_URL, {'theme': bad_theme, 'next': '/software'})
+        client.post(PREFERENCES_URL, {'theme': bad_theme, 'next': '/'})
 
         user.profile.refresh_from_db()
         assert user.profile.theme == DEFAULT_THEME
@@ -140,12 +140,12 @@ class TestHeaderControl:
         assert 'data-sign-out' in body
 
     def test_should_mark_the_active_theme_so_it_reads_as_chosen(self, client: Client) -> None:
-        client.post(PREFERENCES_URL, {'theme': 'idia', 'next': '/software'})
+        client.post(PREFERENCES_URL, {'theme': 'idia', 'next': '/'})
 
         # Whitespace-normalised: the two attributes are on one element but
         # the formatter is free to put them on separate lines, and that is
         # not what this test is about.
-        body = _squashed(client.get('/software').content.decode())
+        body = _squashed(client.get('/').content.decode())
 
         assert 'data-theme-choice="idia" aria-checked="true"' in body
         assert 'data-theme-choice="amber" aria-checked="false"' in body
@@ -153,9 +153,9 @@ class TestHeaderControl:
     def test_should_return_to_the_current_screen_after_choosing_a_theme(
         self, client: Client
     ) -> None:
-        body = client.get('/software/request').content.decode()
+        body = client.get('/request').content.decode()
 
-        assert 'value="/software/request"' in body
+        assert 'value="/request"' in body
 
     def test_should_not_offer_the_control_to_an_anonymous_visitor(self) -> None:
         """The public list has no user block, so it has nothing to hang this on.
@@ -163,7 +163,7 @@ class TestHeaderControl:
         It is also cached per theme for every visitor, so a per-visitor
         control there would be actively wrong.
         """
-        body = Client().get('/software').content.decode()
+        body = Client().get('/').content.decode()
 
         assert 'data-theme-choice' not in body
         assert 'data-sign-out' not in body
@@ -171,7 +171,7 @@ class TestHeaderControl:
     def test_should_sign_out_by_post_rather_than_by_a_link(self, client: Client) -> None:
         # Signing out changes state, so it must not be reachable by anything
         # that prefetches or crawls a GET.
-        body = client.get('/software').content.decode()
+        body = client.get('/').content.decode()
         squashed = _squashed(body)
         sign_out_block = squashed[: squashed.index('data-sign-out')]
 

@@ -39,12 +39,12 @@ reset can be forgotten, because there is no reset code.
 
 ## Where this screen is mounted
 
-`/software` is one route serving two audiences, and the M2 public list owns
+`/` is one route serving two audiences, and the M2 public list owns
 the dispatcher (`views_public.software_route`): it serves anonymous visitors
 itself and delegates to `catalog_list` below for signed-in ones. That name is
 the contract between the two milestones — this module exports it, that one
 resolves it lazily — so neither has to import the other. The two fragment
-routes under `/software/` are this screen's own.
+routes (`/results`, `/detail`) are this screen's own.
 
 ## How the pieces talk to each other
 
@@ -90,14 +90,14 @@ from ilifu_catalog.software.models import (
 )
 from ilifu_catalog.theming import account_menu_context, theme_for_request
 
-#: URL name of the shared `/software` route, mounted by the M2 public list
+#: URL name of the shared root route, mounted by the M2 public list
 #: (see the module docstring's "Where this screen is mounted"). Every
 #: canonical, pasteable URL this screen builds points at it.
 CATALOG_ROUTE: Final[str] = 'software_list'
 
 #: URL name of M5's request screen — the target of the header's
 #: `request software` link and of the empty state's `request it →` button.
-#: This was a literal `/software/request` with a TODO while that route was
+#: This was a literal path with a TODO while that route was
 #: unmounted; it exists now, so the path is resolved rather than repeated.
 REQUEST_FORM_ROUTE: Final[str] = 'software_request'
 
@@ -314,7 +314,7 @@ def catalog_list(request: HttpRequest) -> HttpResponse:
     """The whole screen, for a fresh load or a pasted URL.
 
     Named `catalog_list` because `views_public.software_route` resolves that
-    attribute by name to serve `/software` for a signed-in visitor. Still
+    attribute by name to serve `/` for a signed-in visitor. Still
     `login_required` in its own right: the gate belongs to the screen, not
     to whoever happens to be dispatching to it.
     """
@@ -501,7 +501,7 @@ def _params_for(state: CatalogState, **overrides: str) -> dict[str, str]:
     """The canonical query parameters for `state`, with `overrides` applied.
 
     Empty values are dropped, and a value equal to its default is treated as
-    empty — that is what keeps `/software` itself the URL of the unmodified
+    empty — that is what keeps `/` itself the URL of the unmodified
     screen, and what makes "omit the parameter" the way a link expresses a
     reset.
     """

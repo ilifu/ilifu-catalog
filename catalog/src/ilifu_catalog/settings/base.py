@@ -255,12 +255,12 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         # Reversed by name (`oidc_authentication_init`), not by path — see
         # `accounts/urls.py` for why that name resolves unnamespaced.
         'LOGIN_URL': 'oidc_authentication_init',
-        # NOTE: '/software' rather than '/'. Nothing is mounted at the root, so the
-        # previous default landed every successful login on a 404. /software is the
-        # right destination anyway: it serves the catalog to a signed-in user and the
-        # public list to an anonymous one, so it is correct for both directions.
-        'LOGIN_REDIRECT_URL': '/software',
-        'LOGOUT_REDIRECT_URL': '/software',
+        # The root serves the catalog to a signed-in user and the public list
+        # to an anonymous one, so it is the correct destination for both
+        # directions — a login lands on the catalogue, a logout on the public
+        # list, with no branch needed here.
+        'LOGIN_REDIRECT_URL': '/',
+        'LOGOUT_REDIRECT_URL': '/',
         'OIDC_RP_CLIENT_ID': settings.oidc_rp_client_id,
         'OIDC_RP_CLIENT_SECRET': settings.oidc_rp_client_secret,
         'OIDC_RP_SIGN_ALGO': 'RS256',

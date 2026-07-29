@@ -18,7 +18,7 @@ Every route that changes anything is additionally `require_POST`, *inside*
 the gate so the gate still answers first. That is not tidiness: Django's
 `CsrfViewMiddleware` exempts safe methods by design, so a mutating view
 that answers `GET` has no CSRF protection at all. Without it, an admin who
-merely loads a page carrying `<img src="…/admin/software/rules/7/delete">`
+merely loads a page carrying `<img src="…/admin/rules/7/delete">`
 silently deletes a mapping rule, re-queues every scan root, or kicks off a
 full recategorise, cross-site and with no token in sight.
 `test_admin_screen.py` walks `ADMIN_ROUTES` for this too, asserting that

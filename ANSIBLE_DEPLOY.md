@@ -163,10 +163,10 @@ done by hand. **None of these has a management command** — that is a known gap
 under "Open" in the README, not an omission here. `README.md` §"First run" has the full
 walkthrough; the shape is:
 
-1. **Sign in** at `/software` via OIDC. The first sign-in creates the Django user; admin
+1. **Sign in** at `/` via OIDC. The first sign-in creates the Django user; admin
    screens additionally require the `ilifu-software-admin` claim.
 2. **Register the scan roots** — one `ScanRoot` row per `(path, kind)` the collector will
-   upload, via `/admin/software/scan` or the Django admin. Ingest rejects any snapshot whose
+   upload, via `/admin/scan`. Ingest rejects any snapshot whose
    `(root, kind)` has no row, so this must come first.
 3. **Issue a collector token**, scoped to those roots. The plaintext is returned exactly once
    and never stored (only its SHA-256 is):

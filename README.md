@@ -74,14 +74,14 @@ and `beat` starting together cannot race.
 fill it. Nothing seeds or bootstraps them for you, and the token step has no management
 command, so the whole loop is written out here.
 
-**1. Sign in.** Open <http://localhost/software> — anonymously that is the public list — and
+**1. Sign in.** Open <http://localhost/> — anonymously that is the public list — and
 press *Sign in*. In development the OIDC provider is `ilifu_catalog.devauth`, a fake
 in-process issuer that offers two fixture identities: a plain researcher, and one in
 `ilifu-software-admin`. Pick the admin. (devauth is mounted only when `DEBUG` is on, and
 `settings.prod` hardcodes `DEBUG = False`, so it cannot exist in production. Against real
 Keycloak this step is an ordinary redirect and the fixture picker never appears.)
 
-**2. Register a scan root** at <http://localhost/admin/software/scan> — the path the
+**2. Register a scan root** at <http://localhost/admin/scan> — the path the
 collector will scan, and whether it holds lmod modules or `.sif` images. Nothing can be
 ingested for a root the server has not been told about.
 
@@ -264,7 +264,7 @@ rather than overlooked.
    `UserProfile.theme`, but nothing in the UI writes it — the only shipped feature a user
    cannot reach. The handoff calls the theme "a user preference" and never designs the
    control, so the read path was wired and the control was not invented. Smallest honest
-   step: a three-item control in the header posting to `POST /software/preferences`.
+   step: a three-item control in the header posting to `POST /preferences`.
 2. **`/api/docs` and `/api/openapi.json` are anonymous in production.** They expose the
    ingest contract's endpoint paths and payload schemas. No catalogue data leaks and the
    endpoints themselves are bearer-token gated, so this is disclosure rather than access.

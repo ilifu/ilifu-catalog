@@ -113,9 +113,10 @@ searchable: packages, installed versions, the binaries each version puts on PATH
 pages.
 
 Four screens: `catalog` (authed), `request` (authed), `public` (anonymous), `admin`.
-Routes: `/software` (public list if anonymous, catalog if authed) · `/software/request` ·
-`/admin/software/scan`. Plus `/api/ingest/*` (collector, bearer token), `/oidc/*` (login),
-`/healthz`, and `/dev-oidc/*` when — and only when — `DEBUG` is on.
+Routes: `/` (public list if anonymous, catalog if authed) · `/request` · `/admin/scan`.
+The screens sit at the **root** — there is no `/software` prefix, because the application
+is the whole of what its hostname serves. Plus `/api/ingest/*` (collector, bearer token),
+`/oidc/*` (login), `/healthz`, and `/dev-oidc/*` when — and only when — `DEBUG` is on.
 
 ## The handoff bundle
 

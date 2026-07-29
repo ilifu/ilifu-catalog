@@ -56,11 +56,11 @@ from ilifu_catalog.software.models import (
 
 pytestmark = pytest.mark.django_db
 
-SCAN_URL = '/admin/software/scan'
-ROOT_CREATE_URL = '/admin/software/scan/roots'
-RESCAN_URL = '/admin/software/scan/rescan'
-RULES_URL = '/admin/software/rules'
-RECATEGORISE_URL = '/admin/software/recategorise'
+SCAN_URL = '/admin/scan'
+ROOT_CREATE_URL = '/admin/scan/roots'
+RESCAN_URL = '/admin/scan/rescan'
+RULES_URL = '/admin/rules'
+RECATEGORISE_URL = '/admin/recategorise'
 
 #: Every route this screen owns, as (method, url-builder, refuses_get). Used
 #: by the three gate tests so a new admin route cannot be added without being
@@ -75,12 +75,12 @@ RECATEGORISE_URL = '/admin/software/recategorise'
 ADMIN_ROUTES: tuple[tuple[str, str, bool], ...] = (
     ('get', SCAN_URL, False),
     ('post', ROOT_CREATE_URL, True),
-    ('post', '/admin/software/scan/roots/{root_id}', True),
+    ('post', '/admin/scan/roots/{root_id}', True),
     ('post', RESCAN_URL, True),
-    ('post', '/admin/software/requests/{request_id}', True),
+    ('post', '/admin/requests/{request_id}', True),
     ('get', RULES_URL, False),
     ('post', RULES_URL, False),
-    ('post', '/admin/software/rules/{rule_id}/delete', True),
+    ('post', '/admin/rules/{rule_id}/delete', True),
     ('post', RECATEGORISE_URL, True),
 )
 
@@ -440,7 +440,7 @@ def test_should_edit_a_roots_path_when_an_admin_saves_the_edit_form(client: Clie
     root = _root('/idia/software/modules')
 
     client.post(
-        f'/admin/software/scan/roots/{root.pk}',
+        f'/admin/scan/roots/{root.pk}',
         {'path': '/idia/software/modules2', 'enabled': 'on'},
         **HTMX_HEADERS,
     )
@@ -453,7 +453,7 @@ def test_should_edit_a_roots_path_when_an_admin_saves_the_edit_form(client: Clie
 def test_should_disable_a_root_when_the_enabled_box_is_cleared(client: Client) -> None:
     root = _root('/idia/software/modules')
 
-    client.post(f'/admin/software/scan/roots/{root.pk}', {'path': root.path}, **HTMX_HEADERS)
+    client.post(f'/admin/scan/roots/{root.pk}', {'path': root.path}, **HTMX_HEADERS)
 
     root.refresh_from_db()
     assert root.enabled is False
@@ -463,7 +463,7 @@ def test_should_re_enable_a_root_when_the_enabled_box_is_ticked_again(client: Cl
     root = _root('/idia/software/modules', enabled=False)
 
     client.post(
-        f'/admin/software/scan/roots/{root.pk}',
+        f'/admin/scan/roots/{root.pk}',
         {'path': root.path, 'enabled': 'on'},
         **HTMX_HEADERS,
     )
@@ -479,7 +479,7 @@ def test_should_leave_the_root_alone_when_an_edit_would_collide_with_another_pat
     _root('/cbio/soft/modules')
 
     response = client.post(
-        f'/admin/software/scan/roots/{first.pk}',
+        f'/admin/scan/roots/{first.pk}',
         {'path': '/cbio/soft/modules', 'enabled': 'on'},
         **HTMX_HEADERS,
     )
@@ -670,7 +670,7 @@ def test_should_move_a_request_through_the_queue_when_an_admin_triages_it(
     software_request = _software_request(plain_user)
 
     response = client.post(
-        f'/admin/software/requests/{software_request.pk}',
+        f'/admin/requests/{software_request.pk}',
         {'status': RequestStatus.BUILDING, 'admin_note': 'building against gcc 13'},
         **HTMX_HEADERS,
     )
@@ -687,7 +687,7 @@ def test_should_refuse_an_unknown_status_when_triaging_a_request(
     software_request = _software_request(plain_user)
 
     client.post(
-        f'/admin/software/requests/{software_request.pk}',
+        f'/admin/requests/{software_request.pk}',
         {'status': 'wishful', 'admin_note': ''},
         **HTMX_HEADERS,
     )
@@ -704,7 +704,7 @@ def test_should_keep_the_existing_note_when_triage_posts_no_note(
     software_request.save(update_fields=['admin_note'])
 
     client.post(
-        f'/admin/software/requests/{software_request.pk}',
+        f'/admin/requests/{software_request.pk}',
         {'status': RequestStatus.ACCEPTED},
         **HTMX_HEADERS,
     )
@@ -849,7 +849,7 @@ def test_should_fall_back_to_the_default_priority_when_it_is_not_a_number(
 def test_should_delete_a_category_rule_when_an_admin_removes_it(client: Client) -> None:
     rule = _rule('obsolete')
 
-    client.post(f'/admin/software/rules/{rule.pk}/delete', **HTMX_HEADERS)
+    client.post(f'/admin/rules/{rule.pk}/delete', **HTMX_HEADERS)
 
     assert not CategoryRule.objects.filter(pk=rule.pk).exists()
 
@@ -910,7 +910,7 @@ def test_should_render_the_screen_within_a_fixed_query_budget(
 
 def test_should_do_nothing_when_editing_a_root_that_no_longer_exists(client: Client) -> None:
     """A stale edit form is a no-op, never a 500 or a resurrected row."""
-    response = client.post('/admin/software/scan/roots/999999', {'path': '/gone'}, **HTMX_HEADERS)
+    response = client.post('/admin/scan/roots/999999', {'path': '/gone'}, **HTMX_HEADERS)
 
     assert response.status_code == 200
     assert not ScanRoot.objects.filter(path='/gone').exists()
@@ -960,7 +960,7 @@ def test_should_redirect_with_the_rules_panel_open_when_a_rule_is_deleted_withou
 ) -> None:
     rule = _rule('obsolete')
 
-    response = client.post(f'/admin/software/rules/{rule.pk}/delete')
+    response = client.post(f'/admin/rules/{rule.pk}/delete')
 
     assert response['Location'] == f'{SCAN_URL}?rules=1'
     assert not CategoryRule.objects.filter(pk=rule.pk).exists()

@@ -47,8 +47,8 @@ from ilifu_catalog.software.models import (
 
 pytestmark = pytest.mark.django_db
 
-REQUEST_URL = '/software/request'
-NAME_CHECK_URL = '/software/request/name-check'
+REQUEST_URL = '/request'
+NAME_CHECK_URL = '/request/name-check'
 
 
 # --------------------------------------------------------------------------

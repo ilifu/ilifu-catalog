@@ -46,7 +46,7 @@ from ilifu_catalog.software.views_catalog import Link
 
 pytestmark = pytest.mark.django_db
 
-DETAIL_URL = '/software/detail'
+DETAIL_URL = '/detail'
 
 #: A real `mandoc -T html` document for a man(7) page, passed through
 #: `nh3.clean()` exactly as `manpages.render_manpage` does — captured from
@@ -371,7 +371,7 @@ class TestManPanel:
 
         panel = build(version, tab='man', selected_man='casa')
 
-        assert panel.raw_roff_url == f'/software/manpage/{manpage.pk}/raw'
+        assert panel.raw_roff_url == f'/manpage/{manpage.pk}/raw'
 
     def test_should_render_the_stored_sections_when_a_page_is_selected(self) -> None:
         version = make_version()
@@ -847,7 +847,7 @@ class TestRenderedPanels:
 
         body = client.get(DETAIL_URL, {'pkg': 'casa', 'tab': 'man'}).content.decode()
 
-        assert f'/software/manpage/{manpage.pk}/raw' in body
+        assert f'/manpage/{manpage.pk}/raw' in body
 
 
 # --------------------------------------------------------------------------
@@ -861,7 +861,7 @@ class TestRawRoffRoute:
     ) -> None:
         manpage = add_manpage(make_version(), 'casa')
 
-        response = client.get(f'/software/manpage/{manpage.pk}/raw')
+        response = client.get(f'/manpage/{manpage.pk}/raw')
 
         assert response.status_code == 200
         assert response['Content-Type'] == 'text/plain; charset=utf-8'
@@ -870,7 +870,7 @@ class TestRawRoffRoute:
     def test_should_redirect_to_log_in_when_anonymous(self) -> None:
         manpage = add_manpage(make_version(), 'casa')
 
-        response = Client().get(f'/software/manpage/{manpage.pk}/raw')
+        response = Client().get(f'/manpage/{manpage.pk}/raw')
 
         assert response.status_code == 302
 
@@ -880,7 +880,7 @@ class TestRawRoffRoute:
     def test_should_never_be_sniffed_as_html_when_served(self, client: Client) -> None:
         manpage = add_manpage(make_version(), 'casa')
 
-        response = client.get(f'/software/manpage/{manpage.pk}/raw')
+        response = client.get(f'/manpage/{manpage.pk}/raw')
 
         assert response['X-Content-Type-Options'] == 'nosniff'
 
@@ -889,6 +889,6 @@ class TestRawRoffRoute:
     ) -> None:
         manpage = add_manpage(make_version(), 'ca"sa; rm -rf /')
 
-        response = client.get(f'/software/manpage/{manpage.pk}/raw')
+        response = client.get(f'/manpage/{manpage.pk}/raw')
 
         assert response['Content-Disposition'] == 'inline; filename="casarm-rf.1"'

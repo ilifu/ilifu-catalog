@@ -137,7 +137,7 @@ def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text
 #: must honour `UserProfile.theme`. The public list is deliberately absent:
 #: it only ever serves anonymous visitors and its HTML is cached per theme
 #: for all of them, so a per-visitor preference must not reach it.
-AUTHENTICATED_SCREENS = ('/software', '/software/request', '/admin/software/scan')
+AUTHENTICATED_SCREENS = ('/', '/request', '/admin/scan')
 
 
 @pytest.mark.django_db
@@ -145,7 +145,7 @@ def test_should_return_none_for_a_stored_preference_when_the_visitor_is_anonymou
     from django.contrib.auth.models import AnonymousUser
     from django.test import RequestFactory
 
-    request = RequestFactory().get('/software')
+    request = RequestFactory().get('/')
     request.user = AnonymousUser()  # type: ignore[attr-defined]
 
     assert theme_for_request(request) == DEFAULT_THEME
@@ -161,7 +161,7 @@ def test_should_fall_back_to_the_cookie_when_a_signed_in_user_has_no_stored_pref
 
     user = User.objects.create_user(username='p.legacy', password='irrelevant')
     UserProfile.objects.filter(user=user).delete()
-    request = RequestFactory().get('/software')
+    request = RequestFactory().get('/')
     request.user = User.objects.get(pk=user.pk)  # type: ignore[attr-defined]
     request.COOKIES[THEME_COOKIE_NAME] = 'idia'
 
