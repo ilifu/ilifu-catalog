@@ -13,12 +13,43 @@ uv run coverage run -m pytest && uv run coverage report
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run pre-commit run --all-files       # what CI's lint job runs — the authority
-uv run ilifu-collector scan --root <path> --kind module --api-base-url <url> --token <tok>
+
+# Collector (runs on a cluster login node, never in the container)
+uv run ilifu-collector scan  --root <path> --kind module --api-base-url <url> --token <tok>
+uv run ilifu-collector watch --root <path> --kind module --api-base-url <url> --token <tok>
+                                        # `watch` = debounced rescan on filesystem change;
+                                        # both read $ILIFU_COLLECTOR_TOKEN if --token is omitted
 
 docker compose up -d                    # full stack on :80
 docker compose exec -T web python manage.py migrate
 docker compose exec -T web python manage.py recategorise
+
+# Issue a collector token — there is no management command; the plaintext is
+# returned once by `issue()` and never persisted (only its SHA-256 is stored)
+docker compose exec -T web python manage.py shell -c \
+  "from ilifu_catalog.software.models import CollectorToken, ScanRoot; \
+   token, raw = CollectorToken.issue(name='login1'); \
+   token.allowed_roots.set(ScanRoot.objects.filter(path='<path>')); print(raw)"
 ```
+
+A token is scoped: ingest rejects any snapshot whose `(root, kind)` is not in its
+`allowed_roots`, on all three endpoints, so the `ScanRoot` rows have to exist first (admin
+screen, or the shell). See the README's "First run" for the whole loop.
+
+**Restart `worker` and `beat` after editing anything they run.** All three app containers
+bind-mount the working tree, so none of them needs a rebuild — but Celery has no
+autoreloader (removed in 4.x; the replacement, `watchmedo`, needs `watchdog`, which
+`docker/django.Dockerfile` deliberately keeps out of the runtime image). The dev server
+picks your edit up on its own; the two Celery containers do not.
+
+```bash
+docker compose restart worker beat      # after tasks.py, ingest.py, models, settings...
+```
+
+Skipping it fails silently rather than loudly: the screens show your change while the
+background work goes on running the code the container started with. If an ingest applies
+nothing for no visible reason, check which code the container is running before debugging
+the code you are reading.
 
 **Running DB-backed tests is not straightforward on a machine that already runs Postgres.**
 `settings/test.py` deliberately hardcodes `localhost:5432` (so an exported `DATABASE_URL`
@@ -56,19 +87,26 @@ All six milestones are complete: the uv workspace and Compose stack, the domain 
 chunked snapshot ingest and the cluster collector, and all four screens (public list,
 catalog, request form, admin). See the README's status table.
 
-The known gaps, ranked, are listed under "Open" in the README. The first is that **three
-themes ship and no UI control sets one** — the read path works, but the handoff never
-designed the control, so it was wired rather than invented.
+This is a **working implementation, not a finished product.** The known gaps, ranked, are
+listed under "Open" in the README — read that list before concluding something is missing by
+accident. The first is that **three themes ship and no UI control sets one**: the read path
+works, but the handoff never designed the control, so it was wired rather than invented.
+
+The end-to-end loop (sign in, register a scan root, issue a collector token, ingest a
+snapshot) is written out under "First run" in the README. It is not discoverable from the
+code, because none of the steps have a management command.
 
 ## The product
 
 A web catalogue of software on the ilifu HPC cluster. Software reaches users two ways —
-**Lua modules** (lmod) and **Singularity containers** — and the app makes both searchable:
-packages, installed versions, the binaries each version puts on PATH, and man pages.
+**Lua modules** (lmod) and **Singularity/Apptainer containers** — and the app makes both
+searchable: packages, installed versions, the binaries each version puts on PATH, and man
+pages.
 
 Four screens: `catalog` (authed), `request` (authed), `public` (anonymous), `admin`.
 Routes: `/software` (public list if anonymous, catalog if authed) · `/software/request` ·
-`/admin/software/scan`.
+`/admin/software/scan`. Plus `/api/ingest/*` (collector, bearer token), `/oidc/*` (login),
+`/healthz`, and `/dev-oidc/*` when — and only when — `DEBUG` is on.
 
 ## The handoff bundle
 
@@ -101,13 +139,32 @@ Both are self-contained HTML — open directly in a browser. Structure:
 These are prototypes in plain HTML/JS showing intended look and behaviour. They are **not
 production code to copy**; recreate the designs using the target codebase's patterns.
 
-## Intended stack (from the handoff, not yet built)
+## The stack, as built
 
-- **Django** for models/storage, **django-ninja** for the HTTP API.
-- **Keycloak** (OIDC) for auth. Admin gated on the group/role claim `ilifu-software-admin`.
-- A **background watcher** (watchdog/inotify + django-q or Celery) re-scanning module and
-  container roots on change, enqueuing jobs so a large rescan never blocks the API.
-- Frontend framework is the implementer's choice — the prototype is plain HTML/JS.
+The handoff suggested a stack; four of its choices were resolved differently, and knowing
+which is the difference between reading the code and arguing with it.
+
+- **Django 5 + Postgres** (FTS `search_vector` columns + `pg_trgm` for fuzzy fallback —
+  SQLite cannot run either, which is why the suite needs a real Postgres).
+- **django-ninja serves the ingest contract only.** `/api/ingest/*`, three endpoints, bearer
+  auth. The handoff sketched a read API for the screens; the screens are server-rendered
+  Django templates instead, so no such API exists. Don't add one to satisfy the sketch.
+- **htmx + Alpine, both vendored** into `static/js/` (`VENDORED.md` records versions and
+  licences). No build step, no CDN — the cluster environment can be offline. Fonts are
+  self-hosted `.woff2` too; nothing loads from Google Fonts.
+- **Celery + Redis**, not django-q. `beat` runs one job: the nightly public-list cache
+  regeneration at 02:00. Ingest applies are the other task.
+- **mozilla-django-oidc against Keycloak**, admin gated on `ilifu-software-admin` in either
+  claim shape (`groups` or `realm_access.roles` — `accounts.claims` reads both). Locally,
+  `ilifu_catalog.devauth` is a fake in-process issuer mounted only when `DEBUG`, with two
+  fixture users (plain and admin). `settings.prod` hardcodes `DEBUG = False` and drops every
+  OIDC default, so production cannot boot pointed at the fake issuer.
+- **The watcher runs on the cluster, not the server.** The handoff imagined a server-side
+  watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on the
+  login node instead, debouncing and pushing. This is why "rescan all" in the admin screen
+  records an intention rather than triggering anything (README gap 4).
+- **Settings are a pydantic-settings model** (`settings/base.py::Settings`), not scattered
+  `os.environ` reads. Adding a config variable means adding a typed field there.
 
 ## Design decisions that are easy to get wrong
 
@@ -130,8 +187,11 @@ production code to copy**; recreate the designs using the target codebase's patt
 - **Selection cascades**: choosing a package resets version to newest, man page to the first
   available, and tab to `man pages`. Choosing a version resets the selected man page (man
   inventory is per version).
-- `query/srcFilter/manOnly/openDomain/pkg/version/tab/man` should be **URL state** in
-  production, so a search or man page can be pasted into a support ticket.
+- **URL state is built, via response headers.** `q`, `src`, `has_man`, `domain`, `pkg`,
+  `version`, `tab` and `man` live in the query string; every htmx fragment response carries
+  an `HX-Push-Url` built from the *resolved* state, so a pasted URL and a live keystroke
+  cannot disagree. The selection cascade is encoded in which parameters each link omits, not
+  in imperative resets — there is no reset code to forget.
 - No animations beyond instant state changes and two transient button labels
   (`copied ✓` 1400ms, `queued ✓` 1600ms). No shadows anywhere. Borders are 1px only.
 
@@ -153,17 +213,27 @@ deliberately darkened to `#0079ad` so text and icons on white pass WCAG AA; bran
 only (man DESCRIPTION/OPTIONS, helper text, notices).
 
 **Assets**: none. No images, no icon set, no SVG — every glyph is a text character
-(`▻ ▾ ▸ ✓ ✕ $ !`). Fonts load from Google Fonts in the prototype; self-host in production.
+(`▻ ▾ ▸ ✓ ✕ $ !`). The prototype loads fonts from Google Fonts; the app self-hosts them as
+`.woff2` under `static/fonts/` (licences alongside) and reaches no external origin at all.
 If embedding in the IDIA gateway, use its own `/static/img/idia_logo.svg`.
 
-## Scan pipeline to implement
+## Scan pipeline, as built
 
-- **Modules**: `module show`/lmod spider → parse `prepend_path("PATH"|"MANPATH", …)` → walk
-  those dirs for executables and `man*/**` pages.
-- **Containers**: `singularity exec <sif> sh -c 'echo $PATH'` → list those dirs inside the
-  image → same man walk. Store the image **digest** and skip unchanged images.
-- **Man rendering**: roff → HTML at index time (`mandoc -T html` or groff), sanitise, store;
-  also index the man text for search.
-- **Watcher**: inotify/watchdog on every root, debounce, enqueue scan jobs. Write
-  `ChangeEvent` rows (added/updated/removed) — they feed the admin log and a "changed this
-  week" feed.
+Split across the two sides, and the split is the point: the collector reads the filesystem
+and knows nothing about the database; the server owns every interpretation step.
+
+| stage | where | notes |
+|---|---|---|
+| Modules | `collector/modules.py` | parse `*.lua` for `prepend_path("PATH"\|"MANPATH", …)`, walk those dirs for executables and `man*/**`. Reads the Lua directly rather than shelling out to `module show`. |
+| Containers | `collector/containers.py`, `runtime.py` | `apptainer exec <sif> sh -c 'echo $PATH'` (not `singularity`), list those dirs inside the image, same man walk. |
+| Upload | `collector/client.py` → `software/api.py` | full snapshot per root, chunked; open → N package batches → complete. |
+| Stage | `software/snapshots.py` | batches held in `INGEST_REDIS_URL` (its own logical DB) with a TTL until the apply runs. |
+| Diff & apply | `software/ingest.py` via `software/tasks.py` | off the request cycle; writes `ChangeEvent` rows (added/updated/removed). |
+| Man rendering | `software/manpages.py` | roff → `mandoc -T html` → sanitise with `nh3`. **Server-side, at index time**, so a sanitiser fix re-renders without a rescan. |
+| Categorise | `software/categories.py` | keyword/regex rule table → domain, `Uncategorised` otherwise. Never inferred. |
+| Watch | `collector/cli.py::watch` | debounced watchdog **on the cluster node**, re-running the same scan. |
+
+Two things the pipeline does *not* do, both deliberate and recorded in the README's "Open":
+the container **digest-skip never engages** (nothing persists a prior scan between runs, so
+`previous_versions` is never passed), and nothing serialises two concurrent applies for one
+root.
