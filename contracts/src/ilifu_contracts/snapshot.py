@@ -82,6 +82,36 @@ class ManPagePayload(SnapshotPayload):
         return self
 
 
+class LibraryPayload(SnapshotPayload):
+    """One library installed *inside* a version's prefix.
+
+    `Library` rather than `Package` deliberately, even though Python's own
+    word is "package": `Package` is already this catalogue's top-level entity,
+    and `numpy` inside `python/3.13.2` is emphatically not one of those — it
+    has no domain, no slug, and no versions of its own in the catalogue's
+    sense. The domain-term mismatch (R says library, Python says package)
+    belongs at the display layer, where a heading can say "PYTHON PACKAGES".
+
+    `version` is the *library's* version, which has nothing to do with the
+    enclosing `VersionPayload.version`: `numpy 2.1.0` inside `python 3.13.2`.
+
+    Discovered from on-disk metadata only — an R `DESCRIPTION`, a wheel's
+    `METADATA`, an egg's `PKG-INFO`. Nothing runs `Rscript` or `pip`: an
+    installed library tree already carries its own inventory as text, so
+    there is nothing to gain by executing anything to read it.
+    """
+
+    ecosystem: Literal['r', 'python']
+    name: str
+    version: str
+
+    @model_validator(mode='after')
+    def _reject_unnamed_library(self) -> Self:
+        if not self.name.strip() or not self.version.strip():
+            raise ValueError('a library must carry a non-empty name and version')
+        return self
+
+
 class VersionPayload(SnapshotPayload):
     """One installed version of a package: either a module or a container.
 
@@ -101,6 +131,20 @@ class VersionPayload(SnapshotPayload):
     env: dict[str, list[str]] = Field(default_factory=dict)
     binaries: list[BinaryPayload] = Field(default_factory=list)
     manpages: list[ManPagePayload] = Field(default_factory=list)
+    libraries: list[LibraryPayload] = Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def _reject_duplicate_library_keys(self) -> Self:
+        seen: set[tuple[str, str]] = set()
+        for library in self.libraries:
+            key = (library.ecosystem, library.name)
+            if key in seen:
+                raise ValueError(
+                    f'duplicate library {library.name!r} ({library.ecosystem}) within version '
+                    f'{self.version!r}; the diff engine keys on (ecosystem, name)'
+                )
+            seen.add(key)
+        return self
 
     @model_validator(mode='after')
     def _require_module_xor_container_fields(self) -> Self:

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from ilifu_contracts.snapshot import (
     BinaryPayload,
+    LibraryPayload,
     ManPagePayload,
     PackagePayload,
     SnapshotAccepted,
@@ -137,6 +138,70 @@ class TestManPagePayloadSection:
     def test_should_reject_manpage_when_section_is_above_maximum(self) -> None:
         with pytest.raises(ValidationError):
             ManPagePayload(name='ls', section=10, roff='.TH LS 1')
+
+
+class TestLibraryPayload:
+    """Libraries installed *inside* a version's prefix — R libraries, Python
+    distributions. `version` here is the library's own, not the enclosing
+    `VersionPayload`'s: `numpy 2.1.0` inside `python/3.13.2`.
+    """
+
+    def test_should_accept_a_library_when_ecosystem_name_and_version_are_set(self) -> None:
+        library = LibraryPayload(ecosystem='python', name='numpy', version='2.1.0')
+
+        assert (library.ecosystem, library.name, library.version) == ('python', 'numpy', '2.1.0')
+
+    @pytest.mark.parametrize('ecosystem', ['r', 'python'])
+    def test_should_accept_every_ecosystem_the_scanner_can_produce(self, ecosystem: str) -> None:
+        assert LibraryPayload(ecosystem=ecosystem, name='x', version='1').ecosystem == ecosystem  # type: ignore[arg-type]
+
+    def test_should_reject_an_ecosystem_the_scanner_cannot_produce(self) -> None:
+        with pytest.raises(ValidationError):
+            LibraryPayload(ecosystem='cran', name='dplyr', version='1.1.4')  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(('name', 'version'), [('', '1.0'), ('  ', '1.0'), ('numpy', '')])
+    def test_should_reject_a_library_that_cannot_say_what_it_is(
+        self, name: str, version: str
+    ) -> None:
+        # A row that cannot name itself or its version has no value in a
+        # catalogue whose whole purpose is answering "what is installed".
+        with pytest.raises(ValidationError, match='non-empty'):
+            LibraryPayload(ecosystem='python', name=name, version=version)
+
+    def test_should_default_to_no_libraries_when_a_version_declares_none(self) -> None:
+        version = VersionPayload.model_validate(_module_version())
+
+        assert version.libraries == []
+
+    def test_should_reject_two_libraries_sharing_an_ecosystem_and_name(self) -> None:
+        """The diff keys on (ecosystem, name), so a duplicate is ambiguous.
+
+        Caught here rather than in the diff engine, where "which of the two
+        won" would depend on dict insertion order and change silently.
+        """
+        with pytest.raises(ValidationError, match='duplicate library'):
+            VersionPayload.model_validate(
+                _module_version(
+                    libraries=[
+                        {'ecosystem': 'python', 'name': 'numpy', 'version': '2.1.0'},
+                        {'ecosystem': 'python', 'name': 'numpy', 'version': '1.26.4'},
+                    ]
+                )
+            )
+
+    def test_should_accept_one_name_in_two_ecosystems(self) -> None:
+        # `jsonlite` in R and `jsonlite` on PyPI are different things, and a
+        # prefix carrying both is not a duplicate.
+        version = VersionPayload.model_validate(
+            _module_version(
+                libraries=[
+                    {'ecosystem': 'r', 'name': 'jsonlite', 'version': '1.8.9'},
+                    {'ecosystem': 'python', 'name': 'jsonlite', 'version': '0.1.0'},
+                ]
+            )
+        )
+
+        assert len(version.libraries) == 2
 
 
 class TestSnapshotBatch:
