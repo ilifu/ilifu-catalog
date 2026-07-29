@@ -19,6 +19,7 @@ Timestamps are asserted exactly, never approximately: the collector's
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -33,6 +34,7 @@ from ilifu_catalog.software.ingest import (
     IngestReport,
     ManPageRenderFailure,
     SnapshotScopeError,
+    UnresolvedManPageError,
     apply_snapshot,
     package_slug,
 )
@@ -596,6 +598,24 @@ def test_should_remove_a_man_page_when_the_snapshot_dropped_one() -> None:
     assert (report.added, report.updated, report.removed) == (0, 1, 0)
     assert list(ManPage.objects.values_list('name', flat=True)) == ['samtools']
     assert 'man pages' in ChangeEvent.objects.get(kind=ChangeEventKind.UPDATED).target_description
+
+
+def test_should_refuse_a_man_page_that_still_references_its_roff_by_digest() -> None:
+    """The diff engine only ever sees resolved roff, and says so if it does not.
+
+    A page may name its roff by SHA-256 on the wire so one copy can be shared
+    by every version shipping an identical page; `snapshots.resolve_manpage_blobs`
+    expands that before anything is staged. Failing loudly here matters because
+    the alternative is silent and permanent: an unresolved page would store an
+    empty `roff_source`, render to an empty page, and then compare *equal* on
+    every later scan — so the emptiness would never heal.
+    """
+    unresolved = ManPagePayload(
+        name='samtools', section=1, roff_sha256=hashlib.sha256(b'.TH SAMTOOLS 1').hexdigest()
+    )
+
+    with pytest.raises(UnresolvedManPageError, match='must be resolved before staging'):
+        _apply(_scan_root(), _documented_package(unresolved))
 
 
 def test_should_batch_man_page_writes_rather_than_scale_queries_with_page_count() -> None:

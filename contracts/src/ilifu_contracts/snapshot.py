@@ -24,6 +24,7 @@ dropped.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -46,17 +47,39 @@ class BinaryPayload(SnapshotPayload):
 
 
 class ManPagePayload(SnapshotPayload):
-    """A single man page, shipped as raw roff.
+    """A single man page, shipped as raw roff or as a reference to it.
 
-    `roff` is the untouched source text as read from disk (or extracted from
-    a container image) — the server runs mandoc and sanitises with nh3 at
+    The roff is the untouched source text as read from disk (or extracted
+    from a container image) — the server runs mandoc and sanitises with nh3 at
     render time, never at ingest, so a sanitiser fix can re-render every man
     page without a rescan.
+
+    It arrives one of two ways, and exactly one:
+
+    - `roff`, inline. Simple, and what a collector predating the blob map
+      sends.
+    - `roff_sha256`, naming an entry in the enclosing `SnapshotBatch.blobs`.
+      Every version of a package carries its own full man page inventory and
+      adjacent versions ship near-identical pages — on the real cluster 6,448
+      man pages are only 3,469 distinct blobs, so 37% of the raw bytes are
+      literal duplicates. Compression does not reach them: gzip's window is
+      32 KB and the copies sit megabytes apart. Referencing them by digest
+      does, and it is the only place in the pipeline that can.
     """
 
     name: str
     section: int = Field(ge=MIN_MAN_SECTION, le=MAX_MAN_SECTION)
-    roff: str
+    roff: str | None = None
+    roff_sha256: str | None = None
+
+    @model_validator(mode='after')
+    def _require_roff_xor_digest(self) -> Self:
+        if (self.roff is None) == (self.roff_sha256 is None):
+            raise ValueError(
+                f'man page {self.name!r} must carry exactly one of roff (inline) or '
+                'roff_sha256 (a reference into the batch blob map)'
+            )
+        return self
 
 
 class VersionPayload(SnapshotPayload):
@@ -159,10 +182,42 @@ class SnapshotBatch(SnapshotPayload):
     chunk on the mechanism meant to catch a *dropped* one. Keyed by index, a
     re-sent batch overwrites its own slot and staging converges on the same
     state however many times any batch is delivered.
+
+    `blobs` maps a SHA-256 digest to the roff every man page in this batch
+    that names it shares. It is scoped to the batch on purpose: a reference
+    is always resolvable from the same request, so there is no server state to
+    keep, no extra round trip, and no question of what to do when the server
+    no longer holds a blob a collector assumed it had. The saving is real
+    without any of that — 4.92 MB to 3.41 MB gzipped across a whole module
+    root, and 16.75 MB to 1.77 MB for `openmpi`, its worst single package.
     """
 
     batch_index: int = Field(ge=0)
     packages: list[PackagePayload]
+    blobs: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode='after')
+    def _require_blobs_keyed_by_their_own_digest(self) -> Self:
+        for digest, roff in self.blobs.items():
+            actual = hashlib.sha256(roff.encode()).hexdigest()
+            if actual != digest:
+                raise ValueError(
+                    f'blob {digest!r} does not match the SHA-256 of its content ({actual!r})'
+                )
+        return self
+
+    @model_validator(mode='after')
+    def _require_every_referenced_blob_to_be_present(self) -> Self:
+        for package in self.packages:
+            for version in package.versions:
+                for manpage in version.manpages:
+                    if manpage.roff_sha256 is not None and manpage.roff_sha256 not in self.blobs:
+                        raise ValueError(
+                            f'man page {manpage.name!r}({manpage.section}) in package '
+                            f'{package.name!r} references roff blob {manpage.roff_sha256!r}, '
+                            'which this batch does not carry'
+                        )
+        return self
 
 
 class SnapshotComplete(SnapshotPayload):

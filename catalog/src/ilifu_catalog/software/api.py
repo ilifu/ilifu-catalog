@@ -34,6 +34,7 @@ from ilifu_catalog.software.snapshots import (
     complete_snapshot,
     open_snapshot,
     peek_snapshot,
+    resolve_manpage_blobs,
     stage_batch,
 )
 from ilifu_catalog.software.tasks import apply_pending_snapshot
@@ -112,7 +113,7 @@ def add_packages_view(
     declaration = _require_declaration(snapshot_id)
     _require_authorized(_authenticated_token(request), declaration)
     try:
-        received = stage_batch(snapshot_id, payload.batch_index, payload.packages)
+        received = stage_batch(snapshot_id, payload.batch_index, resolve_manpage_blobs(payload))
     except UnknownSnapshotError as error:
         raise HttpError(404, str(error)) from error
     except SnapshotAlreadyCompletedError as error:

@@ -31,6 +31,7 @@ because they call for different things:
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import logging
 import time
@@ -40,6 +41,7 @@ from typing import Final
 import httpx
 
 from ilifu_contracts.snapshot import (
+    ManPagePayload,
     PackagePayload,
     SnapshotAccepted,
     SnapshotBatch,
@@ -78,6 +80,47 @@ _COMPRESSED_JSON_HEADERS: Final = {
 
 class SnapshotUploadError(Exception):
     """Raised when the ingest API rejects a snapshot request, or retries are exhausted."""
+
+
+def _deduplicate_manpage_roff(
+    packages: list[PackagePayload],
+) -> tuple[list[PackagePayload], dict[str, str]]:
+    """Replace each man page's roff with its digest, collecting one copy of each.
+
+    Every version of a package carries its own full man page inventory, and
+    adjacent versions ship near-identical pages: on the real cluster 6,448 man
+    pages are only 3,469 distinct blobs, so 37% of the raw bytes are literal
+    duplicates. Compression cannot reach them — gzip's window is 32 KB and the
+    copies sit megabytes apart — which is why this runs above the compressor
+    rather than being left to it. Together the two take a whole module root
+    from 29 MB to 3.4 MB, and `openmpi` from 16.75 MB to 1.77 MB.
+
+    Keyed on content, never on `(name, section)`: two versions whose
+    `samtools.1` genuinely differs must stay two blobs.
+    """
+    blobs: dict[str, str] = {}
+
+    def referenced(manpage: ManPagePayload) -> ManPagePayload:
+        if manpage.roff is None:
+            return manpage
+        digest = hashlib.sha256(manpage.roff.encode()).hexdigest()
+        blobs.setdefault(digest, manpage.roff)
+        return ManPagePayload(name=manpage.name, section=manpage.section, roff_sha256=digest)
+
+    deduplicated = [
+        package.model_copy(
+            update={
+                'versions': [
+                    version.model_copy(
+                        update={'manpages': [referenced(page) for page in version.manpages]}
+                    )
+                    for version in package.versions
+                ]
+            }
+        )
+        for package in packages
+    ]
+    return deduplicated, blobs
 
 
 def _gzip_json(json_body: dict[str, object]) -> bytes:
@@ -156,7 +199,8 @@ class SnapshotClient:
         return SnapshotOpened.model_validate_json(response.content).snapshot_id
 
     def _post_batch(self, snapshot_id: int, batch_index: int, batch: list[PackagePayload]) -> None:
-        body = SnapshotBatch(batch_index=batch_index, packages=batch)
+        packages, blobs = _deduplicate_manpage_roff(batch)
+        body = SnapshotBatch(batch_index=batch_index, packages=packages, blobs=blobs)
         self._request_with_retry(
             f'/api/ingest/snapshots/{snapshot_id}/packages', body.model_dump(mode='json')
         )

@@ -12,6 +12,7 @@ Celery task into applied `Package`/`Version` rows.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 from datetime import UTC, datetime
 
@@ -27,6 +28,7 @@ from ilifu_catalog.software import middleware, snapshots
 from ilifu_catalog.software.models import (
     ChangeEvent,
     CollectorToken,
+    ManPage,
     Package,
     ScanRoot,
     SoftwareKind,
@@ -650,6 +652,126 @@ class TestGzippedRequestBodies:
 
         assert response.status_code == 400
         assert b'not a gzip stream' in response.content
+
+    def test_should_stage_the_shared_roff_when_two_versions_reference_one_blob(
+        self, api: _ApiHelper
+    ) -> None:
+        # The case the blob map exists for: two installed versions of one
+        # package shipping a byte-identical man page. The reference has to be
+        # resolved back to full roff before staging, or the diff engine — and
+        # the renderer after it — would see a page with no text.
+        roff = '.TH SAMTOOLS 1\n.SH NAME\nsamtools \\- alignment tools\n'
+        digest = hashlib.sha256(roff.encode()).hexdigest()
+        snapshot_id = api.open_snapshot().json()['snapshot_id']
+        body = {
+            'batch_index': 0,
+            'blobs': {digest: roff},
+            'packages': [
+                {
+                    'name': 'samtools',
+                    'versions': [
+                        {
+                            'version': version,
+                            'prefix': f'/software/samtools/{version}',
+                            'modulefile': f'{MODULE_ROOT}/samtools/{version}.lua',
+                            'manpages': [{'name': 'samtools', 'section': 1, 'roff_sha256': digest}],
+                        }
+                        for version in ('1.19', '1.20')
+                    ],
+                }
+            ],
+        }
+
+        response = api.client.post(
+            f'/api/ingest/snapshots/{snapshot_id}/packages',
+            data=json.dumps(body),
+            content_type='application/json',
+            **api.headers,
+        )
+        api.complete(snapshot_id, 1)
+
+        assert response.status_code == 200
+        assert ManPage.objects.count() == 2
+        assert {page.roff_source for page in ManPage.objects.all()} == {roff}
+
+    def test_should_stage_both_when_one_man_page_is_inline_and_another_referenced(
+        self, api: _ApiHelper
+    ) -> None:
+        # Both forms are legal and a batch may mix them, so resolution has to
+        # leave an inline page alone rather than looking for a blob it never
+        # named.
+        shared = '.TH SAMTOOLS 1\nshared\n'
+        digest = hashlib.sha256(shared.encode()).hexdigest()
+        snapshot_id = api.open_snapshot().json()['snapshot_id']
+        body = {
+            'batch_index': 0,
+            'blobs': {digest: shared},
+            'packages': [
+                {
+                    'name': 'samtools',
+                    'versions': [
+                        {
+                            'version': '1.19',
+                            'prefix': '/software/samtools/1.19',
+                            'modulefile': f'{MODULE_ROOT}/samtools/1.19.lua',
+                            'manpages': [
+                                {'name': 'samtools', 'section': 1, 'roff_sha256': digest},
+                                {'name': 'tabix', 'section': 1, 'roff': '.TH TABIX 1\ninline\n'},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        api.client.post(
+            f'/api/ingest/snapshots/{snapshot_id}/packages',
+            data=json.dumps(body),
+            content_type='application/json',
+            **api.headers,
+        )
+        api.complete(snapshot_id, 1)
+
+        assert {page.name: page.roff_source for page in ManPage.objects.all()} == {
+            'samtools': shared,
+            'tabix': '.TH TABIX 1\ninline\n',
+        }
+
+    def test_should_reject_the_batch_when_a_man_page_references_a_missing_blob(
+        self, api: _ApiHelper
+    ) -> None:
+        snapshot_id = api.open_snapshot().json()['snapshot_id']
+        body = {
+            'batch_index': 0,
+            'blobs': {},
+            'packages': [
+                {
+                    'name': 'samtools',
+                    'versions': [
+                        {
+                            'version': '1.19',
+                            'prefix': '/software/samtools/1.19',
+                            'modulefile': f'{MODULE_ROOT}/samtools/1.19.lua',
+                            'manpages': [
+                                {'name': 'samtools', 'section': 1, 'roff_sha256': 'deadbeef'}
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        response = api.client.post(
+            f'/api/ingest/snapshots/{snapshot_id}/packages',
+            data=json.dumps(body),
+            content_type='application/json',
+            **api.headers,
+        )
+
+        # 422, not a silently empty page: the contract catches it at the
+        # boundary, which is the whole reason the check lives in the shared
+        # schema rather than in the view.
+        assert response.status_code == 422
 
     def test_should_ignore_a_gzipped_body_when_the_path_is_not_an_ingest_endpoint(
         self, api: _ApiHelper

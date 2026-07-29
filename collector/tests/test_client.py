@@ -2,6 +2,7 @@
 
 import datetime as dt
 import gzip
+import hashlib
 import json
 
 import httpx
@@ -12,6 +13,7 @@ from ilifu_collector.client import (
     DEFAULT_BATCH_SIZE,
     SnapshotClient,
     SnapshotUploadError,
+    _deduplicate_manpage_roff,
 )
 from ilifu_contracts.snapshot import (
     ManPagePayload,
@@ -218,6 +220,33 @@ class TestSnapshotClient:
     def test_should_default_to_a_batch_size_suited_to_the_full_scan_scale(self) -> None:
         assert DEFAULT_BATCH_SIZE == 50
 
+    def test_should_leave_a_man_page_alone_when_it_already_carries_a_digest(self) -> None:
+        """Deduplication is a no-op on input that is already deduplicated.
+
+        Tested directly rather than through `upload()` because it cannot be
+        reached from there: `SnapshotBatch` refuses a reference the batch
+        carries no blob for, so the request is rejected before it is sent.
+        The branch still has to exist — both payload forms are legal, and a
+        `roff` of None must not reach `.encode()`.
+        """
+        digest = hashlib.sha256(b'.TH SAMTOOLS 1\n').hexdigest()
+        package = PackagePayload(
+            name='samtools',
+            versions=[
+                VersionPayload(
+                    version='1.19',
+                    prefix='/software/samtools/1.19',
+                    modulefile='/modules/samtools/1.19.lua',
+                    manpages=[ManPagePayload(name='samtools', section=1, roff_sha256=digest)],
+                )
+            ],
+        )
+
+        deduplicated, blobs = _deduplicate_manpage_roff([package])
+
+        assert blobs == {}
+        assert deduplicated[0].versions[0].manpages[0].roff_sha256 == digest
+
     @respx.mock
     def test_should_gzip_every_request_body(self, client: SnapshotClient) -> None:
         open_route = respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
@@ -238,6 +267,92 @@ class TestSnapshotClient:
             assert request.headers['content-type'] == 'application/json'
             # Round-trips: the header is only true if the bytes are.
             assert json.loads(gzip.decompress(request.content))
+
+    @respx.mock
+    def test_should_send_a_shared_man_page_once_when_two_versions_carry_it(
+        self, client: SnapshotClient
+    ) -> None:
+        """The saving compression cannot reach.
+
+        Adjacent versions of a package ship near-identical man pages, and
+        gzip's 32 KB window does not span the megabytes between two copies —
+        so the deduplication has to happen in the payload. On the real cluster
+        this is 37% of the raw roff.
+        """
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 9})
+        )
+        batch_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/9/packages').mock(
+            return_value=httpx.Response(200, json={})
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/9/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 9, 'status': 'accepted'})
+        )
+        roff = '.TH SAMTOOLS 1\n.SH NAME\nsamtools \\- alignment tools\n'
+        package = PackagePayload(
+            name='samtools',
+            versions=[
+                VersionPayload(
+                    version=version,
+                    prefix=f'/software/samtools/{version}',
+                    modulefile=f'/modules/samtools/{version}.lua',
+                    manpages=[ManPagePayload(name='samtools', section=1, roff=roff)],
+                )
+                for version in ('1.19', '1.20', '1.21')
+            ],
+        )
+
+        client.upload(_snapshot_open(), [package])
+
+        body = json.loads(gzip.decompress(batch_route.calls.last.request.content))
+        assert list(body['blobs'].values()) == [roff]
+        digest = hashlib.sha256(roff.encode()).hexdigest()
+        pages = [
+            page for version in body['packages'][0]['versions'] for page in version['manpages']
+        ]
+        assert [page['roff_sha256'] for page in pages] == [digest] * 3
+        assert [page['roff'] for page in pages] == [None] * 3
+
+    @respx.mock
+    def test_should_keep_distinct_man_pages_distinct_when_they_share_a_name(
+        self, client: SnapshotClient
+    ) -> None:
+        # Deduplication is by content, never by name: two versions whose
+        # `samtools.1` genuinely differs must both survive the round trip.
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 10})
+        )
+        batch_route = respx.post(f'{BASE_URL}/api/ingest/snapshots/10/packages').mock(
+            return_value=httpx.Response(200, json={})
+        )
+        respx.post(f'{BASE_URL}/api/ingest/snapshots/10/complete').mock(
+            return_value=httpx.Response(200, json={'snapshot_id': 10, 'status': 'accepted'})
+        )
+        package = PackagePayload(
+            name='samtools',
+            versions=[
+                VersionPayload(
+                    version=version,
+                    prefix=f'/software/samtools/{version}',
+                    modulefile=f'/modules/samtools/{version}.lua',
+                    manpages=[
+                        ManPagePayload(
+                            name='samtools', section=1, roff=f'.TH SAMTOOLS 1\n{version}'
+                        )
+                    ],
+                )
+                for version in ('1.19', '1.20')
+            ],
+        )
+
+        client.upload(_snapshot_open(), [package])
+
+        body = json.loads(gzip.decompress(batch_route.calls.last.request.content))
+        assert len(body['blobs']) == 2
+        assert sorted(body['blobs'].values()) == [
+            '.TH SAMTOOLS 1\n1.19',
+            '.TH SAMTOOLS 1\n1.20',
+        ]
 
     @respx.mock
     def test_should_shrink_a_man_page_heavy_batch_when_it_compresses_the_body(

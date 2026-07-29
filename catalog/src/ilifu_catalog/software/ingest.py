@@ -122,6 +122,32 @@ class SnapshotScopeError(Exception):
     """
 
 
+class UnresolvedManPageError(Exception):
+    """A man page reached the diff engine still referencing its roff by digest."""
+
+
+def _resolved_roff(page: ManPagePayload) -> str:
+    """The man page's text, which is always present by the time ingest runs.
+
+    A payload may name its roff by SHA-256 rather than carrying it, so one
+    copy can be shared by every version that ships an identical page (see
+    `SnapshotBatch.blobs`). That is purely a transport saving, and
+    `snapshots.resolve_manpage_blobs` undoes it before anything is staged —
+    so nothing from here down deals in references.
+
+    The guard exists because the alternative failure is silent: a `None` roff
+    would be stored as an empty `roff_source`, render to an empty page, and
+    then compare *equal* on every later scan, so the emptiness would never
+    heal. Raising is the only outcome that stays visible.
+    """
+    if page.roff is None:
+        raise UnresolvedManPageError(
+            f'man page {page.name!r}({page.section}) reached the diff engine carrying only '
+            f'roff_sha256 {page.roff_sha256!r}; blob references must be resolved before staging'
+        )
+    return page.roff
+
+
 @dataclass(frozen=True)
 class ManPageRenderFailure:
     """One man page that could not be rendered, and why."""
@@ -498,22 +524,23 @@ class _SnapshotApplication:
         to_create: list[ManPage] = []
         to_update: list[ManPage] = []
         for key, page in incoming.items():
+            roff = _resolved_roff(page)
             current = stored.get(key)
-            if current is not None and current.roff_source == page.roff:
+            if current is not None and current.roff_source == roff:
                 continue
-            rendered_html = self._render_manpage(package, version, page)
+            rendered_html = self._render_manpage(package, version, page, roff)
             if current is None:
                 to_create.append(
                     ManPage(
                         version=version,
                         name=page.name,
                         section=page.section,
-                        roff_source=page.roff,
+                        roff_source=roff,
                         rendered_html=rendered_html,
                     )
                 )
             else:
-                current.roff_source = page.roff
+                current.roff_source = roff
                 current.rendered_html = rendered_html
                 to_update.append(current)
 
@@ -525,8 +552,10 @@ class _SnapshotApplication:
         changed = bool(removed_keys or to_create or to_update)
         return {name for name, _ in incoming}, changed
 
-    def _render_manpage(self, package: Package, version: Version, page: ManPagePayload) -> str:
-        result = self.render(page.roff)
+    def _render_manpage(
+        self, package: Package, version: Version, page: ManPagePayload, roff: str
+    ) -> str:
+        result = self.render(roff)
         if result.error is None:
             return result.html or ''
 
