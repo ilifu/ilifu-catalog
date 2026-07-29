@@ -181,6 +181,22 @@ rather than overlooked.
 7. **Four collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
    an unreadable directory aborts a whole scan, `apptainer exec` has no timeout, concurrent
    applies for one root are unserialised, and the container digest-skip never engages.
+   The concurrency one is now slightly more reachable than it was: `/complete` enqueues an
+   apply on every call rather than only the first (see the NOTE on `api.complete_snapshot_view`),
+   so a collector retrying a dropped response can put two applies for one root in the queue
+   seconds apart. Both are correct in isolation and the second is a no-op, but they are still
+   unserialised against each other.
+8. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+   lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
+   apply never gets picked up inside that window is gone, and the collector has already been
+   told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next
+   scan re-uploads — but closing it properly means staging somewhere durable.
+9. **`docker compose up` needs a `.env` despite the settings defaults.**
+   `settings/base.py` defaults every variable so the stack runs on a fresh clone, but
+   `docker/entrypoint.sh` reads `os.environ['DATABASE_URL']` directly, with no default, so
+   without a `.env` the web container loops on `postgres not ready yet ('DATABASE_URL')`
+   until it gives up. `cp .env.example .env` is the documented first step anyway; the two
+   sources of defaults should still agree.
 
 ## Design reference
 
