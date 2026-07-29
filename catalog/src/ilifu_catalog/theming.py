@@ -81,25 +81,6 @@ def theme_choices(active_theme: str) -> tuple[ThemeChoice, ...]:
     )
 
 
-def account_menu_context(request: HttpRequest) -> dict[str, object]:
-    """The header account menu's context, for the three signed-in screens.
-
-    One helper rather than the same two keys pasted into each screen's
-    `_header_context`, so a fourth screen cannot ship the user block without
-    the menu hanging off it — which is the shape of the bug this menu exists
-    to fix, where every screen read the stored theme and none of them let
-    anyone set it.
-
-    `get_full_path`, not `path`: choosing a theme from a filtered catalog
-    view returns to that same filtered view rather than dropping the query
-    the user had built up.
-    """
-    return {
-        'header_themes': theme_choices(theme_for_request(request)),
-        'header_return_to': request.get_full_path(),
-    }
-
-
 def resolve_theme(user_preference: str | None, cookie_theme: str | None) -> str:
     """Return the theme name that should apply, in the documented precedence order.
 

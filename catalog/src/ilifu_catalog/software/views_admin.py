@@ -99,6 +99,7 @@ from django.views.decorators.http import require_POST
 
 from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
 from ilifu_catalog.accounts.permissions import admin_required
+from ilifu_catalog.header import signed_in_header_context
 from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
 from ilifu_catalog.software.models import (
     UNCATEGORISED_DOMAIN_SLUG,
@@ -122,7 +123,7 @@ from ilifu_catalog.software.models import (
 # never disagree about how many packages are indexed or how a username
 # abbreviates.
 from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
-from ilifu_catalog.theming import account_menu_context, theme_for_request
+from ilifu_catalog.theming import theme_for_request
 
 #: URL name of this screen. Every redirect out of a POST resolves it rather
 #: than repeating the path.
@@ -813,5 +814,5 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
             {'label': 'docs', 'url': DOCS_URL},
         ],
         'header_user': {'initials': _initials(username), 'username': username},
-        **account_menu_context(request),
+        **signed_in_header_context(request),
     }

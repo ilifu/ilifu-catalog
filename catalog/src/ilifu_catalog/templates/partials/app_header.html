@@ -16,10 +16,10 @@
   Context variables, all optional:
     header_stats     -- str. e.g. "1,412 packages · 8,930 binaries · scanned 12 min ago".
     header_nav_links -- iterable of {"label": str, "url": str}, rendered as
-                        plain links, in order. An entry may also carry
-                        "admin_only": True (see `permissions.admin_nav_links`),
-                        which only marks it in the markup — the screen it
-                        points at does its own gating.
+                        plain links, in order. The handoff specifies these
+                        exactly and they are the same for every signed-in
+                        user; anything conditional belongs in the account
+                        menu instead.
     header_action    -- {"label": str, "url": str}. Rendered as a solid
                         accent button after the nav links (the public
                         screen's "Sign in with ilifu").
@@ -34,6 +34,10 @@
                         profile to store one in.
     header_return_to -- str. The path the theme forms post back as `next`, so
                         choosing one returns to the page it was chosen on.
+    header_admin_links -- iterable of {"label": str, "url": str}: destinations
+                        only an admin is shown, listed at the top of the
+                        account menu. Built by `permissions.admin_nav_links`;
+                        marking a link here gates nothing, the view does.
 
   The account menu is a deliberate addition to the handoff, which designs no
   control for either action: three themes shipped that no user could select,
@@ -41,22 +45,22 @@
   the signed-in identity, and the header is where that identity already is.
 {% endcomment %}
 <header class="app-header">
-    <div class="app-header__wordmark">
+    {# The wordmark is the way home, as it is on every site. It matters more #}
+    {# here than usual: the request and admin screens have no other link back #}
+    {# to the catalogue except the nav row, and the public list has none at #}
+    {# all. Still three spans inside — the design draws `ilifu` at 700 and #}
+    {# `software` at 500 with a dim slash, and a link must not flatten that. #}
+    <a class="app-header__wordmark" href="{% url 'software_list' %}">
         <span class="app-header__wordmark-brand">ilifu</span>
         <span class="app-header__wordmark-slash">/</span>
         <span class="app-header__wordmark-product">software</span>
-    </div>
+    </a>
     {% if header_stats %}
         <span class="app-header__stats">{{ header_stats }}</span>
     {% endif %}
     <nav class="app-header__nav">
         {% for link in header_nav_links %}
-            {# `data-admin-link` marks an entry only admins are shown, from #}
-            {# the link's own `admin_only` flag rather than by matching its #}
-            {# label, so renaming the label cannot silently drop the hook. It #}
-            {# is a test and devtools marker, never a gate: `admin_required` #}
-            {# refuses everyone else at the view whatever the header renders. #}
-            <a href="{{ link.url }}"{% if link.admin_only %} data-admin-link{% endif %}>{{ link.label }}</a>
+            <a href="{{ link.url }}">{{ link.label }}</a>
         {% endfor %}
         {% if header_action %}
             <a class="btn btn--solid" href="{{ header_action.url }}">{{ header_action.label }}</a>
@@ -85,6 +89,21 @@
                      x-cloak
                      role="menu"
                      aria-label="Account and appearance">
+                    {# Admin destinations first: they are places to go, and #}
+                    {# they sit here rather than in the nav row because that #}
+                    {# row is specified by the handoff and is the same for #}
+                    {# everyone, while this menu is already where "things #}
+                    {# that depend on who you are" live. #}
+                    {# `data-admin-link` is a test and devtools marker, never #}
+                    {# a gate: `admin_required` refuses everyone else at the #}
+                    {# view whatever this renders. #}
+                    {% for link in header_admin_links %}
+                        <a class="app-header__menu-item" role="menuitem" href="{{ link.url }}" data-admin-link>
+                            <span class="app-header__menu-tick" aria-hidden="true">&nbsp;</span>
+                            {{ link.label }}
+                        </a>
+                    {% endfor %}
+                    {% if header_admin_links %}<hr class="app-header__menu-rule">{% endif %}
                     <p class="app-header__menu-heading">theme</p>
                     {# One form per theme rather than one form with three #}
                     {# submit buttons: `aria-checked` on a `menuitemradio` #}

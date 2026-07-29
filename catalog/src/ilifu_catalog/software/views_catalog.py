@@ -74,7 +74,8 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.utils.timesince import timesince
 
-from ilifu_catalog.accounts.permissions import admin_nav_links, login_required
+from ilifu_catalog.accounts.permissions import login_required
+from ilifu_catalog.header import signed_in_header_context
 from ilifu_catalog.software import detail_panels
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.models import (
@@ -88,7 +89,7 @@ from ilifu_catalog.software.models import (
     Version,
     version_sort_key,
 )
-from ilifu_catalog.theming import account_menu_context, theme_for_request
+from ilifu_catalog.theming import theme_for_request
 
 #: URL name of the shared root route, mounted by the M2 public list
 #: (see the module docstring's "Where this screen is mounted"). Every
@@ -372,12 +373,11 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'request software', 'url': reverse(REQUEST_FORM_ROUTE)},
-            *admin_nav_links(request),
             {'label': 'docs', 'url': DOCS_URL},
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],
         'header_user': {'initials': _initials(username), 'username': username},
-        **account_menu_context(request),
+        **signed_in_header_context(request),
     }
 
 

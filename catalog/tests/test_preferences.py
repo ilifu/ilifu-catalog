@@ -187,6 +187,37 @@ class TestHeaderControl:
         assert '_auth_user_id' not in client.session
 
 
+class TestWordmark:
+    """`ilifu / software`, top left, is the way back to the catalogue.
+
+    The convention every site follows, and the only way back from the request
+    and admin screens that does not depend on the browser's back button.
+    """
+
+    @pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)
+    def test_should_link_the_wordmark_home_on_every_signed_in_screen(
+        self, client: Client, url: str
+    ) -> None:
+        body = _squashed(client.get(url).content.decode())
+
+        assert f'<a class="app-header__wordmark" href="{reverse("software_list")}"' in body
+
+    def test_should_link_the_wordmark_home_for_an_anonymous_visitor(self) -> None:
+        # The public list is the root too, so the wordmark is still a way
+        # back there from wherever a link dropped someone.
+        body = _squashed(Client().get('/').content.decode())
+
+        assert f'<a class="app-header__wordmark" href="{reverse("software_list")}"' in body
+
+    def test_should_keep_the_wordmark_two_toned(self, client: Client) -> None:
+        # The design draws `ilifu` at 700 and `software` at 500 with a dim
+        # slash between; making it a link must not flatten that into one word.
+        body = _squashed(client.get('/').content.decode())
+
+        assert 'app-header__wordmark-brand">ilifu<' in body
+        assert 'app-header__wordmark-product">software<' in body
+
+
 class TestAdminLink:
     """The admin screen is reachable from the header, for admins only.
 
@@ -222,12 +253,38 @@ class TestAdminLink:
 
         assert 'data-admin-link' not in body
 
-    def test_should_not_link_the_admin_screen_to_itself(self, client: Client) -> None:
-        # The admin screen's own header links back to the catalogue; a link
-        # to the page you are already on is one users only click by mistake.
+    def test_should_offer_the_admin_screen_from_the_admin_screen_too(self, client: Client) -> None:
+        """A menu is a stable list of destinations, unlike the nav row.
+
+        The nav row omits a link to the page you are on, because there a
+        self-link is one users only click by mistake. A menu is read as "here
+        is everywhere you can go", and an entry appearing and disappearing
+        depending on the current page makes that list untrustworthy — so this
+        one is offered consistently wherever an admin is.
+        """
         body = client.get('/admin/scan').content.decode()
 
-        assert 'data-admin-link' not in body
+        assert 'data-admin-link' in body
+
+    def test_should_ask_the_database_who_you_are_only_once_per_request(
+        self, client: Client, django_assert_num_queries: object
+    ) -> None:
+        """The admin screen gates *and* renders the link, from one answer.
+
+        Group membership cannot change mid-request, so a second lookup is a
+        question already answered — and the admin screen's asserted query
+        budget would otherwise grow by one for no work done.
+        """
+        from django.test import RequestFactory
+
+        from ilifu_catalog.accounts.permissions import request_user_is_software_admin
+
+        request = RequestFactory().get('/')
+        request.user = User.objects.get(username='n.mokoena')  # type: ignore[attr-defined]
+
+        with django_assert_num_queries(1):  # type: ignore[operator]
+            assert request_user_is_software_admin(request) is True
+            assert request_user_is_software_admin(request) is True
 
     def test_should_still_refuse_a_plain_user_who_types_the_url(self, plain_client: Client) -> None:
         """Hiding the link is not the gate, and must not be mistaken for one."""

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import wraps
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from django.contrib.auth.decorators import login_required as login_required
 from django.contrib.auth.mixins import LoginRequiredMixin as LoginRequiredMixin
@@ -53,25 +53,49 @@ def user_is_software_admin(user: AbstractBaseUser | AnonymousUser) -> bool:
     return cast(AbstractUser, user).groups.filter(name=ADMIN_GROUP_NAME).exists()
 
 
-def admin_nav_links(request: HttpRequest) -> list[dict[str, object]]:
+#: Where `request_user_is_software_admin` memoises its answer. Set on the
+#: request, so it lives exactly as long as the request does.
+_ADMIN_CACHE_ATTR: Final[str] = '_ilifu_is_software_admin'
+
+
+def request_user_is_software_admin(request: HttpRequest) -> bool:
+    """`user_is_software_admin` for this request, asked of the database once.
+
+    Group membership cannot change midway through a request, so the second
+    caller in a request is asking a question already answered. The admin
+    screen has two — `admin_required` gating the view, and `admin_nav_links`
+    building the header — and without this the screen's asserted query budget
+    grows by one for no work done. Caching on the request rather than in a
+    module-level dict is what keeps it correct under concurrency and free of
+    anything to invalidate.
+    """
+    cached: bool | None = getattr(request, _ADMIN_CACHE_ATTR, None)
+    if cached is None:
+        cached = user_is_software_admin(request.user)
+        setattr(request, _ADMIN_CACHE_ATTR, cached)
+    return cached
+
+
+def admin_nav_links(request: HttpRequest) -> list[dict[str, str]]:
     """The header nav entries only an admin should see — today, just one.
 
-    A list rather than an optional link so a screen can splat it into its own
-    `header_nav_links` wherever it wants the entries to sit, and so a second
-    admin-only destination needs no new plumbing.
+    Rendered at the top of the account menu (see `header.py`), not in the
+    header's nav row: that row is specified by the handoff and is the same for
+    every signed-in user, while the menu is already where everything that
+    depends on who you are lives. A list rather than an optional link so a
+    second admin-only destination needs no new plumbing.
 
-    The condition lives here, once, rather than in each screen's
-    `_header_context`: a screen that forgot it would either hide the admin
-    screen from admins or advertise it to everyone, and both are the kind of
-    mistake that survives review because the page still renders.
+    The condition lives here, once: a screen that forgot it would either hide
+    the admin screen from admins or advertise it to everyone, and both are the
+    kind of mistake that survives review because the page still renders.
 
     This is **discoverability, not access**. `admin_required` is the gate and
     stays the gate — hiding a link has never stopped anyone typing a URL, and
     a test asserts a plain user still gets a 403 from the screen itself.
     """
-    if not user_is_software_admin(getattr(request, 'user', AnonymousUser())):
+    if not hasattr(request, 'user') or not request_user_is_software_admin(request):
         return []
-    return [{'label': 'admin', 'url': reverse('admin_scan'), 'admin_only': True}]
+    return [{'label': 'admin', 'url': reverse('admin_scan')}]
 
 
 def admin_required(view_func: _ViewFunc) -> _ViewFunc:
@@ -86,7 +110,7 @@ def admin_required(view_func: _ViewFunc) -> _ViewFunc:
     @wraps(view_func)
     @login_required
     def wrapped_view(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
-        if not user_is_software_admin(request.user):
+        if not request_user_is_software_admin(request):
             raise PermissionDenied('this page requires the ilifu-software-admin group')
         return view_func(request, *args, **kwargs)
 
