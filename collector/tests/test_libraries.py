@@ -1,0 +1,284 @@
+"""Tests for reading installed R libraries and Python distributions.
+
+Real trees under `tmp_path` throughout — real `DESCRIPTION` files, real
+`.dist-info` directories — because directory layout and metadata parsing are
+exactly what is under test. The fixtures mirror what is actually on the ilifu
+cluster; where a case looks contrived it is usually not (see the two
+`site-packages` trees under one prefix, which `mamba` really ships).
+"""
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from ilifu_collector.libraries import ECOSYSTEM_PYTHON, ECOSYSTEM_R, scan_libraries
+
+# `/software/common/R/4.4.1/lib/R/library/dplyr/DESCRIPTION`, abridged. Note
+# the continuation lines and the `Description:` field, which a naive
+# line-splitter mistakes for structure.
+DPLYR_DESCRIPTION = """Type: Package
+Package: dplyr
+Title: A Grammar of Data Manipulation
+Version: 1.1.4
+Authors@R: c(
+    person("Hadley", "Wickham", , "hadley@posit.co", role = c("aut", "cre")),
+    person("Posit Software, PBC", role = c("cph", "fnd"))
+  )
+Description: A fast, consistent tool for working with data frame like
+    objects, both in memory and out of memory.
+License: MIT + file LICENSE
+"""
+
+# `aiohttp-3.13.2.dist-info/METADATA`, abridged.
+AIOHTTP_METADATA = """Metadata-Version: 2.4
+Name: aiohttp
+Version: 3.13.2
+Summary: Async http client/server framework (asyncio)
+Project-URL: Homepage, https://github.com/aio-libs/aiohttp
+Project-URL: Chat: Matrix, https://matrix.to/#/#aio-libs:matrix.org
+Classifier: Development Status :: 5 - Production/Stable
+Classifier: Intended Audience :: Developers
+
+# aiohttp
+
+Read the docs. To pin an older release:
+
+    Version: 1.0.0
+
+That line is prose, not metadata.
+"""
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def _r_library(prefix: Path, name: str, description: str) -> None:
+    _write(prefix / 'lib' / 'R' / 'library' / name / 'DESCRIPTION', description)
+
+
+def _python_dist(prefix: Path, interpreter: str, dist: str, metadata: str) -> None:
+    _write(
+        prefix / 'lib' / interpreter / 'site-packages' / f'{dist}.dist-info' / 'METADATA',
+        metadata,
+    )
+
+
+class TestRLibraries:
+    def test_should_read_a_library_when_the_prefix_has_an_r_library_tree(
+        self, tmp_path: Path
+    ) -> None:
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [(lib.ecosystem, lib.name, lib.version) for lib in libraries] == [
+            (ECOSYSTEM_R, 'dplyr', '1.1.4')
+        ]
+
+    def test_should_take_the_package_field_rather_than_the_directory_name(
+        self, tmp_path: Path
+    ) -> None:
+        # The two normally agree, and when they do not the metadata is right —
+        # a directory can be renamed, `Package:` is what R itself reports.
+        _write(
+            tmp_path / 'lib' / 'R' / 'library' / 'renamed' / 'DESCRIPTION',
+            'Package: dplyr\nVersion: 1.1.4\n',
+        )
+
+        assert scan_libraries(tmp_path)[0].name == 'dplyr'
+
+    def test_should_not_be_confused_by_a_continuation_line(self, tmp_path: Path) -> None:
+        # `Authors@R:` and `Description:` both continue over indented lines,
+        # and one of dplyr's contains `person(...)` with a colon in it.
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+
+        assert scan_libraries(tmp_path)[0].version == '1.1.4'
+
+    def test_should_skip_a_library_whose_metadata_names_no_version(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _r_library(tmp_path, 'broken', 'Package: broken\nTitle: No version here\n')
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [lib.name for lib in libraries] == ['dplyr']
+        assert 'incomplete library metadata' in caplog.text
+
+    def test_should_ignore_a_directory_with_no_description_file(self, tmp_path: Path) -> None:
+        (tmp_path / 'lib' / 'R' / 'library' / 'Meta').mkdir(parents=True)
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+
+        assert [lib.name for lib in scan_libraries(tmp_path)] == ['dplyr']
+
+
+class TestPythonDistributions:
+    def test_should_read_a_distribution_from_its_dist_info_metadata(self, tmp_path: Path) -> None:
+        _python_dist(tmp_path, 'python3.13', 'aiohttp-3.13.2', AIOHTTP_METADATA)
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [(lib.ecosystem, lib.name, lib.version) for lib in libraries] == [
+            (ECOSYSTEM_PYTHON, 'aiohttp', '3.13.2')
+        ]
+
+    def test_should_stop_reading_at_the_blank_line_before_the_body(self, tmp_path: Path) -> None:
+        """A README containing `Version: 1.0.0` must not become the version.
+
+        METADATA is headers, a blank line, then the project's entire README —
+        which for a Python package very often contains lines that look exactly
+        like metadata. AIOHTTP_METADATA's body has one on purpose.
+        """
+        _python_dist(tmp_path, 'python3.13', 'aiohttp-3.13.2', AIOHTTP_METADATA)
+
+        assert scan_libraries(tmp_path)[0].version == '3.13.2'
+
+    def test_should_keep_the_first_value_when_a_field_legitimately_repeats(
+        self, tmp_path: Path
+    ) -> None:
+        # `Project-URL` and `Classifier` repeat by design, so "last wins"
+        # would be the wrong rule to generalise from.
+        _python_dist(tmp_path, 'python3.13', 'aiohttp-3.13.2', AIOHTTP_METADATA)
+
+        assert scan_libraries(tmp_path)[0].name == 'aiohttp'
+
+    def test_should_read_an_egg_info_directory(self, tmp_path: Path) -> None:
+        # Real: `/software/common/python/2.7.18` still ships these.
+        _write(
+            tmp_path / 'lib' / 'python2.7' / 'site-packages' / 'six-1.16.0.egg-info' / 'PKG-INFO',
+            'Metadata-Version: 1.2\nName: six\nVersion: 1.16.0\n',
+        )
+
+        assert [(lib.name, lib.version) for lib in scan_libraries(tmp_path)] == [('six', '1.16.0')]
+
+    def test_should_read_a_flat_egg_info_file(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path / 'lib' / 'python2.7' / 'site-packages' / 'six.egg-info',
+            'Metadata-Version: 1.2\nName: six\nVersion: 1.16.0\n',
+        )
+
+        assert [(lib.name, lib.version) for lib in scan_libraries(tmp_path)] == [('six', '1.16.0')]
+
+    def test_should_ignore_the_importable_package_directories(self, tmp_path: Path) -> None:
+        # site-packages holds both the metadata directories and the importable
+        # modules themselves; only the former describe an installation.
+        _python_dist(tmp_path, 'python3.13', 'aiohttp-3.13.2', AIOHTTP_METADATA)
+        (tmp_path / 'lib' / 'python3.13' / 'site-packages' / 'aiohttp').mkdir()
+        (tmp_path / 'lib' / 'python3.13' / 'site-packages' / 'aiohttp' / '__init__.py').touch()
+
+        assert len(scan_libraries(tmp_path)) == 1
+
+    def test_should_read_every_interpreter_tree_under_one_prefix(self, tmp_path: Path) -> None:
+        _python_dist(tmp_path, 'python3.12', 'numpy-1.26.4', 'Name: numpy\nVersion: 1.26.4\n')
+        _python_dist(tmp_path, 'python3.13', 'aiohttp-3.13.2', AIOHTTP_METADATA)
+
+        assert [lib.name for lib in scan_libraries(tmp_path)] == ['aiohttp', 'numpy']
+
+
+class TestDeduplicationAndOrder:
+    def test_should_report_one_entry_when_two_interpreter_trees_share_a_distribution(
+        self, tmp_path: Path
+    ) -> None:
+        """Real, not hypothetical: `mamba` ships both `lib/python3.12` and
+        `lib/python3.1`, holding the same distributions.
+
+        Without this the payload would carry a duplicate `(ecosystem, name)`,
+        which the contract rejects outright — so a whole root's scan would 422
+        on one oddly-laid-out install.
+        """
+        _python_dist(tmp_path, 'python3.1', 'numpy-1.26.4', 'Name: numpy\nVersion: 1.26.4\n')
+        _python_dist(tmp_path, 'python3.12', 'numpy-1.26.4', 'Name: numpy\nVersion: 1.26.4\n')
+
+        assert [lib.name for lib in scan_libraries(tmp_path)] == ['numpy']
+
+    def test_should_resolve_a_conflict_the_same_way_on_every_scan(self, tmp_path: Path) -> None:
+        """First wins over a *sorted* walk, so the answer cannot flap.
+
+        `os.scandir` order is not a promise on shared cluster storage. If the
+        winner varied, the server's diff would see a changed version and write
+        an "updated ... libraries" change event on every scan of an install
+        nobody had touched.
+        """
+        _python_dist(tmp_path, 'python3.1', 'numpy-1.26.4', 'Name: numpy\nVersion: 1.26.4\n')
+        _python_dist(tmp_path, 'python3.12', 'numpy-2.1.0', 'Name: numpy\nVersion: 2.1.0\n')
+
+        first = scan_libraries(tmp_path)
+        second = scan_libraries(tmp_path)
+
+        assert first == second
+        assert first[0].version == '1.26.4'
+
+    def test_should_sort_by_ecosystem_then_name(self, tmp_path: Path) -> None:
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+        _r_library(tmp_path, 'ggplot2', 'Package: ggplot2\nVersion: 3.5.1\n')
+        _python_dist(tmp_path, 'python3.13', 'aiohttp-3.13.2', AIOHTTP_METADATA)
+        _python_dist(tmp_path, 'python3.13', 'numpy-2.1.0', 'Name: numpy\nVersion: 2.1.0\n')
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [(lib.ecosystem, lib.name) for lib in libraries] == [
+            (ECOSYSTEM_PYTHON, 'aiohttp'),
+            (ECOSYSTEM_PYTHON, 'numpy'),
+            (ECOSYSTEM_R, 'dplyr'),
+            (ECOSYSTEM_R, 'ggplot2'),
+        ]
+
+    def test_should_keep_one_name_in_both_ecosystems(self, tmp_path: Path) -> None:
+        # `jsonlite` exists on CRAN and on PyPI, and they are different things.
+        _r_library(tmp_path, 'jsonlite', 'Package: jsonlite\nVersion: 1.8.9\n')
+        _python_dist(tmp_path, 'python3.13', 'jsonlite-0.1.0', 'Name: jsonlite\nVersion: 0.1.0\n')
+
+        assert len(scan_libraries(tmp_path)) == 2
+
+
+class TestAbsentAndUnreadableTrees:
+    def test_should_report_nothing_when_the_prefix_has_neither_tree(self, tmp_path: Path) -> None:
+        (tmp_path / 'bin').mkdir()
+
+        assert scan_libraries(tmp_path) == []
+
+    def test_should_report_nothing_when_the_prefix_does_not_exist(self, tmp_path: Path) -> None:
+        # A container-wrapper module derives a prefix that is a directory of
+        # shell scripts, or nothing at all. Neither is an error.
+        assert scan_libraries(tmp_path / 'nowhere') == []
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason='root ignores directory permissions')
+    def test_should_warn_and_continue_when_a_library_directory_cannot_be_listed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """One EACCES must not take down the scan.
+
+        Shared cluster storage has directories the collector cannot read, and
+        losing a root's whole catalogue to one of them is much worse than
+        losing one library.
+        """
+        library_root = tmp_path / 'lib' / 'R' / 'library'
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+        (library_root / 'locked').mkdir()
+        (library_root / 'locked').chmod(0o000)
+        try:
+            libraries = scan_libraries(tmp_path)
+        finally:
+            (library_root / 'locked').chmod(stat.S_IRWXU)
+
+        assert [lib.name for lib in libraries] == ['dplyr']
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason='root ignores file permissions')
+    def test_should_warn_and_continue_when_a_metadata_file_cannot_be_read(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+        _r_library(tmp_path, 'locked', 'Package: locked\nVersion: 1.0\n')
+        locked = tmp_path / 'lib' / 'R' / 'library' / 'locked' / 'DESCRIPTION'
+        locked.chmod(0o000)
+        try:
+            libraries = scan_libraries(tmp_path)
+        finally:
+            locked.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+        assert [lib.name for lib in libraries] == ['dplyr']
+        assert 'could not read' in caplog.text
