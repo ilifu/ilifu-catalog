@@ -1,0 +1,186 @@
+"""Tests for the theme control and the sign-out link in the app header.
+
+Three themes have shipped since M0 and `UserProfile.theme` has been the
+highest-precedence input to `theming.resolve_theme` throughout — but nothing
+wrote it, so it was the one shipped feature a user could not reach. These
+cover the control that writes it, and the sign-out link beside it, which had
+a route (`oidc_logout`) and no way to reach it either.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from django.contrib.auth.models import Group, User
+from django.test import Client
+from django.urls import reverse
+
+from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.theming import DEFAULT_THEME
+
+pytestmark = pytest.mark.django_db
+
+PREFERENCES_URL = '/software/preferences'
+
+#: Every screen carrying the signed-in header. Parametrised so a fourth one
+#: cannot appear without the control, the way the stored preference itself
+#: was once ignored by every screen at once.
+AUTHENTICATED_SCREENS = ['/software', '/software/request', '/admin/software/scan']
+
+
+def _squashed(markup: str) -> str:
+    """`markup` with every run of whitespace collapsed to one space.
+
+    Attribute order within an element is meaningful to these tests;
+    where the formatter chose to break the line is not.
+    """
+    return re.sub(r'\s+', ' ', markup)
+
+
+@pytest.fixture
+def user() -> User:
+    signed_in_user = User.objects.create_user(username='n.mokoena', password='irrelevant')
+    signed_in_user.groups.add(Group.objects.get_or_create(name=ADMIN_GROUP_NAME)[0])
+    return signed_in_user
+
+
+@pytest.fixture
+def client(user: User) -> Client:
+    signed_in = Client()
+    signed_in.force_login(user)
+    return signed_in
+
+
+class TestSetTheme:
+    def test_should_store_the_theme_when_a_signed_in_user_chooses_one(
+        self, client: Client, user: User
+    ) -> None:
+        client.post(PREFERENCES_URL, {'theme': 'amber', 'next': '/software'})
+
+        user.profile.refresh_from_db()
+        assert user.profile.theme == 'amber'
+
+    def test_should_apply_the_stored_theme_on_the_next_page_load(self, client: Client) -> None:
+        # The whole point of the control: the read path already worked, so
+        # this is what makes the round trip real rather than a stored value
+        # nothing renders.
+        client.post(PREFERENCES_URL, {'theme': 'idia', 'next': '/software'})
+
+        assert b'data-theme="idia"' in client.get('/software').content
+
+    def test_should_return_to_the_page_the_choice_was_made_on(self, client: Client) -> None:
+        response = client.post(PREFERENCES_URL, {'theme': 'amber', 'next': '/software/request'})
+
+        assert response.status_code == 302
+        assert response.headers['Location'] == '/software/request'
+
+    def test_should_fall_back_to_the_catalog_when_no_return_page_is_given(
+        self, client: Client
+    ) -> None:
+        response = client.post(PREFERENCES_URL, {'theme': 'amber'})
+
+        assert response.headers['Location'] == reverse('software_list')
+
+    def test_should_refuse_to_redirect_to_another_host(self, client: Client, user: User) -> None:
+        """`next` comes off a form and is therefore attacker-supplied.
+
+        An open redirect on a POST that also changes state is worth closing
+        even though the value here is only ever written by our own template.
+        """
+        response = client.post(PREFERENCES_URL, {'theme': 'amber', 'next': 'https://evil.example/'})
+
+        assert response.headers['Location'] == reverse('software_list')
+        user.profile.refresh_from_db()
+        assert user.profile.theme == 'amber'
+
+    @pytest.mark.parametrize('bad_theme', ['', 'chartreuse', 'DARK', '../../etc/passwd'])
+    def test_should_ignore_a_theme_the_app_does_not_ship(
+        self, client: Client, user: User, bad_theme: str
+    ) -> None:
+        # An unrecognised `data-theme` falls through to whatever `:root`
+        # declares, so storing one would be a silent, permanent wrong render
+        # for that user — `resolve_theme` guards the read path for the same
+        # reason, and this guards the write path.
+        client.post(PREFERENCES_URL, {'theme': bad_theme, 'next': '/software'})
+
+        user.profile.refresh_from_db()
+        assert user.profile.theme == DEFAULT_THEME
+
+    def test_should_refuse_a_get(self, client: Client) -> None:
+        assert client.get(PREFERENCES_URL).status_code == 405
+
+    def test_should_send_an_anonymous_visitor_to_sign_in(self) -> None:
+        # Anonymous visitors have no profile to write, and the public list is
+        # cached per theme for every visitor — so the control is not offered
+        # to them and the endpoint does not serve them either.
+        response = Client().post(PREFERENCES_URL, {'theme': 'amber'})
+
+        assert response.status_code == 302
+        assert '/oidc/authenticate/' in response.headers['Location']
+
+
+class TestHeaderControl:
+    @pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)
+    def test_should_offer_every_shipped_theme_on_every_signed_in_screen(
+        self, client: Client, url: str
+    ) -> None:
+        body = client.get(url).content.decode()
+
+        for theme in ('dark', 'idia', 'amber'):
+            assert f'data-theme-choice="{theme}"' in body
+
+    @pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)
+    def test_should_offer_sign_out_on_every_signed_in_screen(
+        self, client: Client, url: str
+    ) -> None:
+        body = client.get(url).content.decode()
+
+        assert reverse('oidc_logout') in body
+        assert 'data-sign-out' in body
+
+    def test_should_mark_the_active_theme_so_it_reads_as_chosen(self, client: Client) -> None:
+        client.post(PREFERENCES_URL, {'theme': 'idia', 'next': '/software'})
+
+        # Whitespace-normalised: the two attributes are on one element but
+        # the formatter is free to put them on separate lines, and that is
+        # not what this test is about.
+        body = _squashed(client.get('/software').content.decode())
+
+        assert 'data-theme-choice="idia" aria-checked="true"' in body
+        assert 'data-theme-choice="amber" aria-checked="false"' in body
+
+    def test_should_return_to_the_current_screen_after_choosing_a_theme(
+        self, client: Client
+    ) -> None:
+        body = client.get('/software/request').content.decode()
+
+        assert 'value="/software/request"' in body
+
+    def test_should_not_offer_the_control_to_an_anonymous_visitor(self) -> None:
+        """The public list has no user block, so it has nothing to hang this on.
+
+        It is also cached per theme for every visitor, so a per-visitor
+        control there would be actively wrong.
+        """
+        body = Client().get('/software').content.decode()
+
+        assert 'data-theme-choice' not in body
+        assert 'data-sign-out' not in body
+
+    def test_should_sign_out_by_post_rather_than_by_a_link(self, client: Client) -> None:
+        # Signing out changes state, so it must not be reachable by anything
+        # that prefetches or crawls a GET.
+        body = client.get('/software').content.decode()
+        squashed = _squashed(body)
+        sign_out_block = squashed[: squashed.index('data-sign-out')]
+
+        assert sign_out_block.rindex('method="post"') > sign_out_block.rindex('<form') - 1
+
+    def test_should_actually_sign_the_user_out_when_the_control_is_used(
+        self, client: Client
+    ) -> None:
+        response = client.post(reverse('oidc_logout'))
+
+        assert response.status_code == 302
+        assert '_auth_user_id' not in client.session

@@ -3,6 +3,7 @@
 from django.conf import settings
 from django.urls import URLPattern, URLResolver, include, path
 
+from ilifu_catalog.accounts.views import set_theme
 from ilifu_catalog.software.api import api
 from ilifu_catalog.software.views_admin import (
     admin_category_rule_delete,
@@ -36,6 +37,11 @@ urlpatterns: list[URLPattern | URLResolver] = [
     # reach the detail pane, `detail` re-renders the detail pane and brings
     # the left column along out-of-band. See
     # `ilifu_catalog.software.views_catalog`'s module docstring.
+    # The one preference a signed-in user can set. Mounted under `software/`
+    # with the rest of the screens rather than under `oidc/`, because it is
+    # a product preference that happens to be stored on the auth app's
+    # profile — nothing about it is part of the OIDC flow.
+    path('software/preferences', set_theme, name='set_theme'),
     path('software/results', catalog_results, name='catalog_results'),
     path('software/detail', catalog_detail, name='catalog_detail'),
     # The man reader's `view raw roff ↗`. Login-gated like the screen it is

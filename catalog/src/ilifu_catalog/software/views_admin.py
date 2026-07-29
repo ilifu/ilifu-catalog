@@ -122,7 +122,7 @@ from ilifu_catalog.software.models import (
 # never disagree about how many packages are indexed or how a username
 # abbreviates.
 from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
-from ilifu_catalog.theming import theme_for_request
+from ilifu_catalog.theming import account_menu_context, theme_for_request
 
 #: URL name of this screen. Every redirect out of a POST resolves it rather
 #: than repeating the path.
@@ -813,4 +813,5 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
             {'label': 'docs', 'url': DOCS_URL},
         ],
         'header_user': {'initials': _initials(username), 'username': username},
+        **account_menu_context(request),
     }

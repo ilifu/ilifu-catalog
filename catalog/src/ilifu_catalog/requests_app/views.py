@@ -54,7 +54,7 @@ from django.utils.timesince import timesince
 from ilifu_catalog.accounts.permissions import login_required
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
-from ilifu_catalog.theming import theme_for_request
+from ilifu_catalog.theming import account_menu_context, theme_for_request
 
 from .forms import SoftwareRequestForm
 from .models import RequestStatus, SoftwareRequest
@@ -242,6 +242,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],
         'header_user': {'initials': _initials(username), 'username': username},
+        **account_menu_context(request),
     }
 
 

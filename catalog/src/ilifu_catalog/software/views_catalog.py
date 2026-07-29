@@ -88,7 +88,7 @@ from ilifu_catalog.software.models import (
     Version,
     version_sort_key,
 )
-from ilifu_catalog.theming import theme_for_request
+from ilifu_catalog.theming import account_menu_context, theme_for_request
 
 #: URL name of the shared `/software` route, mounted by the M2 public list
 #: (see the module docstring's "Where this screen is mounted"). Every
@@ -376,6 +376,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],
         'header_user': {'initials': _initials(username), 'username': username},
+        **account_menu_context(request),
     }
 
 
