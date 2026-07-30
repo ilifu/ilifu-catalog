@@ -370,7 +370,13 @@ class TestBackendAdminAllowList:
 
 
 class TestBackendAtomicity:
-    """A half-created account is worse than a refused login. See `create_user`."""
+    """A half-written account is worse than a refused login.
+
+    Both write paths take the same shape: everything inside one transaction,
+    `IntegrityError` caught outside it and turned into the `SuspiciousOperation`
+    that `mozilla_django_oidc` treats as an ordinary failed login. See
+    `create_user` for why the catch cannot sit inside the block.
+    """
 
     def test_should_create_nothing_when_the_identity_row_cannot_be_written(
         self, monkeypatch: pytest.MonkeyPatch
@@ -385,6 +391,33 @@ class TestBackendAtomicity:
 
         assert get_user_model().objects.filter(username='riya').count() == 0
         assert UserProfile.objects.count() == 0
+
+    def test_should_fail_the_login_cleanly_when_a_rename_loses_a_race(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The update path's mirror of `create_user`'s guard.
+
+        `_available_username` checks and then saves, so a username freed by a
+        third person's rename can be found free by two logins at once. The
+        loser hits the unique constraint, and must fail its login the way a
+        collision on create does rather than escaping as a 500. Patching the
+        chosen name to one already held is what that lost race looks like from
+        `save()`'s side.
+        """
+        backend = IlifuOIDCAuthenticationBackend()
+        user = backend.create_user(_claims())
+        get_user_model().objects.create_user(username='taken-by-the-winner')
+        monkeypatch.setattr(
+            IlifuOIDCAuthenticationBackend,
+            '_available_username',
+            classmethod(lambda cls, identity, *, exclude_pk: 'taken-by-the-winner'),
+        )
+
+        with pytest.raises(SuspiciousOperation):
+            backend.update_user(user, _claims())
+
+        user.refresh_from_db()
+        assert user.username == 'riya'
 
 
 class TestUserProfileSignal:

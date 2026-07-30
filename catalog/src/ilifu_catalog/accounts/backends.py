@@ -159,14 +159,31 @@ class IlifuOIDCAuthenticationBackend(OIDCAuthenticationBackend):  # type: ignore
         `SoftwareRequest.user` is a foreign key by primary key, the session
         stores the primary key, and `get_session_auth_hash()` derives from the
         password — so a rename does not orphan a request or sign anyone out.
+
+        The `IntegrityError` guard mirrors `create_user`'s, for the same
+        reason and with the same shape. `_available_username` checks and then
+        saves, so a name freed by a third person's rename can be found free by
+        two logins at once; the loser hits the unique constraint. That is a
+        refused login, not a 500, and the transaction is what leaves them
+        their previous username rather than half a rename.
         """
         identity = self._identity(claims)
-        with transaction.atomic():
-            user.username = self._available_username(identity, exclude_pk=user.pk)
-            user.first_name = identity.given_name
-            user.last_name = identity.family_name
-            user.save(update_fields=['username', 'first_name', 'last_name'])
-            self._sync_admin_group(user, identity.is_admin)
+        try:
+            with transaction.atomic():
+                user.username = self._available_username(identity, exclude_pk=user.pk)
+                user.first_name = identity.given_name
+                user.last_name = identity.family_name
+                user.save(update_fields=['username', 'first_name', 'last_name'])
+                self._sync_admin_group(user, identity.is_admin)
+        except IntegrityError as error:
+            # Caught outside the atomic block, for the reason `create_user`
+            # spells out. `refresh_from_db` because the in-memory `user` still
+            # carries the name that failed to save, and it is the object the
+            # caller — and any later handler in the same request — goes on
+            # holding.
+            user.refresh_from_db()
+            logger.warning('OIDC user update failed for sub=%s', identity.subject)
+            raise SuspiciousOperation('could not update the user for these claims') from error
         return user
 
     @staticmethod
