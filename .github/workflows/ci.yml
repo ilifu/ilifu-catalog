@@ -112,6 +112,15 @@ jobs:
         # turns that skip into a real run in CI.
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mandoc
 
+      - name: Check the migrations match the models
+        # The standing guard against model/migration drift. It matters more
+        # than usual here because the migrations were regenerated into a
+        # single initial per app rather than appended to: `makemigrations`
+        # is now something a change to `models.py` is expected to be followed
+        # by, and a missing one shows up as a column that does not exist at
+        # runtime rather than as a failing test.
+        run: uv run python catalog/manage.py makemigrations --check --dry-run
+
       - name: Run tests under coverage
         run: uv run coverage run -m pytest
 
@@ -139,6 +148,7 @@ jobs:
             middleware.py
             lmod.py
             libraries.py
+            walking.py
           )
 
           found_files=()

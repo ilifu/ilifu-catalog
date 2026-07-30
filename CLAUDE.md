@@ -98,8 +98,10 @@ request form, admin).
 
 This is a **working implementation, not a finished product.** The known gaps, ranked, are
 listed under "Open" in the README — read that list before concluding something is missing by
-accident. The first is that **three themes ship and no UI control sets one**: the read path
-works, but the handoff never designed the control, so it was wired rather than invented.
+accident. The first is that **`/api/docs` and `/api/openapi.json` are anonymous in
+production**: the ingest endpoints themselves are bearer-gated and no catalogue data leaks,
+so it is schema disclosure rather than access, but it is left as a deliberate call because
+closing it changes the production API surface.
 
 The end-to-end loop (sign in, register a scan root, issue a collector token, ingest a
 snapshot) is written out under "First run" in the README. It is not discoverable from the
@@ -193,7 +195,23 @@ which is the difference between reading the code and arguing with it.
 - **Desktop only, by decision.** Wrapper is `min-width: 1180px`. No mobile layout has been
   designed — don't invent one.
 - **Categories cannot be inferred.** Domains come from an editable keyword/regex → domain
-  mapping table plus an `Uncategorised` bucket for triage, never from guesswork.
+  mapping table plus an `Uncategorised` bucket for triage, never from guesswork. Both the
+  rules *and the domains themselves* are editable from the admin screen's Category mapping
+  panel, and a package can be re-homed from the catalog detail pane's `categorise as`
+  control — which writes a per-package `CategoryRule` as well as `Package.domain`, because
+  `recategorise` recomputes every domain from the rule table and would otherwise silently
+  undo a bare domain write.
+- **A domain's slug is derived once, from its name, and never changes** — renaming edits the
+  display name only. `?domain=<slug>` is URL state that `HX-Push-Url` publishes, and
+  `views_catalog._resolve_domain_slug` *silently drops* an unknown slug, so an editable slug
+  would quietly degrade every shared catalog link into "nothing selected" with nothing
+  saying why. It is also what makes renaming `Uncategorised` safe: three modules find that
+  row by literal slug, so only its deletion is refused.
+- **An ingest that reports zero packages for a populated root is refused, not applied**
+  (`ingest._refuse_a_total_wipe`). Full-snapshot semantics make absence mean removal, but
+  "the admin removed everything" and "the collector found nothing" arrive as the same empty
+  list — and every other check passes for both. To retire a root, delete or disable it on
+  the admin screen, which cascades.
 - **Selection cascades**: choosing a package resets version to newest, man page to the first
   available, and tab to `man pages`. Choosing a version resets the selected man page (man
   inventory is per version). Two documented exceptions, both a result row keeping its own

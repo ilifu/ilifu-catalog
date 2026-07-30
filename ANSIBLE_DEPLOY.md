@@ -151,6 +151,17 @@ An extra `manage.py migrate` from the playbook is at best redundant and at worst
 a container that is still starting. If you want a gate, wait on the containers becoming
 healthy instead.
 
+**Before the first production deploy, the migrations were collapsed** to one generated
+initial per app. `0001_initial` and `0004_search_vectors` were rewritten *under their
+existing names* rather than superseded via `replaces`, which is safe only because nothing
+has been deployed. On any database that already ran the old set — a dev or staging box that
+predates this — `migrate` reports "No migrations to apply" and exits 0 while `software_library`
+is never created, and the catalog screen then 500s on every keystroke because `search.py`
+queries it unconditionally. There is no repair short of `docker compose down -v` and a fresh
+`pgdata`. This applies once, to environments predating the first release; from here the
+migrations are append-only again, and CI runs `makemigrations --check --dry-run` so a model
+change without one fails the build.
+
 **Rollback** is `IMAGE_TAG=<previous-sha>` and the same two commands — with the standing
 caveat that this does not un-apply migrations. A release containing a destructive migration
 is not rollback-safe by image tag alone; check `catalog/src/ilifu_catalog/software/
@@ -195,7 +206,9 @@ Deploying it is a separate job with different prerequisites:
 - **lmod, for module roots.** The scanner reads modulefiles through `module show` rather
   than parsing Lua itself, so it needs `LMOD_CMD` and `LMOD_DIR` in its environment (a
   login shell that sourced lmod's init exports both) or `lmod` on `PATH`. Without it,
-  `scan --kind module` refuses to start and says so;
+  both `scan --kind module` and `watch --kind module` refuse to start and say so — `watch`
+  checks up front rather than at the first filesystem event, because its loop deliberately
+  swallows rescan errors and would otherwise run forever without ever scanning anything;
 - `apptainer` on `PATH` for container roots;
 - `$ILIFU_COLLECTOR_TOKEN` set to the plaintext from §6.3, and network reach to the site.
 

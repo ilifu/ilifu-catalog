@@ -260,56 +260,53 @@ the top of `.github/workflows/ci.yml` for why.
 Known gaps, ranked by what to fix first. Each was found by review and deliberately left
 rather than overlooked.
 
-1. **No theme control.** Three themes ship and every authenticated screen honours
-   `UserProfile.theme`, but nothing in the UI writes it — the only shipped feature a user
-   cannot reach. The handoff calls the theme "a user preference" and never designs the
-   control, so the read path was wired and the control was not invented. Smallest honest
-   step: a three-item control in the header posting to `POST /preferences`.
-2. **`/api/docs` and `/api/openapi.json` are anonymous in production.** They expose the
+1. **`/api/docs` and `/api/openapi.json` are anonymous in production.** They expose the
    ingest contract's endpoint paths and payload schemas. No catalogue data leaks and the
    endpoints themselves are bearer-token gated, so this is disclosure rather than access.
    Fix is `docs_url=None` when `DEBUG` is off — left as a deliberate call because it changes
    the production API surface.
-3. **The public list renders duplicate chips for same-named packages.** `Package.name` is
+2. **The public list renders duplicate chips for same-named packages.** `Package.name` is
    not unique (only `slug` is), so `blast` as a container and `blast` as a module are two
    indistinguishable chips. The catalog screen disambiguates with its `mod`/`sif` tag; the
    public page deliberately has none. Needs a product decision first — on a names-only page,
    is that one thing the cluster has, or two?
-4. **`rescan all` records an intention, not an action.** The collector runs on a cluster
+3. **`rescan all` records an intention, not an action.** The collector runs on a cluster
    node and pushes; there is no server-to-collector channel. The screen says so plainly.
    Closing it needs a poll endpoint or a queue the collector subscribes to.
-5. **`docs` and `request an account` are dead anchors** on all four screens, pending a real
+4. **`docs` and `request an account` are dead anchors** on all four screens, pending a real
    documentation URL and an account-request flow.
-6. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
+5. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
    duration, failed jobs, job count, and live watcher liveness. Each is shown as
    `not measured` or replaced with something real rather than estimated. Closing them means
    the collector reporting durations and outcomes, so both sides of `contracts/` move.
-7. **Container roots are not scanned for libraries.** A module scan reads the R and Python
+6. **Container roots are not scanned for libraries.** A module scan reads the R and Python
    libraries installed in its prefix; the RStudio and python-ml *containers* report none,
    because reading them means listing paths inside the image. Their wrapper modulefiles
    point `PATH` at a directory of shell scripts, so the derived prefix is correctly not an
    install prefix and the scan finds nothing rather than erroring. Closing it is
    `libraries.py`'s logic again, expressed through `ContainerRuntime`.
-8. **A library never counts as "already installed" on the request form.** `check_name_exists`
+7. **A library never counts as "already installed" on the request form.** `check_name_exists`
    matches packages and binaries only, so requesting `pandas` is not told it is vendored
    inside one Python install. That is sometimes exactly the useful answer and sometimes a
    way to suppress a legitimate request for a standalone module; it needs an ops decision,
    not a code change.
-9. **Four collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
-   an unreadable directory aborts a whole scan, `apptainer exec` has no timeout, concurrent
-   applies for one root are unserialised, and the container digest-skip never engages.
-   (`libraries.py` survives an unreadable directory; `modules.py`'s own walk still does not.)
-   The concurrency one is now slightly more reachable than it was: `/complete` enqueues an
-   apply on every call rather than only the first (see the NOTE on `api.complete_snapshot_view`),
-   so a collector retrying a dropped response can put two applies for one root in the queue
-   seconds apart. Both are correct in isolation and the second is a no-op, but they are still
-   unserialised against each other.
-10. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+8. **Three collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
+   `apptainer exec` has no timeout, concurrent applies for one root are unserialised, and the
+   container digest-skip never engages. (The fourth, an unreadable directory aborting a whole
+   scan, is closed: `walking.py` is shared by `libraries.py` and `modules.py`, so both now log
+   and continue. What is still missing is a *count* — the admin screen has nowhere to say "47
+   directories were unreadable", so a permissions problem narrows the catalogue more quietly
+   than it should.) The concurrency one is now slightly more reachable than it was:
+   `/complete` enqueues an apply on every call rather than only the first (see the NOTE on
+   `api.complete_snapshot_view`), so a collector retrying a dropped response can put two
+   applies for one root in the queue seconds apart. Both are correct in isolation and the
+   second is a no-op, but they are still unserialised against each other.
+9. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next
    scan re-uploads — but closing it properly means staging somewhere durable.
-11. **`docker compose up` needs a `.env` despite the settings defaults.**
+10. **`docker compose up` needs a `.env` despite the settings defaults.**
    `settings/base.py` defaults every variable so the stack runs on a fresh clone, but
    `docker/entrypoint.sh` reads `os.environ['DATABASE_URL']` directly, with no default, so
    without a `.env` the web container loops on `postgres not ready yet ('DATABASE_URL')`
