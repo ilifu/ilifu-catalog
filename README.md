@@ -5,28 +5,16 @@ cluster.
 
 Software reaches ilifu users two ways — **Lua modules** (lmod) and **Singularity/Apptainer
 containers** — and this application makes both searchable: which packages exist, which
-versions are installed, which binaries each version puts on `PATH`, and their man pages.
+versions are installed, which binaries each version puts on `PATH`, their man pages, and the
+R libraries and Python distributions installed alongside them.
+
+That last one is why searching for `ggplot2` or `numpy` works. Nothing on the cluster is
+*named* either — they live inside `R/4.4.1` and `python/3.13.2` — so they are first-class
+search results that tell you which module provides them.
 
 Signed-in users get search, version detail, man pages and a software-request form. Anonymous
 visitors get a names-only public list. Administrators configure which filesystem roots are
 scanned.
-
-## Status
-
-| Milestone | Scope | State |
-|---|---|---|
-| **M0** | uv workspace, Docker Compose stack, pre-commit, CI/CD, Django skeleton | ✅ complete |
-| **M1** | Domain models, snapshot contract, ingest API, diff engine, collector | ✅ complete |
-| **M2** | Public list (anonymous, nightly regenerated) | ✅ complete |
-| **M3** | Catalog browse + search | ✅ complete |
-| **M4** | Version detail — man pages, binaries, environment, provenance | ✅ complete |
-| **M5** | Software request form | ✅ complete |
-| **M6** | Admin — scan roots, watcher status, request queue | ✅ complete |
-
-All four screens of the handoff design are built. The one deliberate gap is a
-**theme control**: three themes ship and every authenticated screen honours
-`accounts.UserProfile.theme`, but nothing in the UI lets a user set it yet —
-the handoff calls the theme "a user preference" and never designs the control.
 
 ## Architecture
 
@@ -36,16 +24,17 @@ ilifu. So the system is split in two.
 
 ```
   ilifu cluster node                       Docker host
-  ┌────────────────────┐                   ┌─────────────────────────────────┐
-  │  ilifu-collector   │                   │  Caddy — TLS, routing           │
-  │   · parse *.lua    │                   │    ↓                            │
-  │   · walk PATH,     │   HTTPS           │  Django + django-ninja          │
-  │     MANPATH        │   chunked   ────► │    ↓ enqueue                    │
-  │   · apptainer exec │   snapshot        │  Celery worker + beat           │
-  │   · read raw roff  │   bearer token    │    ↓                            │
-  │   · watchdog       │                   │  Postgres — FTS + pg_trgm       │
-  └────────────────────┘                   │  Redis — broker, cache, session │
-                                           └─────────────────────────────────┘
+  ┌─────────────────────┐                  ┌─────────────────────────────────┐
+  │  ilifu-collector    │                  │  Caddy — TLS, routing           │
+  │   · module show     │                  │    ↓                            │
+  │   · walk PATH,      │   HTTPS          │  Django + django-ninja          │
+  │     MANPATH         │   chunked,  ───► │    ↓ enqueue                    │
+  │   · read R/python   │   gzipped        │  Celery worker + beat           │
+  │     library trees   │   snapshot       │    ↓                            │
+  │   · apptainer exec  │   bearer token   │  Postgres — FTS + pg_trgm       │
+  │   · read raw roff   │                  │  Redis — broker, cache, session │
+  │   · watchdog        │                  └─────────────────────────────────┘
+  └─────────────────────┘
 ```
 
 The collector **never** touches the database. Django **never** touches cluster storage. The
@@ -85,14 +74,14 @@ and `beat` starting together cannot race.
 fill it. Nothing seeds or bootstraps them for you, and the token step has no management
 command, so the whole loop is written out here.
 
-**1. Sign in.** Open <http://localhost/software> — anonymously that is the public list — and
+**1. Sign in.** Open <http://localhost/> — anonymously that is the public list — and
 press *Sign in*. In development the OIDC provider is `ilifu_catalog.devauth`, a fake
 in-process issuer that offers two fixture identities: a plain researcher, and one in
 `ilifu-software-admin`. Pick the admin. (devauth is mounted only when `DEBUG` is on, and
 `settings.prod` hardcodes `DEBUG = False`, so it cannot exist in production. Against real
 Keycloak this step is an ordinary redirect and the fixture picker never appears.)
 
-**2. Register a scan root** at <http://localhost/admin/software/scan> — the path the
+**2. Register a scan root** at <http://localhost/admin/scan> — the path the
 collector will scan, and whether it holds lmod modules or `.sif` images. Nothing can be
 ingested for a root the server has not been told about.
 
@@ -112,7 +101,9 @@ write into, or complete, a snapshot for a root it does not own, even if it learn
 snapshot's id. A token scoped to nothing can ingest nothing.
 
 **4. Scan.** On a cluster login node — not in the container, which cannot see cluster
-storage:
+storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
+`lmod` on `PATH`): the collector reads modulefiles through `module show` rather than parsing
+Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`.
 
 ```bash
 uv tool install ./collector
@@ -134,7 +125,8 @@ changed yet. Watch the worker, or reload the screen a moment later.
 
 To try the pipeline without a cluster, point `--root` at a directory laid out the way the
 collector expects: `<root>/<name>/<version>.lua` for modules, `<root>/<name>/<version>.sif`
-for containers.
+for containers. A module root still needs lmod installed, since lmod is what reads it —
+whatever the modulefiles say, `module show` is the thing that resolves them.
 
 > **Restart the Celery containers after editing anything they run.** All three app services
 > bind-mount your working tree, so no rebuild is needed — but Celery has no autoreloader, so
@@ -160,9 +152,10 @@ dependencies of its own, so a bare `uv sync` installs nothing at all.
 **Coverage is gated twice in CI.** The project as a whole must stay above 95%. A second,
 narrower gate requires **100%** on the modules where a bug is silent rather than loud — the
 ingest diff engine, the man renderer, search, the category mapper, the OIDC claim mapping,
-and the collector's two parsers (`ingest.py`, `manpages.py`, `search.py`, `categories.py`,
-`claims.py`, `modules.py`, `containers.py`). Reaching that number with assertion-free tests
-defeats the point; the gate exists to make those modules trustworthy, not to produce a badge.
+the request-body middleware, and the collector's parsers (`ingest.py`, `manpages.py`,
+`search.py`, `categories.py`, `claims.py`, `middleware.py`, `modules.py`, `containers.py`,
+`lmod.py`, `libraries.py`). Reaching that number with assertion-free tests defeats the point;
+the gate exists to make those modules trustworthy, not to produce a badge.
 
 The suite needs a real Postgres — SQLite cannot run the FTS or trigram code — and
 `settings/test.py` deliberately hardcodes `localhost:5432` so an exported `DATABASE_URL`
@@ -230,6 +223,7 @@ one fails to boot rather than quietly running on a placeholder.
 | `CELERY_BROKER_URL` | Celery broker — its own logical Redis database | yes |
 | `INGEST_REDIS_URL` | staged ingest snapshots — a third logical database, so a cache flush cannot discard an upload in flight | yes |
 | `REDIS_MAXMEMORY` | ceiling for the Redis container; sized to hold a full staged snapshot alongside the cache | no |
+| `DATA_UPLOAD_MAX_MEMORY_SIZE` | largest request body Django will read. Django's 2.5 MB default is far below one ingest batch — see `.env.example` | no |
 | `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod | yes |
 | `SUPPORT_EMAIL` | shown to users; receives software requests | no |
 | `OIDC_RP_CLIENT_ID` / `_SECRET` | Keycloak client credentials | **yes** |
@@ -250,11 +244,13 @@ production stack in debug mode.
 ## Deployment
 
 GitHub Actions runs lint, tests and both coverage gates on every pull request. On merge to
-`main` it additionally builds the image, pushes it to GHCR tagged with the commit SHA, and
-deploys by SSH — so the artifact that was tested is the artifact that ships.
+`main` it additionally builds the image and pushes it to GHCR tagged with the commit SHA —
+so the artifact that was tested is the artifact that ships.
 
-The deploy job skips cleanly while the `DEPLOY_HOST` secret is unset. Configure
-`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` and `DEPLOY_PATH` to enable it.
+**Deployment is owned by a separate Ansible repository**, which pulls that tag. This repo
+publishes an image and describes what running it needs; it does not reach a host. See
+[`ANSIBLE_DEPLOY.md`](ANSIBLE_DEPLOY.md) for the whole contract — image coordinates, the
+service topology, every environment variable, and what the playbook must *not* do.
 
 Every action is pinned to a full `vX.Y.Z` tag rather than a moving major — see the note at
 the top of `.github/workflows/ci.yml` for why.
@@ -264,44 +260,53 @@ the top of `.github/workflows/ci.yml` for why.
 Known gaps, ranked by what to fix first. Each was found by review and deliberately left
 rather than overlooked.
 
-1. **No theme control.** Three themes ship and every authenticated screen honours
-   `UserProfile.theme`, but nothing in the UI writes it — the only shipped feature a user
-   cannot reach. The handoff calls the theme "a user preference" and never designs the
-   control, so the read path was wired and the control was not invented. Smallest honest
-   step: a three-item control in the header posting to `POST /software/preferences`.
-2. **`/api/docs` and `/api/openapi.json` are anonymous in production.** They expose the
+1. **`/api/docs` and `/api/openapi.json` are anonymous in production.** They expose the
    ingest contract's endpoint paths and payload schemas. No catalogue data leaks and the
    endpoints themselves are bearer-token gated, so this is disclosure rather than access.
    Fix is `docs_url=None` when `DEBUG` is off — left as a deliberate call because it changes
    the production API surface.
-3. **The public list renders duplicate chips for same-named packages.** `Package.name` is
+2. **The public list renders duplicate chips for same-named packages.** `Package.name` is
    not unique (only `slug` is), so `blast` as a container and `blast` as a module are two
    indistinguishable chips. The catalog screen disambiguates with its `mod`/`sif` tag; the
    public page deliberately has none. Needs a product decision first — on a names-only page,
    is that one thing the cluster has, or two?
-4. **`rescan all` records an intention, not an action.** The collector runs on a cluster
+3. **`rescan all` records an intention, not an action.** The collector runs on a cluster
    node and pushes; there is no server-to-collector channel. The screen says so plainly.
    Closing it needs a poll endpoint or a queue the collector subscribes to.
-5. **`docs` and `request an account` are dead anchors** on all four screens, pending a real
+4. **`docs` and `request an account` are dead anchors** on all four screens, pending a real
    documentation URL and an account-request flow.
-6. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
+5. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
    duration, failed jobs, job count, and live watcher liveness. Each is shown as
    `not measured` or replaced with something real rather than estimated. Closing them means
    the collector reporting durations and outcomes, so both sides of `contracts/` move.
-7. **Four collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
-   an unreadable directory aborts a whole scan, `apptainer exec` has no timeout, concurrent
-   applies for one root are unserialised, and the container digest-skip never engages.
-   The concurrency one is now slightly more reachable than it was: `/complete` enqueues an
-   apply on every call rather than only the first (see the NOTE on `api.complete_snapshot_view`),
-   so a collector retrying a dropped response can put two applies for one root in the queue
-   seconds apart. Both are correct in isolation and the second is a no-op, but they are still
-   unserialised against each other.
-8. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+6. **Container roots are not scanned for libraries.** A module scan reads the R and Python
+   libraries installed in its prefix; the RStudio and python-ml *containers* report none,
+   because reading them means listing paths inside the image. Their wrapper modulefiles
+   point `PATH` at a directory of shell scripts, so the derived prefix is correctly not an
+   install prefix and the scan finds nothing rather than erroring. Closing it is
+   `libraries.py`'s logic again, expressed through `ContainerRuntime`.
+7. **A library never counts as "already installed" on the request form.** `check_name_exists`
+   matches packages and binaries only, so requesting `pandas` is not told it is vendored
+   inside one Python install. That is sometimes exactly the useful answer and sometimes a
+   way to suppress a legitimate request for a standalone module; it needs an ops decision,
+   not a code change.
+8. **Three collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
+   `apptainer exec` has no timeout, concurrent applies for one root are unserialised, and the
+   container digest-skip never engages. (The fourth, an unreadable directory aborting a whole
+   scan, is closed: `walking.py` is shared by `libraries.py` and `modules.py`, so both now log
+   and continue. What is still missing is a *count* — the admin screen has nowhere to say "47
+   directories were unreadable", so a permissions problem narrows the catalogue more quietly
+   than it should.) The concurrency one is now slightly more reachable than it was:
+   `/complete` enqueues an apply on every call rather than only the first (see the NOTE on
+   `api.complete_snapshot_view`), so a collector retrying a dropped response can put two
+   applies for one root in the queue seconds apart. Both are correct in isolation and the
+   second is a no-op, but they are still unserialised against each other.
+9. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next
    scan re-uploads — but closing it properly means staging somewhere durable.
-9. **`docker compose up` needs a `.env` despite the settings defaults.**
+10. **`docker compose up` needs a `.env` despite the settings defaults.**
    `settings/base.py` defaults every variable so the stack runs on a fresh clone, but
    `docker/entrypoint.sh` reads `os.environ['DATABASE_URL']` directly, with no default, so
    without a `.env` the web container loops on `postgres not ready yet ('DATABASE_URL')`
@@ -321,3 +326,18 @@ prototypes. It is **read-only** — never edit or reformat it.
 
 Open either file directly in a browser. `CLAUDE.md` summarises the decisions that are easy
 to get wrong when working from them.
+
+### Deviations from the specification, flagged for sign-off
+
+Two, both in the catalog screen and both marked with a `NOTE:` at the code that implements
+them:
+
+1. **Five tabs where the spec gives four** (`views_catalog.TABS`). `libraries` was added
+   because a library search hit needs somewhere addressable to land.
+2. **The detail pane's `categorise as` control** (`views_catalog.catalog_categorise`). The
+   spec gives the pane's first row as the breadcrumb alone and puts triage on the admin
+   screen's CATEGORY MAPPING card. Admin-only, and it does not replace that card — it writes
+   a rule *into* the same table, one narrowly anchored to the package being categorised, plus
+   the package's own domain so the change shows immediately. The reasoning is that the admin
+   who notices an `Uncategorised` package is the one browsing the catalogue, and sending them
+   to another screen to retype its name is where triage stops happening.

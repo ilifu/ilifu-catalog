@@ -26,6 +26,7 @@ against real rows.
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 import pytest
 from django.contrib.auth.models import Group, User
@@ -39,6 +40,7 @@ from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
 from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
 from ilifu_catalog.software import views_admin
 from ilifu_catalog.software.models import (
+    DEFAULT_DOMAINS,
     UNCATEGORISED_DOMAIN_SLUG,
     BinaryDiscoveryMethod,
     CategoryRule,
@@ -56,15 +58,25 @@ from ilifu_catalog.software.models import (
 
 pytestmark = pytest.mark.django_db
 
-SCAN_URL = '/admin/software/scan'
-ROOT_CREATE_URL = '/admin/software/scan/roots'
-RESCAN_URL = '/admin/software/scan/rescan'
-RULES_URL = '/admin/software/rules'
-RECATEGORISE_URL = '/admin/software/recategorise'
+SCAN_URL = '/admin/scan'
+ROOT_CREATE_URL = '/admin/scan/roots'
+RESCAN_URL = '/admin/scan/rescan'
+RULES_URL = '/admin/rules'
+RECATEGORISE_URL = '/admin/recategorise'
+#: The catalog screen's detail-pane control. Admin-gated, so it is covered by
+#: the gate tests here rather than by a second table of its own.
+CATEGORISE_URL = '/categorise'
+DOMAIN_CREATE_URL = '/admin/domains'
 
-#: Every route this screen owns, as (method, url-builder, refuses_get). Used
-#: by the three gate tests so a new admin route cannot be added without being
-#: covered by all of them.
+#: Every admin-gated route in the project, as (method, url-builder,
+#: refuses_get). Used by the three gate tests so a new admin route cannot be
+#: added without being covered by all of them.
+#:
+#: Most of these are this screen's, but the properties asserted below are
+#: properties of `admin_required`, not of a screen — so `/categorise`, which
+#: belongs to the *catalog* screen's detail pane, is listed here too. A second
+#: table in `test_catalog_screen.py` would reintroduce exactly the
+#: forgot-to-cover-the-new-route gap this one exists to close.
 #:
 #: `refuses_get` marks a POST-only route — one that changes stored state and
 #: has no read to serve, so it must answer 405 to GET (see
@@ -75,13 +87,17 @@ RECATEGORISE_URL = '/admin/software/recategorise'
 ADMIN_ROUTES: tuple[tuple[str, str, bool], ...] = (
     ('get', SCAN_URL, False),
     ('post', ROOT_CREATE_URL, True),
-    ('post', '/admin/software/scan/roots/{root_id}', True),
+    ('post', '/admin/scan/roots/{root_id}', True),
     ('post', RESCAN_URL, True),
-    ('post', '/admin/software/requests/{request_id}', True),
+    ('post', '/admin/requests/{request_id}', True),
     ('get', RULES_URL, False),
     ('post', RULES_URL, False),
-    ('post', '/admin/software/rules/{rule_id}/delete', True),
+    ('post', '/admin/rules/{rule_id}/delete', True),
     ('post', RECATEGORISE_URL, True),
+    ('post', CATEGORISE_URL, True),
+    ('post', DOMAIN_CREATE_URL, True),
+    ('post', '/admin/domains/{domain_id}', True),
+    ('post', '/admin/domains/{domain_id}/delete', True),
 )
 
 #: The subset of `ADMIN_ROUTES` that must answer 405 to GET.
@@ -216,6 +232,10 @@ def _software_request(
     )
 
 
+def _bioinformatics() -> Domain:
+    return Domain.objects.get(slug='bioinformatics')
+
+
 def _rule(pattern: str, *, domain_slug: str = 'bioinformatics', priority: int = 10) -> CategoryRule:
     return CategoryRule.objects.create(
         pattern=pattern,
@@ -261,7 +281,9 @@ def seeded(admin_user: User) -> ScanRoot:
 def test_should_redirect_to_login_when_an_anonymous_visitor_hits_an_admin_route(
     api_client: Client, admin_user: User, method: str, url_template: str, refuses_get: bool
 ) -> None:
-    url = url_template.format(root_id=_root('/a').pk, request_id=1, rule_id=1)
+    url = url_template.format(
+        root_id=_root('/a').pk, request_id=1, rule_id=1, domain_id=_bioinformatics().pk
+    )
 
     response = getattr(api_client, method)(url)
 
@@ -277,7 +299,12 @@ def test_should_refuse_a_signed_in_non_admin_when_they_hit_an_admin_route(
     root = _root('/a')
     software_request = _software_request(plain_user)
     rule = _rule('bwa')
-    url = url_template.format(root_id=root.pk, request_id=software_request.pk, rule_id=rule.pk)
+    url = url_template.format(
+        root_id=root.pk,
+        request_id=software_request.pk,
+        rule_id=rule.pk,
+        domain_id=_bioinformatics().pk,
+    )
 
     response = getattr(plain_client, method)(url)
 
@@ -299,7 +326,12 @@ def test_should_refuse_a_get_on_every_post_only_admin_route(
     """
     software_request = SoftwareRequest.objects.get()
     rule = CategoryRule.objects.get(pattern='casa')
-    url = url_template.format(root_id=seeded.pk, request_id=software_request.pk, rule_id=rule.pk)
+    url = url_template.format(
+        root_id=seeded.pk,
+        request_id=software_request.pk,
+        rule_id=rule.pk,
+        domain_id=_bioinformatics().pk,
+    )
     before = (
         sorted(ScanRoot.objects.values_list('pk', 'path', 'status', 'enabled')),
         sorted(CategoryRule.objects.values_list('pk', 'pattern', 'domain_id')),
@@ -440,7 +472,7 @@ def test_should_edit_a_roots_path_when_an_admin_saves_the_edit_form(client: Clie
     root = _root('/idia/software/modules')
 
     client.post(
-        f'/admin/software/scan/roots/{root.pk}',
+        f'/admin/scan/roots/{root.pk}',
         {'path': '/idia/software/modules2', 'enabled': 'on'},
         **HTMX_HEADERS,
     )
@@ -453,7 +485,7 @@ def test_should_edit_a_roots_path_when_an_admin_saves_the_edit_form(client: Clie
 def test_should_disable_a_root_when_the_enabled_box_is_cleared(client: Client) -> None:
     root = _root('/idia/software/modules')
 
-    client.post(f'/admin/software/scan/roots/{root.pk}', {'path': root.path}, **HTMX_HEADERS)
+    client.post(f'/admin/scan/roots/{root.pk}', {'path': root.path}, **HTMX_HEADERS)
 
     root.refresh_from_db()
     assert root.enabled is False
@@ -463,7 +495,7 @@ def test_should_re_enable_a_root_when_the_enabled_box_is_ticked_again(client: Cl
     root = _root('/idia/software/modules', enabled=False)
 
     client.post(
-        f'/admin/software/scan/roots/{root.pk}',
+        f'/admin/scan/roots/{root.pk}',
         {'path': root.path, 'enabled': 'on'},
         **HTMX_HEADERS,
     )
@@ -479,7 +511,7 @@ def test_should_leave_the_root_alone_when_an_edit_would_collide_with_another_pat
     _root('/cbio/soft/modules')
 
     response = client.post(
-        f'/admin/software/scan/roots/{first.pk}',
+        f'/admin/scan/roots/{first.pk}',
         {'path': '/cbio/soft/modules', 'enabled': 'on'},
         **HTMX_HEADERS,
     )
@@ -670,7 +702,7 @@ def test_should_move_a_request_through_the_queue_when_an_admin_triages_it(
     software_request = _software_request(plain_user)
 
     response = client.post(
-        f'/admin/software/requests/{software_request.pk}',
+        f'/admin/requests/{software_request.pk}',
         {'status': RequestStatus.BUILDING, 'admin_note': 'building against gcc 13'},
         **HTMX_HEADERS,
     )
@@ -687,7 +719,7 @@ def test_should_refuse_an_unknown_status_when_triaging_a_request(
     software_request = _software_request(plain_user)
 
     client.post(
-        f'/admin/software/requests/{software_request.pk}',
+        f'/admin/requests/{software_request.pk}',
         {'status': 'wishful', 'admin_note': ''},
         **HTMX_HEADERS,
     )
@@ -704,7 +736,7 @@ def test_should_keep_the_existing_note_when_triage_posts_no_note(
     software_request.save(update_fields=['admin_note'])
 
     client.post(
-        f'/admin/software/requests/{software_request.pk}',
+        f'/admin/requests/{software_request.pk}',
         {'status': RequestStatus.ACCEPTED},
         **HTMX_HEADERS,
     )
@@ -849,7 +881,7 @@ def test_should_fall_back_to_the_default_priority_when_it_is_not_a_number(
 def test_should_delete_a_category_rule_when_an_admin_removes_it(client: Client) -> None:
     rule = _rule('obsolete')
 
-    client.post(f'/admin/software/rules/{rule.pk}/delete', **HTMX_HEADERS)
+    client.post(f'/admin/rules/{rule.pk}/delete', **HTMX_HEADERS)
 
     assert not CategoryRule.objects.filter(pk=rule.pk).exists()
 
@@ -910,7 +942,7 @@ def test_should_render_the_screen_within_a_fixed_query_budget(
 
 def test_should_do_nothing_when_editing_a_root_that_no_longer_exists(client: Client) -> None:
     """A stale edit form is a no-op, never a 500 or a resurrected row."""
-    response = client.post('/admin/software/scan/roots/999999', {'path': '/gone'}, **HTMX_HEADERS)
+    response = client.post('/admin/scan/roots/999999', {'path': '/gone'}, **HTMX_HEADERS)
 
     assert response.status_code == 200
     assert not ScanRoot.objects.filter(path='/gone').exists()
@@ -960,7 +992,7 @@ def test_should_redirect_with_the_rules_panel_open_when_a_rule_is_deleted_withou
 ) -> None:
     rule = _rule('obsolete')
 
-    response = client.post(f'/admin/software/rules/{rule.pk}/delete')
+    response = client.post(f'/admin/rules/{rule.pk}/delete')
 
     assert response['Location'] == f'{SCAN_URL}?rules=1'
     assert not CategoryRule.objects.filter(pk=rule.pk).exists()
@@ -989,3 +1021,471 @@ def test_should_redirect_back_to_the_screen_when_rescan_runs_without_htmx(
     assert response['Location'] == SCAN_URL
     root.refresh_from_db()
     assert root.status == ScanRootStatus.QUEUED
+
+
+# --------------------------------------------------------------------------
+# Domains — the other half of the Category mapping panel.
+#
+# Until these routes existed, a `Domain` could only be created by a data
+# migration: `0003_seed_default_domains` seeds the design's six and nothing
+# else in the codebase creates one, with `django.contrib.admin` installed but
+# never mounted. So the screen could say which names land in Bioinformatics
+# but not that Bioinformatics exists.
+#
+# The gates themselves come from `ADMIN_ROUTES` above.
+# --------------------------------------------------------------------------
+
+
+def _domain_url(domain: Domain) -> str:
+    return f'/admin/domains/{domain.pk}'
+
+
+def _uncategorised() -> Domain:
+    return Domain.objects.get(slug=UNCATEGORISED_DOMAIN_SLUG)
+
+
+def _domain_row(body: str, slug: str) -> str:
+    """One `data-domain-row` element, sliced to the start of the next row."""
+    start = body.index(f'data-domain-row="{slug}"')
+    rest = body[start:]
+    next_row = rest.find('data-domain-row="', 1)
+    end = rest.index('admin-domain--add') if next_row == -1 else next_row
+    return rest[:end]
+
+
+# ---- create -------------------------------------------------------------
+
+
+def test_should_create_a_domain_when_an_admin_adds_one(client: Client) -> None:
+    client.post(DOMAIN_CREATE_URL, {'name': 'Statistics', 'display_order': '7'}, **HTMX_HEADERS)
+
+    created = Domain.objects.get(name='Statistics')
+    assert created.slug == 'statistics'
+    assert created.display_order == 7
+
+
+def test_should_derive_the_slug_from_the_name_when_a_domain_is_created(client: Client) -> None:
+    client.post(
+        DOMAIN_CREATE_URL, {'name': 'Earth & Climate', 'display_order': '2'}, **HTMX_HEADERS
+    )
+
+    assert Domain.objects.get(name='Earth & Climate').slug == 'earth-climate'
+
+
+def test_should_default_the_display_order_when_it_is_not_a_number(client: Client) -> None:
+    client.post(DOMAIN_CREATE_URL, {'name': 'Statistics', 'display_order': 'soon'}, **HTMX_HEADERS)
+
+    assert Domain.objects.get(name='Statistics').display_order == 0
+
+
+def test_should_refuse_a_domain_with_no_name(client: Client) -> None:
+    response = client.post(DOMAIN_CREATE_URL, {'name': '   '}, **HTMX_HEADERS)
+
+    assert 'needs a name' in response.content.decode()
+    assert not Domain.objects.exclude(slug__in=[slug for _, slug in DEFAULT_DOMAINS]).exists()
+
+
+def test_should_refuse_a_domain_whose_slug_collides_with_an_existing_one(client: Client) -> None:
+    # `Radio Astronomy` is a distinct *name* from the seeded `Radio astronomy`,
+    # so the unique constraint on `name` does not catch this — only the slug does.
+    response = client.post(DOMAIN_CREATE_URL, {'name': 'Radio Astronomy'}, **HTMX_HEADERS)
+
+    assert 'already exists' in response.content.decode()
+    assert not Domain.objects.filter(name='Radio Astronomy').exists()
+
+
+def test_should_refuse_a_domain_whose_name_cannot_become_a_slug(client: Client) -> None:
+    # `slugify('数学')` is '', and a blank slug is unusable as URL state.
+    response = client.post(DOMAIN_CREATE_URL, {'name': '数学'}, **HTMX_HEADERS)
+
+    assert 'URL slug' in response.content.decode()
+    assert not Domain.objects.filter(name='数学').exists()
+
+
+# ---- edit ---------------------------------------------------------------
+
+
+def test_should_rename_a_domain_without_changing_its_slug_when_an_admin_edits_it(
+    client: Client,
+) -> None:
+    """The slug is frozen for life, and a shared catalog URL is why.
+
+    `?domain=<slug>` is URL state, and `views_catalog._resolve_domain_slug`
+    silently drops a slug that no longer exists — so a slug rename would
+    quietly degrade every bookmarked link into "nothing selected".
+    """
+    domain = Domain.objects.get(slug='bioinformatics')
+
+    client.post(
+        _domain_url(domain), {'name': 'Life sciences', 'display_order': '1'}, **HTMX_HEADERS
+    )
+
+    domain.refresh_from_db()
+    assert domain.name == 'Life sciences'
+    assert domain.slug == 'bioinformatics'
+
+
+def test_should_reposition_a_domain_when_an_admin_changes_its_display_order(
+    client: Client,
+) -> None:
+    domain = Domain.objects.get(slug='bioinformatics')
+
+    client.post(_domain_url(domain), {'name': domain.name, 'display_order': '99'}, **HTMX_HEADERS)
+
+    domain.refresh_from_db()
+    assert domain.display_order == 99
+
+
+def test_should_rename_uncategorised_when_an_admin_edits_it(client: Client) -> None:
+    # Only *deletion* is protected: every code lookup goes by slug, and the
+    # slug is never editable, so the display name is safe to change.
+    domain = _uncategorised()
+
+    client.post(_domain_url(domain), {'name': 'Needs triage', 'display_order': '9'}, **HTMX_HEADERS)
+
+    domain.refresh_from_db()
+    assert domain.name == 'Needs triage'
+    assert domain.slug == UNCATEGORISED_DOMAIN_SLUG
+
+
+def test_should_refuse_a_rename_that_collides_with_another_domain(client: Client) -> None:
+    domain = Domain.objects.get(slug='bioinformatics')
+
+    response = client.post(_domain_url(domain), {'name': 'Radio astronomy'}, **HTMX_HEADERS)
+
+    domain.refresh_from_db()
+    assert 'already exists' in response.content.decode()
+    assert domain.name == 'Bioinformatics'
+
+
+def test_should_re_render_the_panel_unchanged_when_the_domain_id_is_unknown(
+    client: Client,
+) -> None:
+    response = client.post('/admin/domains/99999', {'name': 'Whatever'}, **HTMX_HEADERS)
+
+    assert response.status_code == 200
+    assert not Domain.objects.filter(name='Whatever').exists()
+
+
+# ---- delete -------------------------------------------------------------
+
+
+def test_should_move_the_packages_to_uncategorised_when_a_domain_is_deleted(
+    client: Client,
+) -> None:
+    domain = Domain.objects.get(slug='bioinformatics')
+    package = _package('samtools', domain_slug='bioinformatics')
+
+    client.post(f'{_domain_url(domain)}/delete', **HTMX_HEADERS)
+
+    package.refresh_from_db()
+    assert package.domain.slug == UNCATEGORISED_DOMAIN_SLUG
+    assert not Domain.objects.filter(slug='bioinformatics').exists()
+
+
+def test_should_delete_the_mapping_rules_when_their_domain_is_deleted(client: Client) -> None:
+    domain = Domain.objects.get(slug='bioinformatics')
+    rule = _rule('samtools', domain_slug='bioinformatics')
+
+    client.post(f'{_domain_url(domain)}/delete', **HTMX_HEADERS)
+
+    assert not CategoryRule.objects.filter(pk=rule.pk).exists()
+
+
+def test_should_report_the_moved_package_count_when_a_domain_is_deleted(client: Client) -> None:
+    domain = Domain.objects.get(slug='bioinformatics')
+    for name in ('samtools', 'bcftools'):
+        _package(name, domain_slug='bioinformatics')
+
+    response = client.post(f'{_domain_url(domain)}/delete', **HTMX_HEADERS)
+
+    body = response.content.decode()
+    assert 'removed Bioinformatics' in body
+    assert '2 packages moved' in body
+
+
+def test_should_report_no_moved_packages_when_an_empty_domain_is_deleted(client: Client) -> None:
+    domain = Domain.objects.get(slug='bioinformatics')
+
+    response = client.post(f'{_domain_url(domain)}/delete', **HTMX_HEADERS)
+
+    assert 'removed Bioinformatics' in response.content.decode()
+
+
+def test_should_refuse_to_delete_uncategorised(client: Client) -> None:
+    """Refused at the view, not merely by omitting the button.
+
+    `ingest.py`, `recategorise.py` and `views_public.py` each look this row up
+    by literal slug, so losing it turns the next scan into a `DoesNotExist`
+    and nothing outside the seed migration puts it back.
+    """
+    domain = _uncategorised()
+
+    response = client.post(f'{_domain_url(domain)}/delete', **HTMX_HEADERS)
+
+    assert 'cannot be removed' in response.content.decode()
+    assert Domain.objects.filter(slug=UNCATEGORISED_DOMAIN_SLUG).exists()
+
+
+def test_should_re_render_the_panel_unchanged_when_deleting_an_unknown_domain(
+    client: Client,
+) -> None:
+    before = Domain.objects.count()
+
+    response = client.post('/admin/domains/99999/delete', **HTMX_HEADERS)
+
+    assert response.status_code == 200
+    assert Domain.objects.count() == before
+
+
+# ---- the panel ----------------------------------------------------------
+
+
+def test_should_list_the_domains_with_their_package_counts_when_the_panel_is_opened(
+    client: Client,
+) -> None:
+    _package('samtools', domain_slug='bioinformatics')
+
+    body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+    row = _domain_row(body, 'bioinformatics')
+    assert 'value="Bioinformatics"' in row
+    assert re.search(r'admin-domain__count">\s*1\s*<', row) is not None
+
+
+def test_should_list_the_domains_in_display_order_when_the_panel_is_opened(
+    client: Client,
+) -> None:
+    """Adding an aggregate makes this a GROUP BY query, and Django ignores
+    `Meta.ordering` on those — the SQL came back with no ORDER BY at all, so
+    the table rendered in whatever order Postgres returned. `display_order` is
+    the column this panel lets an admin edit, so ignoring it made that control
+    look broken.
+    """
+    bioinformatics = _bioinformatics()
+    bioinformatics.display_order = 99
+    bioinformatics.save(update_fields=['display_order'])
+
+    body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+    rendered = re.findall(r'data-domain-row="([^"]+)"', body)
+    assert rendered == [
+        'radio-astronomy',
+        'system',
+        'languages-compilers',
+        'ml-data-science',
+        'workflow-utilities',
+        UNCATEGORISED_DOMAIN_SLUG,
+        'bioinformatics',
+    ]
+
+
+def test_should_render_no_remove_control_on_the_uncategorised_row(client: Client) -> None:
+    body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+    row = _domain_row(body, UNCATEGORISED_DOMAIN_SLUG)
+    assert 'admin_domain_delete' not in row
+    assert '/delete' not in row
+    assert 'admin-domain__protected' in row
+
+
+def test_should_offer_a_new_domain_in_the_add_rule_form_when_one_is_created(
+    client: Client,
+) -> None:
+    """One swap target is why this cannot go stale.
+
+    Adding a domain re-renders the whole panel, so the rules table's domain
+    select and the domains table above it are always built from the same read.
+    """
+    response = client.post(DOMAIN_CREATE_URL, {'name': 'Statistics'}, **HTMX_HEADERS)
+
+    created = Domain.objects.get(name='Statistics')
+    assert f'<option value="{created.pk}">Statistics</option>' in response.content.decode()
+
+
+def test_should_refresh_the_uncategorised_count_out_of_band_when_a_domain_is_deleted(
+    client: Client,
+) -> None:
+    domain = Domain.objects.get(slug='bioinformatics')
+    _package('samtools', domain_slug='bioinformatics')
+
+    response = client.post(f'{_domain_url(domain)}/delete', **HTMX_HEADERS)
+
+    body = response.content.decode()
+    assert 'admin-mapping-card' in body
+    assert '1 package is uncategorised' in body
+
+
+def test_should_reopen_the_panel_with_the_error_when_a_domain_post_arrives_without_htmx(
+    client: Client,
+) -> None:
+    response = client.post(DOMAIN_CREATE_URL, {'name': ''})
+
+    assert response.status_code == 302
+    assert f'{views_admin.RULES_PARAM}=1' in response['Location']
+    assert views_admin.ERROR_PARAM in response['Location']
+
+
+# ---- validation ---------------------------------------------------------
+
+
+class TestDomainInputValidation:
+    """Two ordinary inputs reached Postgres as a 500 instead of a message.
+
+    Both values come straight off a form: a name longer than
+    `Domain.name`'s 100 characters raises `DataError`, and a negative
+    `display_order` violates the `CHECK >= 0` that Postgres gives a
+    `PositiveIntegerField`. Under htmx a 500 is worse than it looks — the
+    swap never happens, so the panel does not update and the control simply
+    appears dead, with no message anywhere saying why.
+
+    The template's `min="0"` is a client-side hint, not a constraint; the
+    route is reachable without it.
+
+    This is also the standard the module already holds itself to elsewhere:
+    `_validate_path` bounds its length "so an over-long path is refused in
+    words on the screen rather than as a `DataError` 500", and `_create_rule`
+    runs `full_clean()`.
+    """
+
+    def test_should_refuse_a_domain_name_too_long_to_store(self, client: Client) -> None:
+        response = client.post(
+            DOMAIN_CREATE_URL, {'name': 'D' * 101, 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        assert 'too long' in response.content.decode()
+        assert not Domain.objects.filter(name='D' * 101).exists()
+
+    def test_should_accept_a_domain_name_that_exactly_fills_the_column(
+        self, client: Client
+    ) -> None:
+        # The bound must be the column's own, not one short of it.
+        name = 'D' * 100
+
+        client.post(DOMAIN_CREATE_URL, {'name': name, 'display_order': '1'}, **HTMX_HEADERS)
+
+        assert Domain.objects.filter(name=name).exists()
+
+    def test_should_refuse_a_negative_display_order_when_creating(self, client: Client) -> None:
+        response = client.post(
+            DOMAIN_CREATE_URL, {'name': 'Statistics', 'display_order': '-1'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        assert 'display order' in response.content.decode().lower()
+        assert not Domain.objects.filter(name='Statistics').exists()
+
+    def test_should_refuse_a_negative_display_order_when_editing(self, client: Client) -> None:
+        domain = Domain.objects.get(slug='bioinformatics')
+
+        response = client.post(
+            _domain_url(domain), {'name': domain.name, 'display_order': '-5'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        domain.refresh_from_db()
+        assert domain.display_order >= 0
+
+    def test_should_refuse_a_rename_too_long_to_store(self, client: Client) -> None:
+        domain = Domain.objects.get(slug='bioinformatics')
+
+        response = client.post(
+            _domain_url(domain), {'name': 'D' * 101, 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        domain.refresh_from_db()
+        assert domain.name == 'Bioinformatics'
+
+    def test_should_allow_a_rename_whose_slug_would_collide_with_another_domain(
+        self, client: Client
+    ) -> None:
+        """On a rename the slug is frozen, so a slug clash cannot happen.
+
+        Checking it anyway refuses a legitimate rename and explains it with a
+        message that is simply untrue — "Radio Astronomy already exists" when
+        no domain has that name, and when nothing about the renamed domain's
+        slug would change. The *name* still has to be unique; that is the
+        constraint that actually exists.
+        """
+        domain = Domain.objects.get(slug='bioinformatics')
+
+        client.post(
+            _domain_url(domain), {'name': 'Radio Astronomy', 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        domain.refresh_from_db()
+        assert domain.name == 'Radio Astronomy'
+        assert domain.slug == 'bioinformatics'
+
+    def test_should_still_refuse_a_rename_onto_another_domains_name(self, client: Client) -> None:
+        domain = Domain.objects.get(slug='bioinformatics')
+        taken = Domain.objects.exclude(pk=domain.pk).first()
+        assert taken is not None
+
+        response = client.post(
+            _domain_url(domain), {'name': taken.name, 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        assert 'already exists' in response.content.decode()
+        domain.refresh_from_db()
+        assert domain.name == 'Bioinformatics'
+
+
+class TestDomainRemovalIsConfirmed:
+    """Removing a domain is the first genuinely destructive control here.
+
+    A scan root can only be disabled; a mapping rule is one row to retype.
+    This deletes the domain's `CategoryRule` rows via `CASCADE` and moves
+    every package it held to Uncategorised — a delete-then-recreate is not a
+    round trip, as the design spec's own "Known consequences" says. Yet the
+    button sat one click away, on a visually uniform row, directly beside
+    `save`, reading `remove` on every row with nothing naming which.
+
+    `hx-confirm` is a native `confirm()`: no animation, no new dependency,
+    consistent with a design whose only motion is two transient labels.
+    """
+
+    def test_should_confirm_before_removing_a_domain(self, client: Client) -> None:
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'hx-confirm' in row
+
+    def test_should_name_the_domain_and_its_cost_in_the_confirmation(self, client: Client) -> None:
+        # A confirmation that does not say what is about to be lost is a
+        # keystroke, not a decision.
+        _package('samtools', domain_slug='bioinformatics')
+
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'Bioinformatics' in row
+        assert 'Uncategorised' in row
+
+    def test_should_give_each_removal_button_a_name_that_says_which_row(
+        self, client: Client
+    ) -> None:
+        # Every button read `remove`, so a screen-reader user tabbing the
+        # table hears the same word on every row with nothing to tell them
+        # apart — on the one control that cannot be undone.
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'aria-label="remove Bioinformatics"' in row
+
+    def test_should_give_each_domain_input_a_name_that_says_which_row(self, client: Client) -> None:
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'aria-label="Bioinformatics name"' in row
+        assert 'aria-label="Bioinformatics display order"' in row
+
+    def test_should_not_offer_a_confirmation_for_the_domain_that_cannot_be_removed(
+        self, client: Client
+    ) -> None:
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, UNCATEGORISED_DOMAIN_SLUG)
+        assert 'hx-confirm' not in row

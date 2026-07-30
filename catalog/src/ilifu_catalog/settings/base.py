@@ -64,6 +64,28 @@ class Settings(BaseSettings):
     ingest_redis_url: str = 'redis://redis:6379/2'
     site_address: str = ':80'
     support_email: str = 'support@ilifu.ac.za'
+    # Django's own default is 2.5 MB, which a real ingest batch exceeds many
+    # times over: a batch carries whole man pages as raw roff, and `openmpi`
+    # alone ships ~16 MB across its four installed versions. Above the limit
+    # `request.body` raises RequestDataTooBig, and `collector.client` treats
+    # the resulting 4xx as "refused, do not retry" — so the whole scan dies on
+    # one package. Lowering the collector's batch size cannot help, because a
+    # batch cannot be smaller than a single package.
+    #
+    # This also bounds the *decompressed* size of a gzipped upload. Django's
+    # own check runs against CONTENT_LENGTH, which for a compressed request is
+    # the size on the wire, so `software.middleware.GzipRequestMiddleware`
+    # re-applies this figure while inflating rather than trusting the sender.
+    #
+    # NOTE: Django has no per-route form of this, so raising it for ingest
+    # raises it for every browser-facing POST too, and `GzipRequestMiddleware`
+    # reads `request.body` on `/api/ingest/*` *before* django-ninja
+    # authenticates. An unauthenticated caller can therefore make the server
+    # hold roughly 128 MB (compressed plus inflated) for the length of one
+    # request. Bounded, and acceptable for a site whose ingest surface is
+    # reachable only from cluster login nodes — but it is the reason this
+    # number should not be raised further without a per-route check.
+    data_upload_max_memory_size: int = 64 * 1024 * 1024
 
     # OIDC (Keycloak in production; `ilifu_catalog.devauth` in development —
     # see its module docstring). Defaults point at devauth's own routes, so
@@ -138,6 +160,7 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'ALLOWED_HOSTS': settings.allowed_hosts,
         'SUPPORT_EMAIL': settings.support_email,
         'SITE_ADDRESS': settings.site_address,
+        'DATA_UPLOAD_MAX_MEMORY_SIZE': settings.data_upload_max_memory_size,
         'ROOT_URLCONF': 'ilifu_catalog.urls',
         'WSGI_APPLICATION': 'ilifu_catalog.wsgi.application',
         'ASGI_APPLICATION': 'ilifu_catalog.asgi.application',
@@ -172,6 +195,11 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             'django.contrib.messages.middleware.MessageMiddleware',
             'django.middleware.clickjacking.XFrameOptionsMiddleware',
             'django_htmx.middleware.HtmxMiddleware',
+            # Last, i.e. closest to the view: it only rewrites the request
+            # body, so nothing above it has any interest in the result, and
+            # running it late keeps the security and session layers ahead of
+            # any work spent inflating a body.
+            'ilifu_catalog.software.middleware.GzipRequestMiddleware',
         ],
         'TEMPLATES': [
             {
@@ -236,12 +264,12 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         # Reversed by name (`oidc_authentication_init`), not by path — see
         # `accounts/urls.py` for why that name resolves unnamespaced.
         'LOGIN_URL': 'oidc_authentication_init',
-        # NOTE: '/software' rather than '/'. Nothing is mounted at the root, so the
-        # previous default landed every successful login on a 404. /software is the
-        # right destination anyway: it serves the catalog to a signed-in user and the
-        # public list to an anonymous one, so it is correct for both directions.
-        'LOGIN_REDIRECT_URL': '/software',
-        'LOGOUT_REDIRECT_URL': '/software',
+        # The root serves the catalog to a signed-in user and the public list
+        # to an anonymous one, so it is the correct destination for both
+        # directions — a login lands on the catalogue, a logout on the public
+        # list, with no branch needed here.
+        'LOGIN_REDIRECT_URL': '/',
+        'LOGOUT_REDIRECT_URL': '/',
         'OIDC_RP_CLIENT_ID': settings.oidc_rp_client_id,
         'OIDC_RP_CLIENT_SECRET': settings.oidc_rp_client_secret,
         'OIDC_RP_SIGN_ALGO': 'RS256',

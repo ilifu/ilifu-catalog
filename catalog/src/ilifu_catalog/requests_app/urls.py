@@ -1,10 +1,8 @@
 """Routes for the software request screen.
 
-Mounted by `ilifu_catalog.urls` under the `software/` prefix, so these
-resolve to `/software/request` and `/software/request/name-check` — no
-trailing slash, matching every other route this project's `catalog`
-screen exposes under `/software/...` (e.g. `software/results`,
-`software/detail`).
+Mounted at the root by `ilifu_catalog.urls`, so these resolve to
+`/request` and `/request/name-check` — no trailing slash, matching every
+other screen route this project exposes (e.g. `/results`, `/detail`).
 """
 
 from __future__ import annotations

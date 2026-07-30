@@ -1,0 +1,240 @@
+# Deploying the ilifu Software Catalog
+
+This repository builds and publishes an image. It does **not** deploy — that is owned by a
+separate repository running Ansible. This file is the contract between the two, written for
+someone holding the Ansible repo who has never read this codebase.
+
+The short version: pull a tagged image from GHCR, drop four files and a `.env` on the host,
+and run `docker compose up -d`. The container's entrypoint does the rest, including
+migrations. Most of what follows is the detail that makes that safe.
+
+## 1. What CI hands over
+
+On merge to `main`, `.github/workflows/ci.yml` builds `docker/django.Dockerfile` and pushes
+two tags to GitHub Container Registry:
+
+```
+ghcr.io/<repository-owner>/ilifu-catalog:<git-sha>
+ghcr.io/<repository-owner>/ilifu-catalog:latest
+```
+
+The owner segment is lowercased, because GHCR requires a lowercase path and GitHub does not
+guarantee one. Nothing is pushed from a pull request, and nothing is pushed if `lint` or
+`test` fails — so **whatever tag exists has passed the full suite and both coverage gates.**
+
+**Deploy the SHA tag, not `latest`.** `latest` moves under you; a SHA tag is what makes a
+rollback a one-line change and a running host's version answerable.
+
+Pulling needs a GHCR credential (`docker login ghcr.io` with a PAT carrying `read:packages`,
+or a repo-scoped token) unless the package is made public.
+
+## 2. What must exist on the host
+
+- Docker Engine with Compose v2 (`docker compose`, not `docker-compose`).
+- Four files from this repository, at a path of your choosing:
+  `compose.yaml`, `compose.prod.yaml`, `Caddyfile`, and a `.env` you generate.
+- Outbound network to GHCR, to your Keycloak, and — if Caddy is terminating TLS itself —
+  inbound 80 and 443 so it can complete an ACME challenge.
+
+The four named volumes are created by Compose on first `up`; they do not need pre-seeding,
+but they **do** need backing up:
+
+| volume | holds | losing it means |
+|---|---|---|
+| `pgdata` | the entire catalogue | total data loss |
+| `beat_schedule` | Celery beat's shelve of last-run times | one duplicated nightly job |
+| `caddy_data` | TLS certificates and ACME account | re-issuance, and rate limits if churned |
+| `caddy_config` | Caddy's autosaved config | nothing important |
+
+## 3. The six services
+
+All six come from `compose.yaml`, with `compose.prod.yaml` layered on top. Three of them run
+this project's image; three are stock.
+
+| service | image | role |
+|---|---|---|
+| `web` | `ilifu-catalog` | gunicorn, 4 workers, on `:8000`. Serves every screen and `/api/ingest/*`. |
+| `worker` | `ilifu-catalog` | Celery worker. Applies uploaded snapshots off the request cycle. |
+| `beat` | `ilifu-catalog` | Celery beat. **One** scheduled job: regenerate the public list at 02:00. |
+| `db` | `postgres:17-alpine` | Postgres 17. Full-text search plus `pg_trgm`; both are load-bearing. |
+| `redis` | `redis:7-alpine` | Cache, sessions, Celery broker, and staged ingest snapshots. |
+| `caddy` | `caddy:2-alpine` | TLS and reverse proxy on `:80`/`:443` → `web:8000`. |
+
+Two deliberate choices that look like omissions:
+
+- **Redis has no persistence and no password.** It holds only regenerable state, and it is
+  not published outside the Compose network. If you expose it, that changes.
+- **Static files are served by WhiteNoise inside Django**, not by Caddy. Caddy never reads
+  files from disk, which is why it needs no volume mount for them.
+
+`web`, `worker` and `beat` all wait for `db` and `redis` to report healthy before starting,
+and all three are `restart: unless-stopped` (the stock three become `restart: always` in
+production).
+
+## 4. Environment
+
+`.env` sits beside the compose files and is loaded by the three application services.
+`README.md` §Configuration has the full annotated table and `.env.example` has the
+commented template — this section covers only what a deployment must get right.
+
+Settings are a typed `pydantic-settings` model (`settings/base.py::Settings`), so a
+malformed value fails at container start rather than at first use.
+
+### Required in production — no default exists
+
+`settings/prod.py::ProductionSettings` re-declares these **without** defaults. Omit one and
+the container refuses to boot. That is intentional: the alternative is a production stack
+quietly running on a shared placeholder.
+
+| variable | notes |
+|---|---|
+| `DJANGO_SECRET_KEY` | generate fresh, per deployment; rotating it invalidates all sessions |
+| `DJANGO_ALLOWED_HOSTS` | comma-separated, no spaces, no brackets — it is parsed as a plain string |
+| `OIDC_RP_CLIENT_ID` | Keycloak client |
+| `OIDC_RP_CLIENT_SECRET` | Keycloak client secret |
+| `OIDC_OP_AUTHORIZATION_ENDPOINT` | **front-channel** — the browser is redirected here, so it must be externally reachable |
+| `OIDC_OP_TOKEN_ENDPOINT` | back-channel — fetched by the app server |
+| `OIDC_OP_USER_ENDPOINT` | back-channel |
+| `OIDC_OP_JWKS_ENDPOINT` | back-channel |
+
+Against real Keycloak all four endpoints are externally reachable and the front/back-channel
+distinction disappears; it only matters against the in-process development issuer.
+
+Admin access is gated on the claim `ilifu-software-admin`, read from **either** `groups` or
+`realm_access.roles` — configure whichever your realm already populates.
+
+### Required in practice, but with a working default
+
+`DATABASE_URL`, `REDIS_URL`, `CELERY_BROKER_URL`, `INGEST_REDIS_URL`, `SITE_ADDRESS`.
+The defaults point at the Compose service names and are correct for the standard topology;
+set them explicitly anyway, so the file states the deployment rather than relying on it.
+
+`SITE_ADDRESS` is the one to get right: Caddy reads it as its site address. `:80` serves
+plain HTTP; a bare hostname (`catalog.ilifu.ac.za`) switches Caddy into obtaining and
+renewing a certificate for that name automatically.
+
+### Not `Settings` fields — easy to miss
+
+These are read by Compose or by Docker, never by Django, so they do not appear in the
+settings model and a typo produces no validation error.
+
+| variable | read by | trap |
+|---|---|---|
+| `DJANGO_SETTINGS_MODULE` | Django | The **image bakes in `settings.dev`**. `compose.prod.yaml` pins `settings.prod` per service via `environment:`, which wins over `env_file:` — so a stale `.env` cannot boot production in debug. Do not try to set this from `.env`; it will be ignored, which is the point. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | the `db` container | Applied **only on first boot of an empty `pgdata` volume**. Changing them later silently does nothing. **Nothing checks they agree with `DATABASE_URL`** — if they disagree, the app cannot connect and the error is a bare authentication failure. |
+| `REDIS_MAXMEMORY` | the `redis` container | Default `1gb`, `allkeys-lru`. Must hold a full staged snapshot *alongside* the cache; see §7. |
+| `DATA_UPLOAD_MAX_MEMORY_SIZE` | Django | Not in the list above only because it *has* a default (64 MB). Django's own default is 2.5 MB, which one ingest batch exceeds several times over. Lower it and scans start failing on the largest packages, with a 4xx the collector will not retry. |
+| `IMAGE_REGISTRY`, `IMAGE_TAG` | `compose.prod.yaml` | What gets pulled. Defaults are `ghcr.io/ilifu` and `latest` — override `IMAGE_TAG` with the SHA. |
+
+## 5. The deploy sequence
+
+```bash
+export IMAGE_REGISTRY=ghcr.io/<owner>
+export IMAGE_TAG=<git-sha>
+
+docker compose -f compose.yaml -f compose.prod.yaml pull
+docker compose -f compose.yaml -f compose.prod.yaml up -d
+```
+
+That is the whole thing. Specifically, **the playbook must not run migrations.**
+
+`docker/entrypoint.sh` runs in all three application containers and already:
+
+1. waits for Postgres to accept connections (60 attempts, 1s apart);
+2. runs `manage.py migrate --noinput` while holding the Postgres **session advisory lock
+   `837161`**, so `web`, `worker` and `beat` starting simultaneously cannot race to apply
+   the same migration — the losers block, then find nothing to do;
+3. runs `collectstatic --noinput` unless `DJANGO_DEBUG=1`;
+4. execs the service's actual command.
+
+An extra `manage.py migrate` from the playbook is at best redundant and at worst races with
+a container that is still starting. If you want a gate, wait on the containers becoming
+healthy instead.
+
+**Before the first production deploy, the migrations were collapsed** to one generated
+initial per app. `0001_initial` and `0004_search_vectors` were rewritten *under their
+existing names* rather than superseded via `replaces`, which is safe only because nothing
+has been deployed. On any database that already ran the old set — a dev or staging box that
+predates this — `migrate` reports "No migrations to apply" and exits 0 while `software_library`
+is never created, and the catalog screen then 500s on every keystroke because `search.py`
+queries it unconditionally. There is no repair short of `docker compose down -v` and a fresh
+`pgdata`. This applies once, to environments predating the first release; from here the
+migrations are append-only again, and CI runs `makemigrations --check --dry-run` so a model
+change without one fails the build.
+
+**Rollback** is `IMAGE_TAG=<previous-sha>` and the same two commands — with the standing
+caveat that this does not un-apply migrations. A release containing a destructive migration
+is not rollback-safe by image tag alone; check `catalog/src/ilifu_catalog/software/
+migrations/` before promising otherwise.
+
+## 6. First run
+
+A freshly deployed stack is empty and has no way to ingest anything until three things are
+done by hand. **None of these has a management command** — that is a known gap, recorded
+under "Open" in the README, not an omission here. `README.md` §"First run" has the full
+walkthrough; the shape is:
+
+1. **Sign in** at `/` via OIDC. The first sign-in creates the Django user; admin
+   screens additionally require the `ilifu-software-admin` claim.
+2. **Register the scan roots** — one `ScanRoot` row per `(path, kind)` the collector will
+   upload, via `/admin/scan`. Ingest rejects any snapshot whose
+   `(root, kind)` has no row, so this must come first.
+3. **Issue a collector token**, scoped to those roots. The plaintext is returned exactly once
+   and never stored (only its SHA-256 is):
+
+   ```bash
+   docker compose -f compose.yaml -f compose.prod.yaml exec -T web \
+     python manage.py shell -c \
+     "from ilifu_catalog.software.models import CollectorToken, ScanRoot; \
+      token, raw = CollectorToken.issue(name='login1'); \
+      token.allowed_roots.set(ScanRoot.objects.filter(path='<path>')); print(raw)"
+   ```
+
+   A token is scoped: ingest rejects a snapshot whose `(root, kind)` is not among its
+   `allowed_roots`, on all three endpoints.
+
+## 7. The collector is not deployed by this playbook
+
+The scanner runs **on an ilifu cluster login node**, not on the Docker host. A container
+cannot see cluster storage, which is the whole reason the system is split in two — and why
+"rescan all" in the admin screen records an intention rather than triggering anything.
+
+Deploying it is a separate job with different prerequisites:
+
+- a Python 3.13 environment with `uv`, and this repo's `collector` package installed;
+- read access to the module and container trees being scanned;
+- **lmod, for module roots.** The scanner reads modulefiles through `module show` rather
+  than parsing Lua itself, so it needs `LMOD_CMD` and `LMOD_DIR` in its environment (a
+  login shell that sourced lmod's init exports both) or `lmod` on `PATH`. Without it,
+  both `scan --kind module` and `watch --kind module` refuse to start and say so — `watch`
+  checks up front rather than at the first filesystem event, because its loop deliberately
+  swallows rescan errors and would otherwise run forever without ever scanning anything;
+- `apptainer` on `PATH` for container roots;
+- `$ILIFU_COLLECTOR_TOKEN` set to the plaintext from §6.3, and network reach to the site.
+
+```bash
+uv run ilifu-collector scan  --root /software/modules/common --kind module \
+    --api-base-url https://catalog.ilifu.ac.za
+uv run ilifu-collector watch --root /software/modules/common --kind module \
+    --api-base-url https://catalog.ilifu.ac.za
+```
+
+`watch` is a debounced rescan on filesystem change; run it under systemd if you want it
+supervised.
+
+**Sizing note.** An upload is a full snapshot per root, chunked, staged in Redis with a TTL
+until the apply runs. Man page sources dominate it — a real module root carries tens of MB
+of roff before compression. `REDIS_MAXMEMORY` must therefore hold a whole staged snapshot
+*plus* the cache, and `INGEST_REDIS_URL` deliberately uses its own logical database so a
+cache flush cannot discard an upload in flight. If ingests fail under memory pressure,
+raise `REDIS_MAXMEMORY` before suspecting the collector.
+
+## 8. Health and observability
+
+- `GET /healthz` — unauthenticated liveness endpoint; use it for the load-balancer check.
+- `db` and `redis` carry Compose healthchecks (`pg_isready`, `redis-cli ping`); the
+  application services depend on both being healthy.
+- Logs go to stdout/stderr for every service, so the container runtime collects them. Django
+  logs structured JSON; gunicorn's access and error logs are on the same streams.
+- After an ingest, `ChangeEvent` rows record what was added, updated and removed. A run that
+  applies nothing is visible there before it is visible anywhere else.

@@ -1,0 +1,36 @@
+{% comment %}
+  Tab 3 — libraries: what is installed *inside* this version's prefix.
+
+  Grouped by ecosystem, each under its own heading, because R and Python do
+  not share a word for these: `LibraryEcosystem`'s labels say "R libraries"
+  and "Python packages" and this template just prints them. A version can
+  carry both — a prefix holding an R install and a python one is unusual but
+  not impossible — so this is a loop, not an if.
+
+  Two columns, not the three `_binaries.html` uses, hence the
+  `detail-table--libs` modifier: there is no path worth showing. A library's
+  files live under the same prefix the header already names, and the answer
+  to "how do I use it" is `library(dplyr)` or `import numpy`, not a path.
+
+  `data-library` is the hook the tests key on, mirroring `data-binary`.
+{% endcomment %}
+<div class="detail-panel detail-panel--libs" data-panel="libs">
+    <p class="detail-intro u-prose">{{ panel.intro }}</p>
+    {% for group in panel.groups %}
+        <h3 class="detail-group-heading">{{ group.heading }}</h3>
+        <div class="detail-table detail-table--libs">
+            <div class="detail-table__head">
+                <span>LIBRARY</span>
+                <span>VERSION</span>
+            </div>
+            {% for row in group.rows %}
+                <div class="detail-table__row" data-library="{{ row.name }}">
+                    <span class="detail-table__cell detail-table__cell--name">{{ row.name }}</span>
+                    <span class="detail-table__cell">{{ row.version }}</span>
+                </div>
+            {% endfor %}
+        </div>
+    {% empty %}
+        <p class="detail-empty u-prose">{{ panel.empty_note }}</p>
+    {% endfor %}
+</div>

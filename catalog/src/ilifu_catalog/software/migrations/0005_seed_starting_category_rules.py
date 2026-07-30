@@ -1,4 +1,4 @@
-"""Seed a starting `CategoryRule` set for the six domains.
+"""Seed a starting `CategoryRule` set for the seeded domains.
 
 Every package lands in `Uncategorised` until an admin has rules to sort it
 (see `categories.py` and the handoff README — domains cannot be inferred).
@@ -7,7 +7,9 @@ table, not ground truth. **An admin is expected to edit this table** — add
 missed packages, delete or narrow anything that misfires, retune priorities.
 Nothing here is meant to be the final word.
 
-Two conservative principles shaped every rule below:
+Three principles shaped the rules below. The first two are conservative and
+shaped the original table; the third arrived later, from an admin triaging a
+real cluster scan.
 
 1. **Distinctive, coined product names** (`wsclean`, `samtools`, `xgboost`, …)
    are plain `keyword` rules matched anywhere in `name + blurb` — they are
@@ -27,15 +29,30 @@ Two conservative principles shaped every rule below:
    Nanopore tools `nanoplot`/`nanofilt`/`nanopolish` — those have no boundary
    between "nano" and what follows, so the anchor lets both live in the same
    table without colliding.
+3. **A pinned override per package**, in `HAND_TRIAGE_RULES_BY_DOMAIN_SLUG`.
+   Each entry was written by the catalog screen's `categorise as` control
+   against a real cluster scan, one package at a time, and they are seeded so
+   a fresh database reproduces the categorisation an admin actually arrived
+   at instead of starting again from 55 packages in Uncategorised. They are
+   kept in their own block, at their own priority, because a pin generalises
+   to nothing — folding them into the two tables above would make those look
+   like they cover far more than they do.
+
+   This is also where two of the names declined below reappear: `star` and
+   `go` are pinned by hand precisely because an exact match is the only safe
+   way to place a name that ambiguous. The declines still stand as advice
+   about *rules*; they were never advice about leaving a package unsorted.
 
 Where a name was judged too ambiguous for either technique to save it
 (`star`, `diamond`-adjacent acronyms like `vep`/`gdb`/`idg`, `make`,
 `parallel`, `ninja`, bare `go`, `muscle`-shaped words that turned out fine
 once anchored but `trinity`/`velvet`/`diamond` were re-checked case by case),
-the package is deliberately left to fall through to Uncategorised rather
-than risk a confident wrong answer — see the migration's module docstring
-companion notes in the recategorise command's tests, and the task's own
-report, for the full list of declines and the reasoning behind each.
+no *rule* was written for it rather than risk a confident wrong answer — see
+the migration's module docstring companion notes in the recategorise
+command's tests, and the task's own report, for the full list of declines and
+the reasoning behind each. Several of those packages are nonetheless placed
+now, by principle 3: declining to generalise a name is not the same as
+declining to file the package.
 
 Priorities are banded by domain purely for readability (radio astronomy
 100s, bioinformatics 200s, languages & compilers 300s, ML & data science
@@ -47,6 +64,12 @@ order. Anchoring already makes most other cross-domain collisions
 impossible regardless of band order; the bands are kept anyway for a human
 skimming the admin table to make sense of it.
 
+The pins sit at `HAND_TRIAGE_PRIORITY` (50) — below every domain band, so a
+pin beats the broad rule it was written to correct, and above
+`categories.OVERRIDE_RULE_PRIORITY` (0), so an admin clicking `categorise as`
+today still overrules anything shipped here. A pin is a default, not a
+verdict.
+
 Idempotent via `get_or_create` keyed on `(pattern, rule_type, domain)`,
 matching the style of `0003_seed_default_domains`. The reverse migration
 deletes exactly the rows this migration would have created, so it is safe
@@ -57,10 +80,12 @@ from __future__ import annotations
 
 from django.db import migrations
 
+from ilifu_catalog.software.categories import HAND_TRIAGE_PRIORITY
 from ilifu_catalog.software.models import DEFAULT_DOMAINS
 
 KEYWORD = 'keyword'
 REGEX = 'regex'
+
 
 _DOMAIN_SLUGS = dict(DEFAULT_DOMAINS)  # {name: slug}, e.g. {'Radio astronomy': 'radio-astronomy'}
 
@@ -334,6 +359,92 @@ WORKFLOW_UTILITIES_RULES: tuple[tuple[int, str, str], ...] = (
     (544, r'^git\b', REGEX),  # anchored: unanchored "git" matches inside "digit"/"digital"
 )
 
+#: Hand triage, kept verbatim: one rule pinning one package to one domain.
+#:
+#: Every entry here was written by the catalog screen's `categorise as`
+#: control against a real cluster scan, which is why the shape is uniform —
+#: `^{re.escape(name)}(?: |$)` at `OVERRIDE_RULE_PRIORITY`, exactly what
+#: `categories.override_pattern` produces. They are seeded so a fresh
+#: database reproduces the categorisation an admin actually arrived at
+#: instead of starting again from 55 packages in Uncategorised.
+#:
+#: These are deliberately *not* folded into the banded tables above. A pin is
+#: triage, not a better rule: it says "this package, that domain" and
+#: generalises to nothing. Keeping them in their own block is what stops the
+#: two above from looking like they cover more than they do — and two names
+#: the module docstring records as declined outright, `star` and `go`, appear
+#: here precisely because an exact pin is the only safe way to place them.
+#:
+#: Rule type and priority are uniform, so only the pattern is stored.
+HAND_TRIAGE_RULES_BY_DOMAIN_SLUG: dict[str, tuple[str, ...]] = {
+    'radio-astronomy': (
+        r'^calceph(?: |$)',
+        r'^cfitsio(?: |$)',
+    ),
+    'bioinformatics': (
+        r'^bamtools(?: |$)',
+        r'^bismark(?: |$)',
+        r'^chopper(?: |$)',
+        r'^cnvpytor(?: |$)',
+        r'^exomiser(?: |$)',
+        r'^expansionhunter(?: |$)',
+        r'^gemma(?: |$)',
+        r'^gfastats(?: |$)',
+        r'^glimpse(?: |$)',
+        r'^hapgen2(?: |$)',
+        r'^hifiasm(?: |$)',
+        r'^htstream(?: |$)',
+        r'^impg(?: |$)',
+        r'^impute5(?: |$)',
+        r'^mdanalysis(?: |$)',
+        r'^merqury(?: |$)',
+        r'^meryl(?: |$)',
+        r'^nanocomp(?: |$)',
+        r'^nanostat(?: |$)',
+        r'^panacus(?: |$)',
+        r'^panpatch(?: |$)',
+        r'^pggb(?: |$)',
+        r'^porechop(?: |$)',
+        r'^reviewer(?: |$)',
+        r'^rfmix(?: |$)',
+        r'^RSEM(?: |$)',
+        r'^seqwish(?: |$)',
+        r'^smoothxg(?: |$)',
+        r'^snvstory(?: |$)',
+        r'^spectronaut(?: |$)',
+        r'^star(?: |$)',
+        r'^trimgalore(?: |$)',
+        r'^vcfbub(?: |$)',
+        r'^vg(?: |$)',
+        r'^wfmash(?: |$)',
+        r'^whatshap(?: |$)',
+        r'^yacrd(?: |$)',
+    ),
+    'languages-compilers': (
+        r'^dotnet(?: |$)',
+        r'^go(?: |$)',
+        r'^intel(?: |$)',
+        r'^libgsl(?: |$)',
+        r'^rustup(?: |$)',
+    ),
+    'system': (
+        r'^fribidi(?: |$)',
+        r'^gettext(?: |$)',
+        r'^gfaffix(?: |$)',
+        r'^gocryptfs(?: |$)',
+        r'^harfbuzz(?: |$)',
+        r'^hwloc(?: |$)',
+        r'^jemalloc(?: |$)',
+        r'^pmix(?: |$)',
+        r'^squashfuse(?: |$)',
+    ),
+    'workflow-utilities': (
+        r'^cromwell(?: |$)',
+        r'^miniwdl(?: |$)',
+    ),
+}
+
+
 SEED_RULES_BY_DOMAIN: dict[str, tuple[tuple[int, str, str], ...]] = {
     'Radio astronomy': RADIO_ASTRONOMY_RULES,
     'Bioinformatics': BIOINFORMATICS_RULES,
@@ -357,6 +468,16 @@ def seed_starting_category_rules(apps: object, schema_editor: object) -> None:
                 defaults={'priority': priority},
             )
 
+    for domain_slug, patterns in HAND_TRIAGE_RULES_BY_DOMAIN_SLUG.items():
+        domain = Domain.objects.get(slug=domain_slug)
+        for pattern in patterns:
+            CategoryRule.objects.get_or_create(
+                pattern=pattern,
+                rule_type=REGEX,
+                domain=domain,
+                defaults={'priority': HAND_TRIAGE_PRIORITY},
+            )
+
 
 def remove_starting_category_rules(apps: object, schema_editor: object) -> None:
     CategoryRule = apps.get_model('software', 'CategoryRule')  # type: ignore[attr-defined]
@@ -366,6 +487,12 @@ def remove_starting_category_rules(apps: object, schema_editor: object) -> None:
         for _priority, pattern, rule_type in rules:
             CategoryRule.objects.filter(
                 pattern=pattern, rule_type=rule_type, domain__slug=domain_slug
+            ).delete()
+
+    for domain_slug, patterns in HAND_TRIAGE_RULES_BY_DOMAIN_SLUG.items():
+        for pattern in patterns:
+            CategoryRule.objects.filter(
+                pattern=pattern, rule_type=REGEX, domain__slug=domain_slug
             ).delete()
 
 

@@ -38,6 +38,10 @@
   gap: 10px;
 }
 
+.detail-panel--libs {
+  gap: 10px;
+}
+
 .detail-panel--env {
   gap: var(--space-14);
 }
@@ -267,6 +271,27 @@
   grid-template-columns: 200px 1fr 90px;
   gap: 10px;
   align-items: center;
+}
+
+/* The libraries table has no path column — a library's files live under the
+   prefix the header already names — so it overrides the three-column grid
+   rather than leaving a 90px gap where MAN used to be. */
+.detail-table--libs .detail-table__head,
+.detail-table--libs .detail-table__row {
+  grid-template-columns: 1fr 120px;
+}
+
+/* One heading per ecosystem, because R and Python do not share a word for
+   these. Styled as the table heads are, so the two read as one block. */
+.detail-group-heading {
+  margin-top: var(--space-8);
+  font-size: var(--fs-10);
+  letter-spacing: var(--tracking-table-head);
+  color: var(--dim);
+}
+
+.detail-group-heading:first-of-type {
+  margin-top: 0;
 }
 
 .detail-table__head {

@@ -61,10 +61,20 @@ class _DjangoTestClientTransport(httpx.BaseTransport):
         self._django_client = DjangoTestClient()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
+        # Content-Encoding is forwarded, not just Authorization: the collector
+        # gzips every body and the server only inflates one that says so, so a
+        # shim that dropped the header would test an uncompressed wire format
+        # neither side actually uses — and would have kept passing when the
+        # real transport started compressing.
+        headers = {}
+        if 'content-encoding' in request.headers:
+            headers['content-encoding'] = request.headers['content-encoding']
+
         django_response = self._django_client.post(
             request.url.path,
             data=request.content,
-            content_type='application/json',
+            content_type=request.headers.get('content-type', 'application/json'),
+            headers=headers,
             HTTP_AUTHORIZATION=request.headers.get('authorization', ''),
         )
         return httpx.Response(django_response.status_code, content=django_response.content)

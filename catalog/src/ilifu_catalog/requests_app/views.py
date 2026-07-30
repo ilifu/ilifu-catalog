@@ -52,6 +52,7 @@ from django.urls import reverse
 from django.utils.timesince import timesince
 
 from ilifu_catalog.accounts.permissions import login_required
+from ilifu_catalog.header import signed_in_header_context
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
 from ilifu_catalog.theming import theme_for_request
@@ -242,6 +243,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],
         'header_user': {'initials': _initials(username), 'username': username},
+        **signed_in_header_context(request),
     }
 
 

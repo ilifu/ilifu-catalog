@@ -24,6 +24,7 @@ user to have a preference, and its rendered HTML is cached per theme for
 every visitor (see `views_public`), so a per-visitor input must not reach it.
 """
 
+from dataclasses import dataclass
 from typing import Final
 
 from django.http import HttpRequest
@@ -41,6 +42,43 @@ VALID_THEMES: Final[frozenset[str]] = frozenset({'dark', 'idia', 'amber'})
 
 #: Name of the cookie used to remember an anonymous visitor's theme choice.
 THEME_COOKIE_NAME: Final[str] = 'ilifu_theme'
+
+#: What each theme is called in the account menu. The keys are exactly
+#: `VALID_THEMES` and a test holds them to that, so a theme cannot ship its
+#: CSS and then be unselectable for want of a label. `dark` reads "terminal"
+#: because that is what the handoff calls it — the key is a historical name
+#: the user never sees.
+THEME_LABELS: Final[dict[str, str]] = {
+    'dark': 'terminal',
+    'idia': 'idia',
+    'amber': 'amber',
+}
+
+#: The menu's order. Explicit rather than `VALID_THEMES`' iteration order,
+#: which is a frozenset's and therefore arbitrary — a menu that reordered
+#: itself between requests would be its own bug.
+THEME_ORDER: Final[tuple[str, ...]] = ('dark', 'idia', 'amber')
+
+
+@dataclass(frozen=True)
+class ThemeChoice:
+    """One row of the header's theme menu."""
+
+    name: str
+    label: str
+    active: bool
+
+
+def theme_choices(active_theme: str) -> tuple[ThemeChoice, ...]:
+    """Every selectable theme, in menu order, with `active_theme` marked.
+
+    Takes the resolved theme rather than a request: which theme is *in
+    effect* is `theme_for_request`'s answer, and this only has to render it.
+    """
+    return tuple(
+        ThemeChoice(name=name, label=THEME_LABELS[name], active=name == active_theme)
+        for name in THEME_ORDER
+    )
 
 
 def resolve_theme(user_preference: str | None, cookie_theme: str | None) -> str:

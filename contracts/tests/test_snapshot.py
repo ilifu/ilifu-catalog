@@ -4,6 +4,7 @@ These models are the contract boundary between the collector and the server:
 every rejection case here is a payload shape the diff engine must never see.
 """
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 
 from ilifu_contracts.snapshot import (
     BinaryPayload,
+    LibraryPayload,
     ManPagePayload,
     PackagePayload,
     SnapshotAccepted,
@@ -138,6 +140,105 @@ class TestManPagePayloadSection:
             ManPagePayload(name='ls', section=10, roff='.TH LS 1')
 
 
+class TestLibraryPayload:
+    """Libraries installed *inside* a version's prefix — R libraries, Python
+    distributions. `version` here is the library's own, not the enclosing
+    `VersionPayload`'s: `numpy 2.1.0` inside `python/3.13.2`.
+    """
+
+    def test_should_accept_a_library_when_ecosystem_name_and_version_are_set(self) -> None:
+        library = LibraryPayload(ecosystem='python', name='numpy', version='2.1.0')
+
+        assert (library.ecosystem, library.name, library.version) == ('python', 'numpy', '2.1.0')
+
+    @pytest.mark.parametrize('ecosystem', ['r', 'python'])
+    def test_should_accept_every_ecosystem_the_scanner_can_produce(self, ecosystem: str) -> None:
+        assert LibraryPayload(ecosystem=ecosystem, name='x', version='1').ecosystem == ecosystem  # type: ignore[arg-type]
+
+    def test_should_reject_an_ecosystem_the_scanner_cannot_produce(self) -> None:
+        with pytest.raises(ValidationError):
+            LibraryPayload(ecosystem='cran', name='dplyr', version='1.1.4')  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(('name', 'version'), [('', '1.0'), ('  ', '1.0'), ('numpy', '')])
+    def test_should_reject_a_library_that_cannot_say_what_it_is(
+        self, name: str, version: str
+    ) -> None:
+        # A row that cannot name itself or its version has no value in a
+        # catalogue whose whole purpose is answering "what is installed".
+        with pytest.raises(ValidationError, match='non-empty'):
+            LibraryPayload(ecosystem='python', name=name, version=version)
+
+    @pytest.mark.parametrize(
+        ('name', 'version'),
+        [('n' * 201, '1.0.0'), ('numpy', 'v' * 101)],
+        ids=['over-long name', 'over-long version'],
+    )
+    def test_should_reject_a_library_too_long_for_the_column_that_stores_it(
+        self, name: str, version: str
+    ) -> None:
+        """Bounded here, or one bad metadata file poisons the root forever.
+
+        Both values are read straight out of third-party files — thousands of
+        `METADATA` and `DESCRIPTION` files nobody in this project wrote. The
+        columns behind them are `max_length=200` and `100`, and an over-long
+        value reaches Postgres as a `DataError` that aborts
+        `apply_snapshot`'s whole `transaction.atomic()` block. Every
+        subsequent rescan reads the same file and fails identically, so a
+        single unlucky library costs the root every future scan.
+
+        Refusing at the contract turns that into a 422 the collector reports
+        against the one file responsible, before anything is staged.
+        """
+        with pytest.raises(ValidationError):
+            LibraryPayload(ecosystem='python', name=name, version=version)
+
+    @pytest.mark.parametrize(
+        ('name', 'version'), [('n' * 200, '1.0.0'), ('numpy', 'v' * 100)], ids=['name', 'version']
+    )
+    def test_should_accept_a_library_that_exactly_fills_the_column(
+        self, name: str, version: str
+    ) -> None:
+        # The bound has to be the column's, not one short of it: an off-by-one
+        # here rejects real libraries for no reason and is invisible until one
+        # of that exact length shows up.
+        assert LibraryPayload(ecosystem='python', name=name, version=version).name == name
+
+    def test_should_default_to_no_libraries_when_a_version_declares_none(self) -> None:
+        version = VersionPayload.model_validate(_module_version())
+
+        assert version.libraries == []
+
+    def test_should_reject_two_libraries_sharing_an_ecosystem_and_name(self) -> None:
+        """The diff keys on (ecosystem, name), so a duplicate is ambiguous.
+
+        Caught here rather than in the diff engine, where "which of the two
+        won" would depend on dict insertion order and change silently.
+        """
+        with pytest.raises(ValidationError, match='duplicate library'):
+            VersionPayload.model_validate(
+                _module_version(
+                    libraries=[
+                        {'ecosystem': 'python', 'name': 'numpy', 'version': '2.1.0'},
+                        {'ecosystem': 'python', 'name': 'numpy', 'version': '1.26.4'},
+                    ]
+                )
+            )
+
+    def test_should_accept_one_name_in_two_ecosystems(self) -> None:
+        # `jsonlite` in R and `jsonlite` on PyPI are different things, and a
+        # prefix carrying both is not a duplicate.
+        version = VersionPayload.model_validate(
+            _module_version(
+                libraries=[
+                    {'ecosystem': 'r', 'name': 'jsonlite', 'version': '1.8.9'},
+                    {'ecosystem': 'python', 'name': 'jsonlite', 'version': '0.1.0'},
+                ]
+            )
+        )
+
+        assert len(version.libraries) == 2
+
+
 class TestSnapshotBatch:
     def test_should_require_a_batch_index(self) -> None:
         """No index, no idempotency — so the field is required, not defaulted.
@@ -156,6 +257,104 @@ class TestSnapshotBatch:
 
     def test_should_accept_an_empty_batch(self) -> None:
         assert SnapshotBatch(batch_index=0, packages=[]).packages == []
+
+
+class TestManPageBlobs:
+    """Roff shipped once per batch, referenced by digest from each man page.
+
+    Every version of a package carries its own full man page inventory, and
+    adjacent versions ship near-identical pages: on the real cluster 6,448 man
+    pages are only 3,469 distinct blobs, so 37% of the raw bytes are literal
+    duplicates. gzip does not collapse them — its window is 32 KB and the
+    copies sit megabytes apart — so the deduplication has to happen above the
+    compressor, in the payload itself.
+    """
+
+    @staticmethod
+    def _batch_referencing(digest: str, blobs: dict[str, str]) -> dict[str, Any]:
+        return {
+            'batch_index': 0,
+            'blobs': blobs,
+            'packages': [
+                {
+                    'name': 'samtools',
+                    'versions': [
+                        _module_version(
+                            manpages=[{'name': 'samtools', 'section': 1, 'roff_sha256': digest}]
+                        )
+                    ],
+                }
+            ],
+        }
+
+    def test_should_resolve_nothing_when_a_batch_carries_no_blobs(self) -> None:
+        assert SnapshotBatch(batch_index=0, packages=[]).blobs == {}
+
+    def test_should_accept_a_man_page_that_references_a_blob_the_batch_carries(self) -> None:
+        roff = '.TH SAMTOOLS 1\n'
+        digest = hashlib.sha256(roff.encode()).hexdigest()
+
+        batch = SnapshotBatch.model_validate(self._batch_referencing(digest, {digest: roff}))
+
+        assert batch.packages[0].versions[0].manpages[0].roff_sha256 == digest
+        assert batch.blobs[digest] == roff
+
+    def test_should_reject_a_man_page_referencing_a_blob_the_batch_does_not_carry(self) -> None:
+        digest = hashlib.sha256(b'.TH SAMTOOLS 1\n').hexdigest()
+
+        with pytest.raises(ValidationError, match='references roff blob'):
+            SnapshotBatch.model_validate(self._batch_referencing(digest, {}))
+
+    def test_should_reject_a_blob_whose_key_is_not_its_own_digest(self) -> None:
+        """A mis-keyed blob would attach one page's text to another page.
+
+        Cheap to check and impossible to notice later: the roff renders, the
+        page is titled correctly by its own `name`, and only the body is
+        somebody else's.
+        """
+        digest = hashlib.sha256(b'.TH SAMTOOLS 1\n').hexdigest()
+
+        with pytest.raises(ValidationError, match='does not match'):
+            SnapshotBatch.model_validate(
+                self._batch_referencing(digest, {digest: '.TH SOMETHING ELSE 1\n'})
+            )
+
+    def test_should_accept_a_man_page_that_carries_its_roff_inline(self) -> None:
+        # Both forms stay legal, for the same reason the gzip middleware only
+        # acts on requests that ask for it: a collector predating the blob
+        # map must keep working against a server that understands one.
+        batch = SnapshotBatch.model_validate(
+            {
+                'batch_index': 0,
+                'packages': [
+                    {
+                        'name': 'samtools',
+                        'versions': [
+                            _module_version(
+                                manpages=[
+                                    {'name': 'samtools', 'section': 1, 'roff': '.TH SAMTOOLS 1\n'}
+                                ]
+                            )
+                        ],
+                    }
+                ],
+            }
+        )
+
+        assert batch.packages[0].versions[0].manpages[0].roff == '.TH SAMTOOLS 1\n'
+
+    def test_should_reject_a_man_page_that_carries_neither_roff_nor_a_digest(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one'):
+            ManPagePayload(name='ls', section=1)
+
+    def test_should_reject_a_man_page_that_carries_both_roff_and_a_digest(self) -> None:
+        with pytest.raises(ValidationError, match='exactly one'):
+            ManPagePayload(
+                name='ls',
+                section=1,
+                roff='.TH LS 1',
+                roff_sha256=hashlib.sha256(b'.TH LS 1').hexdigest(),
+            )
 
 
 class TestBinaryPayload:

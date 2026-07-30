@@ -24,6 +24,12 @@ from watchdog.observers import Observer
 from ilifu_collector import __version__
 from ilifu_collector.client import DEFAULT_BATCH_SIZE, SnapshotClient
 from ilifu_collector.containers import scan_container_root
+from ilifu_collector.lmod import (
+    LmodNotAvailableError,
+    LmodRuntime,
+    RealLmodRuntime,
+    find_lmod,
+)
 from ilifu_collector.modules import scan_module_root
 from ilifu_collector.runtime import ApptainerRuntime, ContainerRuntime
 from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted, SnapshotOpen
@@ -45,9 +51,11 @@ def _validate_kind(kind: str) -> SnapshotKind:
     return cast(SnapshotKind, kind)
 
 
-def _scan_root(root: Path, kind: SnapshotKind, runtime: ContainerRuntime) -> list[PackagePayload]:
+def _scan_root(
+    root: Path, kind: SnapshotKind, runtime: ContainerRuntime, lmod: LmodRuntime
+) -> list[PackagePayload]:
     if kind == 'module':
-        return scan_module_root(root)
+        return scan_module_root(root, lmod)
     # TODO: pass `previous_versions` so the digest-skip actually engages. The
     # parameter exists and is tested, but nothing persists a prior scan between
     # runs, so every `watch`-triggered rescan re-execs apptainer for $PATH and
@@ -66,6 +74,7 @@ def run_scan(
     batch_size: int,
     *,
     runtime: ContainerRuntime | None = None,
+    lmod: LmodRuntime | None = None,
     clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(tz=dt.UTC),
     client_factory: Callable[[], SnapshotClient] | None = None,
 ) -> SnapshotAccepted:
@@ -75,7 +84,7 @@ def run_scan(
     what comes back is confirmation that the snapshot was accepted, not the
     add/update/remove counts it will eventually produce.
     """
-    packages = _scan_root(root, kind, runtime or ApptainerRuntime())
+    packages = _scan_root(root, kind, runtime or ApptainerRuntime(), lmod or RealLmodRuntime())
     snapshot_open = SnapshotOpen(
         root=str(root), kind=kind, scanned_at=clock(), collector_version=__version__
     )
@@ -103,7 +112,13 @@ def scan(
 ) -> None:
     """Scan `root` once and upload the result."""
     snapshot_kind = _validate_kind(kind)
-    acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+    try:
+        acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+    except LmodNotAvailableError as error:
+        # Surfaced as a CLI error rather than a traceback: this is the failure
+        # someone meets when they run the collector on the wrong machine, and
+        # the fix (run it on a node that has the modules) is a sentence.
+        raise typer.BadParameter(str(error)) from error
     typer.echo(f'snapshot {acceptance.snapshot_id} {acceptance.status}')
 
 
@@ -149,11 +164,26 @@ def _watch_loop(
     sleep: Callable[[float], None],
     iterations: int | None = None,
 ) -> None:
-    """Poll `handler` for a settled debounce window, forever unless `iterations` is given."""
+    """Poll `handler` for a settled debounce window, forever unless `iterations` is given.
+
+    A rescan that raises is logged and the loop continues. Everything
+    `run_scan` can fail with is transient by nature — a `spider` timeout, an
+    upload the API refused, a directory that vanished mid-deploy — and a
+    watcher exists to survive between events. Letting one escape ends the
+    daemon, which under the `Restart=on-failure` unit `ANSIBLE_DEPLOY.md`
+    recommends turns a persistent condition into a crash loop instead of a
+    logged problem nobody has to guess at.
+
+    `Exception`, not `BaseException`: `KeyboardInterrupt` must still stop a
+    `watch` running in a terminal.
+    """
     completed = 0
     while iterations is None or completed < iterations:
         sleep(poll_interval)
-        handler.maybe_rescan()
+        try:
+            handler.maybe_rescan()
+        except Exception:
+            logger.exception('rescan failed; continuing to watch')
         completed += 1
 
 
@@ -174,6 +204,17 @@ def watch(
 ) -> None:
     """Watch `root` for changes and rescan (debounced) whenever it settles."""
     snapshot_kind = _validate_kind(kind)
+    # Checked up front, the same way `scan` does, so running the watcher on a
+    # machine without lmod fails immediately with a sentence rather than at
+    # the first filesystem event with a traceback — by which time it is a
+    # systemd unit nobody is watching. `_watch_loop` deliberately swallows
+    # errors from a *rescan*, which would otherwise turn this permanent
+    # misconfiguration into a silent loop that never scans anything.
+    if snapshot_kind == 'module':
+        try:
+            find_lmod()
+        except LmodNotAvailableError as error:
+            raise typer.BadParameter(str(error)) from error
 
     def rescan() -> None:
         logger.info('rescanning %s', root)

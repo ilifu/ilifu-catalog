@@ -17,19 +17,25 @@ columns (see the 0004 migration).
 from __future__ import annotations
 
 import re
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
-from django.contrib.auth.models import AnonymousUser, User
+from django.contrib.auth.models import AnonymousUser, Group, User
+from django.core.management import call_command
 from django.test import Client, RequestFactory
 from django.urls import reverse
 from django.utils import timezone
 
-from ilifu_catalog.software import views_catalog
+from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.software import categories, views_catalog
 from ilifu_catalog.software.models import (
     Binary,
     BinaryDiscoveryMethod,
+    CategoryRule,
+    CategoryRuleType,
     Domain,
+    Library,
+    LibraryEcosystem,
     ManPage,
     ManPageDiscoveryMethod,
     Package,
@@ -40,9 +46,10 @@ from ilifu_catalog.software.models import (
 
 pytestmark = pytest.mark.django_db
 
-CATALOG_URL = '/software'
-RESULTS_URL = '/software/results'
-DETAIL_URL = '/software/detail'
+CATALOG_URL = '/'
+RESULTS_URL = '/results'
+DETAIL_URL = '/detail'
+CATEGORISE_URL = '/categorise'
 LEFT_BODY_END_MARKER = '<!--/catalog-left-body-->'
 
 
@@ -82,8 +89,9 @@ def make_package(
     versions: tuple[str, ...] = ('1.0',),
     binaries: tuple[str, ...] = (),
     manpages: tuple[str, ...] = (),
+    libraries: tuple[str, ...] = (),
 ) -> Package:
-    """Create a package with versions; binaries and man pages go on every version."""
+    """Create a package with versions; binaries, man pages and libraries go on every version."""
     package = Package.objects.create(
         slug=name,
         name=name,
@@ -121,6 +129,13 @@ def make_package(
                 name=binary_name,
                 path=f'/software/{name}/{version_string}/bin/{binary_name}',
                 has_man=binary_name in manpages,
+            )
+        for library_name in libraries:
+            Library.objects.create(
+                version=version,
+                ecosystem=LibraryEcosystem.PYTHON,
+                name=library_name,
+                library_version='2.1.0',
             )
         for manpage_name in manpages:
             ManPage.objects.create(
@@ -584,6 +599,59 @@ def test_should_name_the_newest_providing_version_when_a_binary_row_is_collapsed
     assert 'in blast/2.10.0' not in body
 
 
+def test_should_render_a_library_hit_as_a_first_class_row_when_a_library_matches(
+    client: Client,
+) -> None:
+    """Nothing in the catalogue is named `numpy`; it lives inside a python.
+
+    A result list that could not say so would answer "no such software" to a
+    question whose answer is `module load python/3.13.2`.
+    """
+    make_package(name='python', versions=('3.13.2',), libraries=('numpy',))
+
+    body = client.get(CATALOG_URL, {'q': 'numpy'}).content.decode()
+
+    assert 'data-result="numpy"' in body
+    assert 'data-result-kind="library"' in body
+    assert 'in python/3.13.2' in body
+    assert 'Python packages 2.1.0' in body
+
+
+def test_should_open_the_libraries_tab_when_a_library_hit_is_selected(client: Client) -> None:
+    """Landing a `numpy` click on `man pages (0)` would hide what was clicked.
+
+    A documented exception to the selection cascade, and the reason the
+    libraries tab has to be a tab at all: `tab` is URL state a link can carry,
+    a scroll position within another tab is not.
+    """
+    make_package(name='python', versions=('3.13.2',), libraries=('numpy',))
+
+    body = client.get(CATALOG_URL, {'q': 'numpy'}).content.decode()
+    row = tag_with(body, 'a', 'data-result', 'numpy')
+
+    assert 'pkg=python' in row
+    assert 'version=3.13.2' in row
+    assert 'tab=libs' in row
+
+
+def test_should_collapse_one_library_to_one_row_when_many_versions_provide_it(
+    client: Client,
+) -> None:
+    """`pip` is installed in all nineteen pythons on the real cluster.
+
+    Uncollapsed that is nineteen of the design's fourteen slots spent saying
+    one thing — libraries make this far worse than binaries ever did, where
+    the worst real case was a handful of versions.
+    """
+    versions = tuple(f'3.{minor}.0' for minor in range(6, 20))
+    make_package(name='python', versions=versions, libraries=('pip',))
+
+    body = client.get(CATALOG_URL, {'q': 'pip'}).content.decode()
+
+    assert body.count('data-result="pip"') == 1
+    assert 'in python/3.19.0' in body
+
+
 def test_should_keep_same_named_binaries_of_different_packages_apart_when_both_match(
     client: Client,
 ) -> None:
@@ -1036,3 +1104,424 @@ def test_should_report_when_nothing_has_been_scanned_yet_in_the_header_stats(
     body = client.get(CATALOG_URL).content.decode()
 
     assert 'never scanned' in body
+
+
+# --------------------------------------------------------------------------
+# The detail pane's admin-only `categorise as` control (`/categorise`).
+#
+# The admin gate itself is covered by `test_admin_screen.ADMIN_ROUTES`, which
+# lists this route deliberately: those three properties belong to
+# `admin_required`, not to a screen. What is left here is behaviour.
+#
+# The mechanism under test is that applying a category writes BOTH a
+# per-package `CategoryRule` and the package's own domain. Only the rule makes
+# the change durable — `recategorise` recomputes every domain from the rule
+# table — so `test_should_keep_the_new_domain_when_the_rules_are_re_applied_to_
+# every_package` is the test that would fail if this were ever simplified into
+# a bare `Package.domain` write.
+# --------------------------------------------------------------------------
+
+ADMIN_HTMX = {'HTTP_HX_REQUEST': 'true'}
+
+
+@pytest.fixture
+def admin_user() -> User:
+    signed_in_user = User.objects.create_user(username='s.staff', password='irrelevant')
+    signed_in_user.groups.add(Group.objects.get_or_create(name=ADMIN_GROUP_NAME)[0])
+    return signed_in_user
+
+
+@pytest.fixture
+def admin_client(admin_user: User) -> Client:
+    """A client signed in as a member of `ilifu-software-admin`."""
+    signed_in = Client()
+    signed_in.force_login(admin_user)
+    return signed_in
+
+
+def categorise(
+    client: Client, *, pkg: str, domain_slug: str, htmx: bool = True, **params: str
+) -> object:
+    """POST the categorise control the way the rendered form does.
+
+    State except `q` rides in the query string; `q` and the chosen domain
+    arrive in the body, because `hx-include` on a POST encodes into the body.
+
+    The body key comes from `_KEY_CATEGORISE_DOMAIN` rather than a literal, so
+    that renaming it to `domain` genuinely reproduces the collision
+    `test_should_keep_the_open_domain_when_a_category_is_applied` guards. With
+    the name hardcoded here that test passed either way.
+    """
+    query = urlencode({'pkg': pkg, **params})
+    return client.post(
+        f'{CATEGORISE_URL}?{query}',
+        {views_catalog._KEY_CATEGORISE_DOMAIN: domain_slug},
+        **(ADMIN_HTMX if htmx else {}),
+    )
+
+
+def domain_count_in(left_pane: str, slug: str) -> str:
+    """The accordion row count `_left_browse.html` renders for one domain."""
+    row = left_pane.index(f'data-domain="{slug}"')
+    match = re.search(r'catalog-domain__count">(\d+)<', left_pane[row:])
+    assert match is not None, f'no count for domain {slug!r}'
+    return match.group(1)
+
+
+def override_rules() -> list[CategoryRule]:
+    return list(
+        CategoryRule.objects.filter(priority=categories.OVERRIDE_RULE_PRIORITY).select_related(
+            'domain'
+        )
+    )
+
+
+# ---- the control in the pane -------------------------------------------
+
+
+def test_should_render_the_categorise_control_when_the_user_is_an_admin(
+    admin_client: Client,
+) -> None:
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    body = admin_client.get(CATALOG_URL, {'pkg': 'bamtools'}).content.decode()
+
+    assert 'data-categorise' in body
+
+
+def test_should_not_leak_a_template_comment_into_the_pane_when_the_control_renders(
+    admin_client: Client,
+) -> None:
+    """Django's `{# #}` is single-line only — a multi-line one renders as text.
+
+    It shipped that way once, and every assertion above still passed: the form
+    was there, the comment was simply printed above it. Cheap to pin, and it
+    catches the same mistake in any comment added to this partial later.
+    """
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    body = admin_client.get(CATALOG_URL, {'pkg': 'bamtools'}).content.decode()
+
+    assert '{#' not in body
+    assert 'catalog_categorise is @admin_required' not in body
+
+
+def test_should_not_render_the_categorise_control_when_the_user_is_not_an_admin(
+    client: Client,
+) -> None:
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    body = client.get(CATALOG_URL, {'pkg': 'bamtools'}).content.decode()
+
+    assert 'data-categorise' not in body
+
+
+def test_should_render_the_categorise_control_when_the_package_is_already_categorised(
+    admin_client: Client,
+) -> None:
+    # Correcting a package the rules got wrong is the same act as triaging one
+    # they missed, so the control is not restricted to Uncategorised.
+    make_package(name='casa', domain_slug='radio-astronomy')
+
+    body = admin_client.get(CATALOG_URL, {'pkg': 'casa'}).content.decode()
+
+    assert 'data-categorise' in body
+
+
+def test_should_preselect_the_current_domain_when_the_categorise_control_renders(
+    admin_client: Client,
+) -> None:
+    make_package(name='casa', domain_slug='radio-astronomy')
+
+    body = admin_client.get(CATALOG_URL, {'pkg': 'casa'}).content.decode()
+
+    assert '<option value="radio-astronomy" selected>' in body
+
+
+def test_should_render_no_categorise_control_when_the_catalogue_has_no_packages(
+    admin_client: Client,
+) -> None:
+    body = admin_client.get(CATALOG_URL).content.decode()
+
+    assert 'data-categorise' not in body
+
+
+# ---- the write ----------------------------------------------------------
+
+
+def test_should_set_the_package_domain_when_an_admin_applies_a_category(
+    admin_client: Client,
+) -> None:
+    package = make_package(name='bamtools', domain_slug='uncategorised')
+
+    categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics')
+
+    package.refresh_from_db()
+    assert package.domain.slug == 'bioinformatics'
+
+
+def test_should_write_an_override_rule_when_an_admin_applies_a_category(
+    admin_client: Client,
+) -> None:
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics')
+
+    rules = override_rules()
+    assert [(r.pattern, r.rule_type, r.domain.slug) for r in rules] == [
+        ('^bamtools(?: |$)', CategoryRuleType.REGEX, 'bioinformatics')
+    ]
+
+
+def test_should_keep_the_new_domain_when_the_rules_are_re_applied_to_every_package(
+    admin_client: Client,
+) -> None:
+    """The reason this writes a rule and not just `Package.domain`.
+
+    The admin screen's `re-apply rules to every package` recomputes every
+    domain from the rule table. A bare domain write would be silently undone
+    here; the override rule outranks the seeded `^casa\\b` band instead.
+    """
+    package = make_package(name='casa', domain_slug='radio-astronomy')
+    categorise(admin_client, pkg='casa', domain_slug='bioinformatics')
+
+    call_command('recategorise')
+
+    package.refresh_from_db()
+    assert package.domain.slug == 'bioinformatics'
+
+
+def test_should_not_claim_a_longer_name_sharing_the_prefix_when_the_rules_are_re_applied(
+    admin_client: Client,
+) -> None:
+    # `^python\b` would take `python-ml` too — `-` is a non-word character.
+    make_package(name='python', domain_slug='languages-compilers')
+    sibling = make_package(name='python-ml', domain_slug='uncategorised')
+    categorise(admin_client, pkg='python', domain_slug='radio-astronomy')
+
+    call_command('recategorise')
+
+    sibling.refresh_from_db()
+    assert sibling.domain.slug != 'radio-astronomy'
+
+
+def test_should_update_the_existing_rule_when_the_same_package_is_categorised_twice(
+    admin_client: Client,
+) -> None:
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics')
+    categorise(admin_client, pkg='bamtools', domain_slug='workflow-utilities')
+
+    rules = override_rules()
+    assert len(rules) == 1
+    assert rules[0].domain.slug == 'workflow-utilities'
+
+
+def test_should_converge_duplicate_override_rules_when_a_category_is_applied(
+    admin_client: Client,
+) -> None:
+    # `update_or_create` would raise MultipleObjectsReturned here: `pattern`
+    # is not unique, and the admin screen's rules panel accepts any pattern.
+    make_package(name='bamtools', domain_slug='uncategorised')
+    pattern = categories.override_pattern('bamtools')
+    for _ in range(2):
+        CategoryRule.objects.create(
+            pattern=pattern,
+            rule_type=CategoryRuleType.REGEX,
+            domain=_domain('radio-astronomy'),
+            priority=categories.OVERRIDE_RULE_PRIORITY,
+        )
+
+    categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics')
+
+    assert [r.domain.slug for r in override_rules()] == ['bioinformatics', 'bioinformatics']
+
+
+def test_should_leave_a_rule_with_the_same_pattern_in_another_band_alone(
+    admin_client: Client,
+) -> None:
+    make_package(name='casa', domain_slug='uncategorised')
+    hand_authored = CategoryRule.objects.create(
+        pattern=categories.override_pattern('casa'),
+        rule_type=CategoryRuleType.REGEX,
+        domain=_domain('workflow-utilities'),
+        priority=300,
+    )
+
+    categorise(admin_client, pkg='casa', domain_slug='bioinformatics')
+
+    hand_authored.refresh_from_db()
+    assert hand_authored.domain.slug == 'workflow-utilities'
+    assert [r.domain.slug for r in override_rules()] == ['bioinformatics']
+
+
+def test_should_leave_everything_alone_when_the_posted_domain_is_unknown(
+    admin_client: Client,
+) -> None:
+    package = make_package(name='bamtools', domain_slug='uncategorised')
+
+    response = categorise(admin_client, pkg='bamtools', domain_slug='no-such-domain')
+
+    package.refresh_from_db()
+    assert response.status_code == 200  # type: ignore[attr-defined]
+    assert package.domain.slug == 'uncategorised'
+    assert override_rules() == []
+
+
+def test_should_leave_everything_alone_when_the_package_name_is_too_long_to_store_as_a_pattern(
+    admin_client: Client,
+) -> None:
+    # `^name(?: |$)` adds 7 characters, so a name at CharField's own ceiling
+    # cannot be stored as a pattern. Refused by the same `full_clean` the
+    # admin screen's `add rule` form uses, rather than as a DataError 500.
+    long_name = 'a' * 200
+    package = make_package(name=long_name, domain_slug='uncategorised')
+
+    response = categorise(admin_client, pkg=long_name, domain_slug='bioinformatics')
+
+    package.refresh_from_db()
+    assert response.status_code == 200  # type: ignore[attr-defined]
+    assert package.domain.slug == 'uncategorised'
+    assert override_rules() == []
+
+
+def test_should_leave_everything_alone_when_the_catalogue_has_no_packages(
+    admin_client: Client,
+) -> None:
+    response = categorise(admin_client, pkg='nothing', domain_slug='bioinformatics')
+
+    assert response.status_code == 200  # type: ignore[attr-defined]
+    assert override_rules() == []
+
+
+# ---- the response and the screen state ----------------------------------
+
+
+def test_should_re_render_the_detail_pane_with_the_new_breadcrumb_when_a_category_is_applied(
+    admin_client: Client,
+) -> None:
+    make_package(name='bamtools', domain_slug='uncategorised', versions=('2.5.2',))
+
+    response = categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics')
+
+    assert 'Bioinformatics / bamtools / 2.5.2' in response.content.decode()  # type: ignore[attr-defined]
+
+
+def test_should_swap_the_left_column_out_of_band_when_a_category_is_applied(
+    admin_client: Client,
+) -> None:
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    response = categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics')
+
+    left = left_pane_of(response.content.decode())  # type: ignore[attr-defined]
+    assert 'hx-swap-oob="true"' in left
+
+
+def test_should_move_the_package_between_the_accordion_counts_when_a_category_is_applied(
+    admin_client: Client,
+) -> None:
+    make_package(name='bamtools', domain_slug='uncategorised')
+    before = domain_count_in(
+        left_pane_of(admin_client.get(CATALOG_URL).content.decode()), 'bioinformatics'
+    )
+
+    response = categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics')
+
+    left = left_pane_of(response.content.decode())  # type: ignore[attr-defined]
+    assert before == '0'
+    assert domain_count_in(left, 'bioinformatics') == '1'
+    assert domain_count_in(left, 'uncategorised') == '0'
+
+
+def test_should_keep_the_live_query_when_a_category_is_applied_mid_search(
+    admin_client: Client,
+) -> None:
+    """The regression guard for state arriving split across URL and body.
+
+    `q` reaches this endpoint in the body, because `hx-include` on a POST
+    encodes there. Reading `request.GET` alone would drop it, and the
+    out-of-band left column would flip out of result-list mode under the user.
+    """
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    response = admin_client.post(
+        f'{CATEGORISE_URL}?pkg=bamtools',
+        {'categorise_domain': 'bioinformatics', 'q': 'bamtools'},
+        **ADMIN_HTMX,
+    )
+
+    left = left_pane_of(response.content.decode())
+    assert 'data-mode="search"' in left
+    assert pushed_state(response)['q'] == ['bamtools']
+
+
+def test_should_not_name_the_categorise_field_after_the_open_domain_key() -> None:
+    """The invariant stated directly, because the collision is silent.
+
+    `_KEY_DOMAIN` is the open accordion row. If the categorise select were
+    named the same thing, `_post_over_get` would layer the assigned domain over
+    it — a valid slug, so nothing would complain and a different accordion row
+    would open and stick.
+    """
+    assert views_catalog._KEY_CATEGORISE_DOMAIN != views_catalog._KEY_DOMAIN
+
+
+def test_should_keep_the_open_domain_when_a_category_is_applied(
+    admin_client: Client,
+) -> None:
+    """`categorise_domain` is not `domain`, and this is why.
+
+    `domain` is the OPEN ACCORDION ROW. The body is layered over the query
+    string, so a select named `domain` would overwrite that state with the
+    domain being assigned — a valid slug, so it would stick in `HX-Push-Url`.
+    """
+    make_package(name='bamtools', domain_slug='uncategorised')
+
+    response = categorise(
+        admin_client, pkg='bamtools', domain_slug='bioinformatics', domain='workflow-utilities'
+    )
+
+    assert pushed_state(response)['domain'] == ['workflow-utilities']
+
+
+def test_should_keep_the_rest_of_the_state_when_a_category_is_applied(
+    admin_client: Client,
+) -> None:
+    make_package(
+        name='bamtools',
+        domain_slug='uncategorised',
+        versions=('2.5.1', '2.5.2'),
+        binaries=('bamtools',),
+        manpages=('bamtools',),
+    )
+
+    response = categorise(
+        admin_client,
+        pkg='bamtools',
+        domain_slug='bioinformatics',
+        src=SoftwareKind.MODULE,
+        has_man='1',
+        version='2.5.1',
+        tab='bin',
+    )
+
+    state = pushed_state(response)
+    assert state['src'] == [SoftwareKind.MODULE]
+    assert state['has_man'] == ['1']
+    assert state['version'] == ['2.5.1']
+    assert state['tab'] == ['bin']
+
+
+def test_should_redirect_to_the_canonical_url_when_a_category_is_posted_without_htmx(
+    admin_client: Client,
+) -> None:
+    package = make_package(name='bamtools', domain_slug='uncategorised')
+
+    response = categorise(admin_client, pkg='bamtools', domain_slug='bioinformatics', htmx=False)
+
+    package.refresh_from_db()
+    assert response.status_code == 302  # type: ignore[attr-defined]
+    assert 'pkg=bamtools' in response['Location']  # type: ignore[index]
+    assert package.domain.slug == 'bioinformatics'

@@ -74,7 +74,12 @@ from dataclasses import dataclass, field
 from django.core.cache import caches
 from django.core.cache.backends.base import BaseCache
 
-from ilifu_contracts.snapshot import PackagePayload, SnapshotOpen
+from ilifu_contracts.snapshot import (
+    ManPagePayload,
+    PackagePayload,
+    SnapshotBatch,
+    SnapshotOpen,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +248,56 @@ def _require_staged(snapshot_id: int, cache: BaseCache) -> StagedSnapshot:
     if staged is None:
         raise UnknownSnapshotError(snapshot_id)
     return staged
+
+
+def resolve_manpage_blobs(batch: SnapshotBatch) -> list[PackagePayload]:
+    """Expand each man page's `roff_sha256` back into the roff itself.
+
+    The collector ships one copy of each distinct roff in `batch.blobs` and
+    has every man page that shares it carry only the digest — on the real
+    cluster 6,448 man pages are 3,469 distinct blobs. That deduplication is a
+    transport concern and nothing below this line should know about it, so it
+    is undone here, before anything is staged: `stage_batch`, the diff engine
+    and the renderer all keep seeing a man page as a name, a section and its
+    full text.
+
+    Every referenced digest is guaranteed present, and guaranteed to be the
+    true digest of its content, by `SnapshotBatch`'s own validators — so a
+    missing blob is a 422 at the contract boundary rather than a `KeyError`
+    here or, far worse, a man page silently stored with no text.
+    """
+    if not batch.blobs:
+        return batch.packages
+
+    return [
+        package.model_copy(
+            update={
+                'versions': [
+                    version.model_copy(
+                        update={
+                            'manpages': [
+                                _with_resolved_roff(manpage, batch.blobs)
+                                for manpage in version.manpages
+                            ]
+                        }
+                    )
+                    for version in package.versions
+                ]
+            }
+        )
+        for package in batch.packages
+    ]
+
+
+def _with_resolved_roff(manpage: ManPagePayload, blobs: dict[str, str]) -> ManPagePayload:
+    if manpage.roff_sha256 is None:
+        return manpage
+    # Rebuilt rather than `model_copy`d so the payload is revalidated: the
+    # roff/digest pair is an exclusive-or, and a copy that set one without
+    # clearing the other would produce a model the contract forbids.
+    return ManPagePayload(
+        name=manpage.name, section=manpage.section, roff=blobs[manpage.roff_sha256]
+    )
 
 
 def stage_batch(

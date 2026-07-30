@@ -98,6 +98,21 @@ class ManPageDiscoveryMethod(models.TextChoices):
     )
 
 
+class LibraryEcosystem(models.TextChoices):
+    """The two library trees the collector reads out of an install prefix.
+
+    The values mirror `ilifu_contracts.snapshot.LibraryPayload.ecosystem`, and
+    a test asserts the two agree — so a value added on one side fails in the
+    suite rather than arriving as a 422 from a cluster login node.
+
+    The labels are the domain's own words rather than a uniform one: R calls
+    them libraries, Python calls them packages, and the detail pane says so.
+    """
+
+    R = 'r', 'R libraries'
+    PYTHON = 'python', 'Python packages'
+
+
 class ChangeEventKind(models.TextChoices):
     ADDED = 'added', 'Added'
     UPDATED = 'updated', 'Updated'
@@ -113,8 +128,19 @@ UNCATEGORISED_DOMAIN_SLUG = 'uncategorised'
 #: The six domains from the design (`(name, slug)`, in display order). The
 #: seed data migration is the only place this is consumed at runtime; it is
 #: exposed here too so tests don't have to duplicate the list by hand.
+#: Seeded by `0003_seed_default_domains`, whose `enumerate` turns this order
+#: into `display_order` — so the sequence here is the order the accordion and
+#: the admin table show, and `Uncategorised` stays last on purpose.
+#:
+#: `system` is the design's six plus one. It was not in the handoff; it was
+#: added by an admin through the Category mapping panel once a real cluster
+#: scan showed how much of the catalogue is toolchain plumbing (`hwloc`,
+#: `pmix`, `jemalloc`, `gettext`, …) that belongs in none of the six and made
+#: `Uncategorised` unusable as a triage queue. Seeded rather than left to be
+#: recreated by hand because `0005`'s rules now point at it.
 DEFAULT_DOMAINS: tuple[tuple[str, str], ...] = (
     ('Radio astronomy', 'radio-astronomy'),
+    ('system', 'system'),
     ('Bioinformatics', 'bioinformatics'),
     ('Languages & compilers', 'languages-compilers'),
     ('ML & data science', 'ml-data-science'),
@@ -221,16 +247,19 @@ class Package(models.Model):
             GinIndex(fields=['search_vector'], name='pkg_search_vector_gin'),
             # NOTE: the trigram GIN index backing `search.check_name_exists`'s
             # fuzzy lookup (`gin_trgm_ops` on `lower(name)`) is *not* declared
-            # here as a `GinIndex(OpClass(...))`: this Django version's
-            # `IndexExpression` always checks whether the *outer* `OpClass`
-            # instance resolves to a plain column (it never does — `OpClass`
-            # is itself a `Func`), so it always wraps the whole `expression
-            # opclass` pair in one parenthesis instead of just the
-            # expression, which Postgres rejects
-            # (`syntax error at or near "gin_trgm_ops"`), for both a bare
-            # field and a transform like `Lower()`. Confirmed directly
-            # against Postgres 17 rather than assumed. The 0004 migration
-            # creates that index with hand-written SQL instead.
+            # here as a `GinIndex(OpClass(Lower('name'), ...))`, and the
+            # reason is ordering, not expressiveness. Django 6 emits correct
+            # SQL for that form — verified, it produces
+            # `USING gin ((LOWER("name")) gin_trgm_ops)` — but a
+            # model-declared index is created by `0001_initial`, and
+            # `gin_trgm_ops` does not exist until `TrigramExtension()` has
+            # run in `0002`. Postgres rejects the index outright
+            # (`operator class "gin_trgm_ops" does not exist`). Declaring it
+            # here would therefore mean hand-editing a generated migration to
+            # hoist the extension, which is the practice that let a stale
+            # trigger survive in a dev database once already. The 0004
+            # migration creates the index with hand-written SQL instead,
+            # after the extension exists.
         ]
 
     def __str__(self) -> str:
@@ -337,6 +366,47 @@ class Binary(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class Library(models.Model):
+    """One R library or Python distribution installed inside a `Version`'s prefix.
+
+    `Library`, not `Package`, even though Python's own word is "package":
+    `Package` is this catalogue's top-level entity, and a `numpy` inside
+    `python/3.13.2` is not one of those — it has no domain, no slug, and no
+    versions of its own in the catalogue's sense. `library_version` rather
+    than `version` for the mirror-image reason: `version` is the FK to the
+    enclosing `Version`, matching `Binary` and `ManPage`.
+    """
+
+    version = models.ForeignKey(Version, on_delete=models.CASCADE, related_name='libraries')
+    ecosystem = models.CharField(max_length=10, choices=LibraryEcosystem.choices)
+    name = models.CharField(max_length=200)
+    library_version = models.CharField(max_length=100)
+    # NOTE: trigger-maintained, same as `Binary.search_vector` and for the
+    # same reason — ingest writes these with `bulk_create`, for which Django
+    # sends no `post_save`. It depends on `name` alone, its own row, so the
+    # 0006 migration uses Postgres' built-in `tsvector_update_trigger` rather
+    # than the statement-level machinery `Package.search_vector` needs.
+    search_vector = SearchVectorField(editable=False, null=True)
+
+    class Meta:
+        ordering = ['ecosystem', 'name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['version', 'ecosystem', 'name'], name='unique_version_library'
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['name']),
+            GinIndex(fields=['search_vector'], name='lib_search_vector_gin'),
+            # See the identical `# NOTE:` on `Package.Meta.indexes` — the
+            # trigram index on `lower(name)` is created by hand-written SQL
+            # in the 0006 migration instead of `GinIndex(OpClass(...))`.
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.name} {self.library_version}'
 
 
 class ManPage(models.Model):

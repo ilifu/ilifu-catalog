@@ -7,8 +7,9 @@
 # locally) and runs a tagged image pulled from GHCR instead.
 #
 # The image name below must stay in step with what .github/workflows/ci.yml
-# pushes; both resolve to <registry>/ilifu-catalog, and the deploy job exports
-# IMAGE_REGISTRY and IMAGE_TAG before invoking compose here.
+# pushes; both resolve to <registry>/ilifu-catalog. Whatever deploys this —
+# the Ansible repository, or a person — exports IMAGE_REGISTRY and IMAGE_TAG
+# before invoking compose here. See ANSIBLE_DEPLOY.md.
 #
 # DJANGO_SETTINGS_MODULE is pinned per-service rather than left to .env: the
 # image bakes in ilifu_catalog.settings.dev as its default, and a production

@@ -63,6 +63,7 @@ from ilifu_catalog.software.models import (
     ChangeEventKind,
     Domain,
     EnvVar,
+    Library,
     ManPage,
     ManPageDiscoveryMethod,
     Package,
@@ -120,6 +121,41 @@ class SnapshotScopeError(Exception):
     mismatched kind, and an individual version payload whose module/container
     shape disagrees with the root's kind.
     """
+
+
+class EmptySnapshotError(Exception):
+    """A snapshot reported no packages for a root that currently holds some.
+
+    Raised before any deletion, so a collector that came back empty for a
+    reason other than "everything really was removed" cannot silently empty
+    the catalogue. See `_SnapshotApplication._refuse_a_total_wipe`.
+    """
+
+
+class UnresolvedManPageError(Exception):
+    """A man page reached the diff engine still referencing its roff by digest."""
+
+
+def _resolved_roff(page: ManPagePayload) -> str:
+    """The man page's text, which is always present by the time ingest runs.
+
+    A payload may name its roff by SHA-256 rather than carrying it, so one
+    copy can be shared by every version that ships an identical page (see
+    `SnapshotBatch.blobs`). That is purely a transport saving, and
+    `snapshots.resolve_manpage_blobs` undoes it before anything is staged —
+    so nothing from here down deals in references.
+
+    The guard exists because the alternative failure is silent: a `None` roff
+    would be stored as an empty `roff_source`, render to an empty page, and
+    then compare *equal* on every later scan, so the emptiness would never
+    heal. Raising is the only outcome that stays visible.
+    """
+    if page.roff is None:
+        raise UnresolvedManPageError(
+            f'man page {page.name!r}({page.section}) reached the diff engine carrying only '
+            f'roff_sha256 {page.roff_sha256!r}; blob references must be resolved before staging'
+        )
+    return page.roff
 
 
 @dataclass(frozen=True)
@@ -267,6 +303,7 @@ class _SnapshotApplication:
             scanned_item_count += len(package_payload.versions)
             surviving_version_ids |= self._apply_package(package_payload, rules, uncategorised)
 
+        self._refuse_a_total_wipe(surviving_version_ids)
         self._remove_absent(surviving_version_ids)
         self._stamp_scan_root(scanned_item_count)
 
@@ -426,10 +463,11 @@ class _SnapshotApplication:
     def _sync_children(
         self, package: Package, version: Version, payload: VersionPayload
     ) -> list[str]:
-        """Reconcile a version's env vars, man pages and binaries, in that order.
+        """Reconcile a version's env vars, man pages, binaries and libraries.
 
         Man pages come before binaries because `Binary.has_man` is derived
-        from the man page inventory of the same version.
+        from the man page inventory of the same version. Libraries depend on
+        none of the others and go last.
         """
         changes: list[str] = []
         if self._sync_env_vars(version, payload):
@@ -439,6 +477,8 @@ class _SnapshotApplication:
             changes.append('man pages')
         if self._sync_binaries(version, payload, documented_names):
             changes.append('binaries')
+        if self._sync_libraries(version, payload):
+            changes.append('libraries')
         return changes
 
     # -- a version's children ---------------------------------------------
@@ -498,22 +538,23 @@ class _SnapshotApplication:
         to_create: list[ManPage] = []
         to_update: list[ManPage] = []
         for key, page in incoming.items():
+            roff = _resolved_roff(page)
             current = stored.get(key)
-            if current is not None and current.roff_source == page.roff:
+            if current is not None and current.roff_source == roff:
                 continue
-            rendered_html = self._render_manpage(package, version, page)
+            rendered_html = self._render_manpage(package, version, page, roff)
             if current is None:
                 to_create.append(
                     ManPage(
                         version=version,
                         name=page.name,
                         section=page.section,
-                        roff_source=page.roff,
+                        roff_source=roff,
                         rendered_html=rendered_html,
                     )
                 )
             else:
-                current.roff_source = page.roff
+                current.roff_source = roff
                 current.rendered_html = rendered_html
                 to_update.append(current)
 
@@ -525,8 +566,10 @@ class _SnapshotApplication:
         changed = bool(removed_keys or to_create or to_update)
         return {name for name, _ in incoming}, changed
 
-    def _render_manpage(self, package: Package, version: Version, page: ManPagePayload) -> str:
-        result = self.render(page.roff)
+    def _render_manpage(
+        self, package: Package, version: Version, page: ManPagePayload, roff: str
+    ) -> str:
+        result = self.render(roff)
         if result.error is None:
             return result.html or ''
 
@@ -567,7 +610,82 @@ class _SnapshotApplication:
         )
         return True
 
+    def _sync_libraries(self, version: Version, payload: VersionPayload) -> bool:
+        """Reconcile the R libraries and Python distributions this version installs.
+
+        Keyed on `(ecosystem, name)` and compared as *dicts*, so the
+        comparison cannot depend on order. That is the load-bearing choice
+        here: the collector builds these by walking a filesystem, and
+        `os.scandir` order is not a promise on shared cluster storage. An
+        order-sensitive comparison would write an "updated … libraries" change
+        event on every scan of an install nobody had touched — on the real
+        cluster that is two thousand rows across twenty-five versions, every
+        night, burying the events that mean something.
+
+        Replaced wholesale rather than diffed row by row, like env vars and
+        binaries above. Unlike man pages there is nothing expensive to
+        preserve — no rendering, no mandoc — so a per-row diff would buy only
+        branches. A container version compares empty to empty and returns on
+        the first line.
+        """
+        stored = {(row.ecosystem, row.name): row.library_version for row in version.libraries.all()}
+        incoming = {
+            (library.ecosystem, library.name): library.version for library in payload.libraries
+        }
+        if stored == incoming:
+            return False
+
+        version.libraries.all().delete()
+        Library.objects.bulk_create(
+            Library(
+                version=version, ecosystem=ecosystem, name=name, library_version=library_version
+            )
+            for (ecosystem, name), library_version in incoming.items()
+        )
+        return True
+
     # -- removals ----------------------------------------------------------
+
+    def _refuse_a_total_wipe(self, surviving_version_ids: set[int]) -> None:
+        """Refuse a snapshot that would delete everything this root holds.
+
+        Full-snapshot semantics make absence the instruction to remove, and
+        that is right — but "the administrator removed it" and "the collector
+        found nothing" arrive here as the same empty set, and only the first
+        is an answer. Every other check passes for both: the declaration
+        names the right root, the batches are well formed, the token is
+        scoped. So the wipe is applied and reported as a successful scan.
+
+        The known way to produce the second is upstream in `lmod.py`, whose
+        `mpath` filter compares an operator-typed root path against what
+        spider reports; a symlinked root matches no entry and the scan yields
+        zero packages. That filter now logs when it rejects everything, but a
+        log line on a cluster node is not a control — this is.
+
+        Raising rather than logging, and raising *before* `_remove_absent`,
+        because the whole point is that nothing is deleted. It sits inside
+        `apply_snapshot`'s `transaction.atomic()`, so the scan root's own
+        stamping rolls back with it and the root is not left claiming a
+        healthy scan it refused.
+
+        The escape hatch for a root genuinely retired is to disable or delete
+        it on the admin screen, which cascades — a deliberate act, rather than
+        an indistinguishable side effect of an empty upload.
+        """
+        if surviving_version_ids:
+            return
+        current_version_count = Version.objects.filter(scan_root=self.scan_root).count()
+        if current_version_count == 0:
+            return
+
+        raise EmptySnapshotError(
+            f'snapshot for root {self.scan_root.path!r} ({self.scan_root.kind}) reported no '
+            f'packages, which would remove all {current_version_count} version(s) the root '
+            f'currently holds. Refusing to apply it. If the root really is empty now, disable '
+            f'or delete it on the admin screen; otherwise check the collector log — a scan root '
+            f'registered by a symlinked path makes lmod report every module under a different '
+            f'path, and the scan comes back empty.'
+        )
 
     def _remove_absent(self, surviving_version_ids: set[int]) -> None:
         """Delete everything this root owns that the snapshot did not mention.

@@ -18,7 +18,7 @@ Every route that changes anything is additionally `require_POST`, *inside*
 the gate so the gate still answers first. That is not tidiness: Django's
 `CsrfViewMiddleware` exempts safe methods by design, so a mutating view
 that answers `GET` has no CSRF protection at all. Without it, an admin who
-merely loads a page carrying `<img src="…/admin/software/rules/7/delete">`
+merely loads a page carrying `<img src="…/admin/rules/7/delete">`
 silently deletes a mapping rule, re-queues every scan root, or kicks off a
 full recategorise, cross-site and with no token in sight.
 `test_admin_screen.py` walks `ADMIN_ROUTES` for this too, asserting that
@@ -88,17 +88,20 @@ from urllib.parse import urlencode
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, transaction
+from django.db.models import Count, Q
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.text import slugify
 from django.utils.timesince import timesince
 from django.views.decorators.http import require_POST
 
 from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
 from ilifu_catalog.accounts.permissions import admin_required
+from ilifu_catalog.header import signed_in_header_context
 from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
 from ilifu_catalog.software.models import (
     UNCATEGORISED_DOMAIN_SLUG,
@@ -121,7 +124,7 @@ from ilifu_catalog.software.models import (
 # reason `requests_app.views` imports them: three screens of one app must
 # never disagree about how many packages are indexed or how a username
 # abbreviates.
-from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
+from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials, is_htmx
 from ilifu_catalog.theming import theme_for_request
 
 #: URL name of this screen. Every redirect out of a POST resolves it rather
@@ -262,6 +265,23 @@ class RuleRow:
     priority: int
 
 
+@dataclass(frozen=True)
+class DomainRow:
+    """One row of the Domains table above the mapping rules.
+
+    `deletable` decides whether the row renders a remove control. It is a
+    marker, not the gate — `admin_domain_delete` refuses `Uncategorised`
+    independently, whatever reaches the template.
+    """
+
+    id: int
+    slug: str
+    name: str
+    display_order: int
+    package_count: int
+    deletable: bool
+
+
 # --------------------------------------------------------------------------
 # routes
 # --------------------------------------------------------------------------
@@ -393,7 +413,7 @@ def admin_category_rules(request: HttpRequest) -> HttpResponse:
     error = ''
     if request.method == 'POST':
         error = _create_rule(request)
-    if request.method == 'POST' and not _is_htmx(request):
+    if request.method == 'POST' and not is_htmx(request):
         return _redirect_to_screen(error=error, rules_open=True)
     template = _TEMPLATE_RULES_RESPONSE if request.method == 'POST' else _TEMPLATE_RULES
     return render(request, template, {**_rules_context(error=error), **_mapping_context()})
@@ -404,9 +424,170 @@ def admin_category_rules(request: HttpRequest) -> HttpResponse:
 def admin_category_rule_delete(request: HttpRequest, rule_id: int) -> HttpResponse:
     """Retire one mapping rule."""
     CategoryRule.objects.filter(pk=rule_id).delete()
-    if not _is_htmx(request):
+    if not is_htmx(request):
         return _redirect_to_screen(error='', rules_open=True)
     return render(request, _TEMPLATE_RULES_RESPONSE, {**_rules_context(), **_mapping_context()})
+
+
+@admin_required
+@require_POST
+def admin_domain_create(request: HttpRequest) -> HttpResponse:
+    """Add a `Domain`.
+
+    Until this existed a domain could only be created by a data migration:
+    `0003_seed_default_domains` seeds the design's six and nothing else in the
+    codebase creates one, with `django.contrib.admin` installed but never
+    mounted. So the screen could say which names land in Bioinformatics but not
+    that Bioinformatics exists.
+    """
+    name = request.POST.get('name', '').strip()
+    raw_display_order = request.POST.get('display_order', '')
+    error = _validate_domain_name(name) or _validate_display_order(raw_display_order)
+    if not error:
+        Domain.objects.create(
+            name=name, slug=slugify(name), display_order=_as_int(raw_display_order)
+        )
+    return _respond_domains(request, error=error)
+
+
+@admin_required
+@require_POST
+def admin_domain_update(request: HttpRequest, domain_id: int) -> HttpResponse:
+    """Rename a domain, or move it in the display order.
+
+    The slug is deliberately not editable. `?domain=<slug>` is URL state that
+    `HX-Push-Url` publishes, and `views_catalog._resolve_domain_slug` silently
+    drops a slug that no longer exists — so renaming one would quietly degrade
+    every shared or bookmarked catalog link into "nothing selected", with
+    nothing anywhere saying why.
+
+    That is also what makes renaming `Uncategorised` safe: `ingest.py`,
+    `recategorise.py` and `views_public.py` all find it by slug, so only its
+    deletion needs protecting.
+    """
+    domain = Domain.objects.filter(pk=domain_id).first()
+    if domain is None:
+        return _respond_domains(request, error='')
+
+    name = request.POST.get('name', '').strip()
+    raw_display_order = request.POST.get('display_order', '')
+    # `check_slug=False`: the slug is frozen on a rename, so a slug clash is
+    # not a thing that can happen — and checking anyway refuses a legitimate
+    # rename while explaining it with a message that is simply untrue.
+    error = _validate_domain_name(
+        name, exclude_id=domain.pk, check_slug=False
+    ) or _validate_display_order(raw_display_order)
+    if not error:
+        domain.name = name
+        domain.display_order = _as_int(raw_display_order)
+        domain.save(update_fields=['name', 'display_order'])
+    return _respond_domains(request, error=error)
+
+
+@admin_required
+@require_POST
+def admin_domain_delete(request: HttpRequest, domain_id: int) -> HttpResponse:
+    """Remove a domain, moving any packages it holds to `Uncategorised`.
+
+    Reassigning first is what avoids `Package.domain`'s `PROTECT` entirely,
+    rather than reporting it as an error the admin then has to work around by
+    hand one package at a time. The triage bucket is where they belong in the
+    meantime, and the catalog screen's `categorise as` control is how they get
+    re-homed.
+
+    The domain's `CategoryRule` rows go with it — `CategoryRule.domain` is
+    `CASCADE`, and a rule pointing at a domain that no longer exists would mean
+    nothing. It does mean a delete-then-recreate is not a round trip, so the
+    summary line says what went.
+    """
+    domain = Domain.objects.filter(pk=domain_id).first()
+    if domain is None:
+        return _respond_domains(request, error='')
+    if domain.slug == UNCATEGORISED_DOMAIN_SLUG:
+        # Refused here rather than merely by omitting the button: three modules
+        # look this row up by literal slug, so losing it turns the next scan
+        # into a DoesNotExist and nothing outside the seed migration puts it
+        # back.
+        return _respond_domains(request, error=f'{domain.name} cannot be removed.')
+
+    with transaction.atomic():
+        moved = Package.objects.filter(domain=domain).update(
+            domain=Domain.objects.get(slug=UNCATEGORISED_DOMAIN_SLUG)
+        )
+        name = domain.name
+        domain.delete()
+
+    noun = 'package' if moved == 1 else 'packages'
+    return _respond_domains(
+        request, error='', summary=f'removed {name}; {moved} {noun} moved to Uncategorised'
+    )
+
+
+def _validate_domain_name(name: str, *, exclude_id: int = 0, check_slug: bool = True) -> str:
+    """Return an error message for `name`, or '' when it is usable.
+
+    `check_slug` is off for a rename. A domain's slug is derived once and
+    frozen, so on an edit nothing about the slug can change — and checking it
+    anyway refuses a rename whose *name* is free purely because some other
+    domain already slugifies the same way, with a message ("X already
+    exists") describing a collision that would never have occurred.
+    """
+    if not name:
+        return 'A domain needs a name.'
+    # Bounded here rather than left to Postgres, matching `_validate_path`:
+    # over the column length this is a `DataError` 500, and under htmx a 500
+    # swaps nothing, so the form appears to do nothing at all.
+    name_max_length = Domain._meta.get_field('name').max_length
+    if name_max_length is not None and len(name) > name_max_length:
+        return 'That name is too long to store.'
+
+    clashes = Domain.objects.filter(name=name)
+    if check_slug:
+        slug = slugify(name)
+        if not slug:
+            # `slugify('C++')` is 'c', but `slugify('数学')` is '' — and a blank
+            # slug cannot be used as URL state.
+            return f'{name} cannot be used as a URL slug.'
+        clashes = Domain.objects.filter(Q(name=name) | Q(slug=slug))
+    if clashes.exclude(pk=exclude_id).exists():
+        return f'{name} already exists.'
+    return ''
+
+
+def _validate_display_order(raw: str) -> str:
+    """Reject a display order Postgres would reject, in words.
+
+    `Domain.display_order` is a `PositiveIntegerField`, which carries a
+    `CHECK >= 0` — so a negative value is an `IntegrityError` 500 rather than
+    a message. The template's `min="0"` is a client-side hint on a route that
+    is reachable without it.
+
+    A non-numeric value stays a 0 default rather than an error: the field is
+    a spinner whose empty state is ordinary, and `_as_int` has always read it
+    that way.
+    """
+    stripped = raw.strip()
+    if stripped and _as_int(stripped) < 0:
+        return 'A display order cannot be negative.'
+    return ''
+
+
+def _respond_domains(request: HttpRequest, *, error: str, summary: str = '') -> HttpResponse:
+    """Re-render the mapping panel, plus the sidebar card out of band.
+
+    The whole panel, not just the domains table: adding or removing a domain
+    changes what the add-rule form's domain select offers, and a delete moves
+    packages into `Uncategorised`, which moves the count the card reports. One
+    swap target is what stops the two tables disagreeing about what exists —
+    the same argument `_roots_section.html` makes for its own two tables.
+    """
+    if not is_htmx(request):
+        return _redirect_to_screen(error=error, rules_open=True)
+    context = {
+        **_rules_context(domain_error=error, domain_summary=summary),
+        **_mapping_context(),
+    }
+    return render(request, _TEMPLATE_RULES_RESPONSE, context)
 
 
 @admin_required
@@ -421,12 +602,24 @@ def admin_recategorise(request: HttpRequest) -> HttpResponse:
     one implementation of it. The command's own closing summary line is
     reported back verbatim — this screen states what the command did, it
     does not paraphrase it.
+
+    # NOTE: synchronous, in the request thread, over every package. Two
+    # consequences, both accepted rather than missed. It is an O(rules ×
+    # packages) regex walk against a ~1400-package catalogue, so the request
+    # is slow by construction; and `CategoryRule.clean()` only checks that a
+    # pattern *compiles*, not that it terminates, so an admin who enters a
+    # catastrophically backtracking pattern (`(a+)+$`) ties up a worker for
+    # as long as it runs. Admin-only and self-inflicted — the generated
+    # per-package override patterns are safe by construction (`re.escape`
+    # plus a literal alternation) — and moving it to Celery would cost the
+    # summary line this screen exists to show. Revisit if either the
+    # catalogue or the rule table grows an order of magnitude.
     """
     output = io.StringIO()
     call_command('recategorise', stdout=output)
     lines = [line for line in output.getvalue().splitlines() if line.strip()]
     summary = lines[-1] if lines else ''
-    if not _is_htmx(request):
+    if not is_htmx(request):
         return _redirect_to_screen(error='', rules_open=True)
     context = {**_rules_context(), **_mapping_context(), 'recategorise_summary': summary}
     return render(request, _TEMPLATE_RULES_RESPONSE, context)
@@ -435,10 +628,6 @@ def admin_recategorise(request: HttpRequest) -> HttpResponse:
 # --------------------------------------------------------------------------
 # responses
 # --------------------------------------------------------------------------
-
-
-def _is_htmx(request: HttpRequest) -> bool:
-    return bool(request.headers.get('HX-Request'))
 
 
 def _respond(
@@ -453,7 +642,7 @@ def _respond(
     query string so the message survives the redirect without needing a
     session round trip.
     """
-    if _is_htmx(request):
+    if is_htmx(request):
         return render(request, template, context)
     return _redirect_to_screen(error=error, rules_open=False)
 
@@ -738,7 +927,9 @@ def _mapping_context() -> dict[str, object]:
     return {'uncategorised_label': f'{uncategorised:,} {noun} uncategorised.'}
 
 
-def _rules_context(*, error: str = '') -> dict[str, object]:
+def _rules_context(
+    *, error: str = '', domain_error: str = '', domain_summary: str = ''
+) -> dict[str, object]:
     rules = CategoryRule.objects.select_related('domain').order_by('priority', 'pattern')
     return {
         'rules': tuple(
@@ -755,6 +946,37 @@ def _rules_context(*, error: str = '') -> dict[str, object]:
         'rule_domains': tuple(Domain.objects.all()),
         'rule_error': error,
         'recategorise_summary': '',
+        **_domains_context(error=domain_error, summary=domain_summary),
+    }
+
+
+def _domains_context(*, error: str = '', summary: str = '') -> dict[str, object]:
+    """The Domains table. One annotated query, whatever the row count.
+
+    `order_by` is explicit and load-bearing: adding an aggregate makes this a
+    GROUP BY query, and Django ignores `Meta.ordering` on those — the SQL comes
+    back with no ORDER BY at all, so the table renders in whatever order
+    Postgres happens to return. `Domain.Meta.ordering` is repeated here rather
+    than relied upon, and `display_order` is the column the admin edits, so a
+    table that ignored it would make that control look broken.
+    """
+    domains = Domain.objects.annotate(package_count=Count('packages')).order_by(
+        'display_order', 'name'
+    )
+    return {
+        'domains': tuple(
+            DomainRow(
+                id=domain.pk,
+                slug=domain.slug,
+                name=domain.name,
+                display_order=domain.display_order,
+                package_count=domain.package_count,
+                deletable=domain.slug != UNCATEGORISED_DOMAIN_SLUG,
+            )
+            for domain in domains
+        ),
+        'domain_error': error,
+        'domain_summary': summary,
     }
 
 
@@ -813,4 +1035,5 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
             {'label': 'docs', 'url': DOCS_URL},
         ],
         'header_user': {'initials': _initials(username), 'username': username},
+        **signed_in_header_context(request),
     }

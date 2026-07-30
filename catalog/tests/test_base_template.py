@@ -29,7 +29,7 @@ from ilifu_catalog.theming import DEFAULT_THEME, THEME_COOKIE_NAME
 
 pytestmark = pytest.mark.django_db
 
-SHELL_URL = '/software'
+SHELL_URL = '/'
 
 
 @pytest.fixture(autouse=True)

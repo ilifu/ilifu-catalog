@@ -11,6 +11,9 @@ Celery task into applied `Package`/`Version` rows.
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -18,12 +21,14 @@ from django.core.cache import cache as django_cache
 from django.core.cache import caches
 from django.core.cache.backends.locmem import LocMemCache
 from django.test import Client
+from pytest_django.fixtures import SettingsWrapper
 
 from ilifu_catalog.software import api as ingest_api
-from ilifu_catalog.software import snapshots
+from ilifu_catalog.software import middleware, snapshots
 from ilifu_catalog.software.models import (
     ChangeEvent,
     CollectorToken,
+    ManPage,
     Package,
     ScanRoot,
     SoftwareKind,
@@ -501,6 +506,284 @@ class TestApiRaceDefenseAgainstExpiryBetweenChecks:
         assert response.status_code == 404
 
 
+class TestGzippedRequestBodies:
+    """`GzipRequestMiddleware` — the ingest endpoints accept a compressed body.
+
+    Man page roff compresses about sevenfold, and a full module root ships
+    tens of MB of it, so the collector gzips every batch. Django decompresses
+    *responses* out of the box and requests not at all, hence the middleware.
+    """
+
+    def _post_gzipped(
+        self,
+        api: _ApiHelper,
+        body: bytes,
+        *,
+        content_encoding: str = 'gzip',
+    ) -> object:
+        return api.client.post(
+            '/api/ingest/snapshots',
+            data=gzip.compress(body, 9),
+            content_type='application/json',
+            headers={'content-encoding': content_encoding},
+            **api.headers,
+        )
+
+    def test_should_accept_a_snapshot_when_the_body_arrives_gzipped(self, api: _ApiHelper) -> None:
+        body = json.dumps(_declaration().model_dump(mode='json')).encode()
+
+        response = self._post_gzipped(api, body)
+
+        assert response.status_code == 200
+        assert response.json()['snapshot_id'] >= 1
+
+    def test_should_still_accept_a_snapshot_when_the_body_is_not_compressed(
+        self, api: _ApiHelper
+    ) -> None:
+        # A collector predating the compressed upload must keep working: the
+        # middleware only ever looks at requests that declare the encoding.
+        assert api.open_snapshot().status_code == 200
+
+    def test_should_reject_the_request_when_the_body_is_not_valid_gzip(
+        self, api: _ApiHelper
+    ) -> None:
+        response = api.client.post(
+            '/api/ingest/snapshots',
+            data=b'this is not gzip',
+            content_type='application/json',
+            headers={'content-encoding': 'gzip'},
+            **api.headers,
+        )
+
+        assert response.status_code == 400
+        # Asserted on the text, not just the status: django-ninja answers 400
+        # for unparseable JSON too, so a bare status check would pass whether
+        # or not the middleware ever ran.
+        assert b'not a gzip stream' in response.content
+
+    def test_should_refuse_to_inflate_past_the_configured_body_limit(
+        self, api: _ApiHelper, settings: SettingsWrapper
+    ) -> None:
+        # The wire-level size guard only ever sees the *compressed* body, so
+        # without a cap here a few KB of zeroes inflates to gigabytes. This is
+        # the zip-bomb case, and 413 is the honest answer to it.
+        #
+        # The limit sits deliberately between the two sizes: ~1 KB compressed
+        # passes Django's own CONTENT_LENGTH check, and only the inflated
+        # megabyte trips the ceiling. Set it below both and this would pass
+        # without the middleware having a cap at all.
+        bomb = gzip.compress(b'0' * (1024 * 1024), 9)
+        settings.DATA_UPLOAD_MAX_MEMORY_SIZE = 100_000
+        assert len(bomb) < 100_000
+
+        response = api.client.post(
+            '/api/ingest/snapshots',
+            data=bomb,
+            content_type='application/json',
+            headers={'content-encoding': 'gzip'},
+            **api.headers,
+        )
+
+        assert response.status_code == 413
+
+    def test_should_inflate_the_whole_body_when_it_spans_many_chunks(self, api: _ApiHelper) -> None:
+        # The inflate loop bounds each call's output, and a real batch is far
+        # larger than one chunk. Man pages are what make it so: this builds
+        # ~3 MB of roff, spanning a dozen chunks. Failing to feed
+        # `unconsumed_tail` back in full truncates the body here — and only
+        # here, since every other test in this class fits in one chunk.
+        packages = [
+            PackagePayload(
+                name=f'pkg{index}',
+                versions=[
+                    VersionPayload(
+                        version='1.0',
+                        prefix=f'/software/pkg{index}/1.0',
+                        modulefile=f'{MODULE_ROOT}/pkg{index}/1.0.lua',
+                        manpages=[
+                            ManPagePayload(
+                                name=f'pkg{index}',
+                                section=1,
+                                roff='.TH PKG 1\n' + f'.PP\nfiller {index}\n' * 2000,
+                            )
+                        ],
+                    )
+                ],
+            )
+            for index in range(100)
+        ]
+        snapshot_id = api.open_snapshot().json()['snapshot_id']
+        body = json.dumps(
+            {
+                'batch_index': 0,
+                'packages': [package.model_dump(mode='json') for package in packages],
+            }
+        ).encode()
+        assert len(body) > 10 * middleware._CHUNK_SIZE
+
+        response = api.client.post(
+            f'/api/ingest/snapshots/{snapshot_id}/packages',
+            data=gzip.compress(body, 9),
+            content_type='application/json',
+            headers={'content-encoding': 'gzip'},
+            **api.headers,
+        )
+
+        assert response.status_code == 200
+        assert response.json()['received_packages'] == 100
+
+    def test_should_reject_the_request_when_the_gzip_stream_is_truncated(
+        self, api: _ApiHelper
+    ) -> None:
+        # A short read must not be mistaken for a short snapshot: accepting a
+        # partial batch would pass the contract and silently under-report what
+        # the cluster has installed, which the diff engine would then apply as
+        # removals.
+        body = json.dumps(_declaration().model_dump(mode='json')).encode()
+        truncated = gzip.compress(body, 9)[:-8]
+
+        response = api.client.post(
+            '/api/ingest/snapshots',
+            data=truncated,
+            content_type='application/json',
+            headers={'content-encoding': 'gzip'},
+            **api.headers,
+        )
+
+        assert response.status_code == 400
+        assert b'not a gzip stream' in response.content
+
+    def test_should_stage_the_shared_roff_when_two_versions_reference_one_blob(
+        self, api: _ApiHelper
+    ) -> None:
+        # The case the blob map exists for: two installed versions of one
+        # package shipping a byte-identical man page. The reference has to be
+        # resolved back to full roff before staging, or the diff engine — and
+        # the renderer after it — would see a page with no text.
+        roff = '.TH SAMTOOLS 1\n.SH NAME\nsamtools \\- alignment tools\n'
+        digest = hashlib.sha256(roff.encode()).hexdigest()
+        snapshot_id = api.open_snapshot().json()['snapshot_id']
+        body = {
+            'batch_index': 0,
+            'blobs': {digest: roff},
+            'packages': [
+                {
+                    'name': 'samtools',
+                    'versions': [
+                        {
+                            'version': version,
+                            'prefix': f'/software/samtools/{version}',
+                            'modulefile': f'{MODULE_ROOT}/samtools/{version}.lua',
+                            'manpages': [{'name': 'samtools', 'section': 1, 'roff_sha256': digest}],
+                        }
+                        for version in ('1.19', '1.20')
+                    ],
+                }
+            ],
+        }
+
+        response = api.client.post(
+            f'/api/ingest/snapshots/{snapshot_id}/packages',
+            data=json.dumps(body),
+            content_type='application/json',
+            **api.headers,
+        )
+        api.complete(snapshot_id, 1)
+
+        assert response.status_code == 200
+        assert ManPage.objects.count() == 2
+        assert {page.roff_source for page in ManPage.objects.all()} == {roff}
+
+    def test_should_stage_both_when_one_man_page_is_inline_and_another_referenced(
+        self, api: _ApiHelper
+    ) -> None:
+        # Both forms are legal and a batch may mix them, so resolution has to
+        # leave an inline page alone rather than looking for a blob it never
+        # named.
+        shared = '.TH SAMTOOLS 1\nshared\n'
+        digest = hashlib.sha256(shared.encode()).hexdigest()
+        snapshot_id = api.open_snapshot().json()['snapshot_id']
+        body = {
+            'batch_index': 0,
+            'blobs': {digest: shared},
+            'packages': [
+                {
+                    'name': 'samtools',
+                    'versions': [
+                        {
+                            'version': '1.19',
+                            'prefix': '/software/samtools/1.19',
+                            'modulefile': f'{MODULE_ROOT}/samtools/1.19.lua',
+                            'manpages': [
+                                {'name': 'samtools', 'section': 1, 'roff_sha256': digest},
+                                {'name': 'tabix', 'section': 1, 'roff': '.TH TABIX 1\ninline\n'},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        api.client.post(
+            f'/api/ingest/snapshots/{snapshot_id}/packages',
+            data=json.dumps(body),
+            content_type='application/json',
+            **api.headers,
+        )
+        api.complete(snapshot_id, 1)
+
+        assert {page.name: page.roff_source for page in ManPage.objects.all()} == {
+            'samtools': shared,
+            'tabix': '.TH TABIX 1\ninline\n',
+        }
+
+    def test_should_reject_the_batch_when_a_man_page_references_a_missing_blob(
+        self, api: _ApiHelper
+    ) -> None:
+        snapshot_id = api.open_snapshot().json()['snapshot_id']
+        body = {
+            'batch_index': 0,
+            'blobs': {},
+            'packages': [
+                {
+                    'name': 'samtools',
+                    'versions': [
+                        {
+                            'version': '1.19',
+                            'prefix': '/software/samtools/1.19',
+                            'modulefile': f'{MODULE_ROOT}/samtools/1.19.lua',
+                            'manpages': [
+                                {'name': 'samtools', 'section': 1, 'roff_sha256': 'deadbeef'}
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        response = api.client.post(
+            f'/api/ingest/snapshots/{snapshot_id}/packages',
+            data=json.dumps(body),
+            content_type='application/json',
+            **api.headers,
+        )
+
+        # 422, not a silently empty page: the contract catches it at the
+        # boundary, which is the whole reason the check lives in the shared
+        # schema rather than in the view.
+        assert response.status_code == 422
+
+    def test_should_ignore_a_gzipped_body_when_the_path_is_not_an_ingest_endpoint(
+        self, api: _ApiHelper
+    ) -> None:
+        # Scoped to the ingest API on purpose. Every other route is driven by
+        # a browser, which never sends a compressed request body, so widening
+        # this would add an inflate path nothing exercises.
+        response = api.client.get('/healthz')
+
+        assert response.status_code == 200
+
+
 class TestApplyPendingSnapshotTaskDirectly:
     """`tasks.py`'s defensive branches, called without going through the API.
 
@@ -525,3 +808,32 @@ class TestApplyPendingSnapshotTaskDirectly:
 
         assert result == {}
         assert Package.objects.count() == 0
+
+    def test_should_return_empty_result_and_log_when_a_snapshot_would_wipe_the_root(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A refused apply is logged and swallowed, not raised.
+
+        For the same reason as the two branches above: by the time this runs
+        there is no HTTP requester left to hand an error to, and letting it
+        escape turns one refusal into Celery retries of a snapshot that will
+        be refused identically every time. The root keeps its contents, which
+        is the whole point of refusing.
+        """
+        scan_root = _scan_root()
+        populated = snapshots.open_snapshot(_declaration())
+        snapshots.stage_batch(populated, 0, [_samtools_package()])
+        snapshots.complete_snapshot(populated, 1)
+        apply_pending_snapshot(populated)
+        assert Package.objects.count() == 1
+
+        emptied = snapshots.open_snapshot(_declaration())
+        snapshots.complete_snapshot(emptied, 0)
+
+        with caplog.at_level('ERROR'):
+            result = apply_pending_snapshot(emptied)
+
+        assert result == {}
+        assert Package.objects.count() == 1
+        assert scan_root.path in caplog.text
+        assert 'refused' in caplog.text

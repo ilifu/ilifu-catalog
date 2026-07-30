@@ -34,6 +34,7 @@ from ilifu_catalog.software.snapshots import (
     complete_snapshot,
     open_snapshot,
     peek_snapshot,
+    resolve_manpage_blobs,
     stage_batch,
 )
 from ilifu_catalog.software.tasks import apply_pending_snapshot
@@ -108,11 +109,21 @@ def open_snapshot_view(request: HttpRequest, payload: SnapshotOpen) -> SnapshotO
 def add_packages_view(
     request: HttpRequest, snapshot_id: int, payload: SnapshotBatch
 ) -> BatchAccepted:
-    """Accept one batch of packages into an already-opened snapshot."""
+    """Accept one batch of packages into an already-opened snapshot.
+
+    # NOTE: blobs are re-expanded *before* staging, so what Redis holds is the
+    # full ~29 MB form of a real root rather than the ~3.4 MB deduplicated one
+    # the wire carried. That is the deliberate trade — nothing below this line
+    # should have to know the blob encoding exists — but it means the Redis
+    # sizing note in `ANSIBLE_DEPLOY.md` is describing the expanded figure.
+    # The failure mode is safe rather than silent: `take_completed_snapshot`
+    # refuses a snapshot whose batches were evicted instead of applying a
+    # partial one.
+    """
     declaration = _require_declaration(snapshot_id)
     _require_authorized(_authenticated_token(request), declaration)
     try:
-        received = stage_batch(snapshot_id, payload.batch_index, payload.packages)
+        received = stage_batch(snapshot_id, payload.batch_index, resolve_manpage_blobs(payload))
     except UnknownSnapshotError as error:
         raise HttpError(404, str(error)) from error
     except SnapshotAlreadyCompletedError as error:

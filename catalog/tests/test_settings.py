@@ -54,6 +54,27 @@ def test_should_read_debug_as_a_flag_when_set_to_zero(monkeypatch: pytest.Monkey
     assert Settings().django_debug is False
 
 
+def test_should_accept_a_request_body_far_larger_than_djangos_default_by_default() -> None:
+    # Django's own default is 2.5 MB, and a single module package can carry
+    # far more than that in man page roff: `openmpi` alone is ~16 MB across
+    # its four installed versions. Under the stock default, `request.body`
+    # raises RequestDataTooBig and the collector — which correctly treats a
+    # 4xx as "refused, do not retry" — abandons the whole scan.
+    django_default_bytes = 2_621_440
+
+    limit = django_settings_from(Settings())['DATA_UPLOAD_MAX_MEMORY_SIZE']
+
+    assert limit > django_default_bytes
+
+
+def test_should_read_the_request_body_limit_when_set_as_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('DATA_UPLOAD_MAX_MEMORY_SIZE', '1048576')
+
+    assert django_settings_from(Settings())['DATA_UPLOAD_MAX_MEMORY_SIZE'] == 1048576
+
+
 def test_should_build_the_django_database_entry_when_given_the_compose_database_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

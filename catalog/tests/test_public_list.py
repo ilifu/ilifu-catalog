@@ -324,7 +324,7 @@ def test_should_not_serve_the_anonymous_public_list_when_authenticated(
 
 
 def test_should_dispatch_to_public_list_for_an_anonymous_request() -> None:
-    request = RequestFactory().get('/software')
+    request = RequestFactory().get('/')
     request.user = AnonymousUser()
 
     response = software_route(request)
@@ -354,7 +354,7 @@ def test_should_delegate_to_the_catalog_view_when_authenticated_and_it_exists(
     monkeypatch.setitem(sys.modules, 'ilifu_catalog.software.views_catalog', fake_module)
 
     user = get_user_model().objects.create_user(username='a-signed-in-user-2')
-    request = RequestFactory().get('/software')
+    request = RequestFactory().get('/')
     request.user = user
 
     response = software_route(request)
@@ -370,7 +370,7 @@ def test_should_fall_back_to_public_list_when_the_catalog_module_has_no_callable
     monkeypatch.setitem(sys.modules, 'ilifu_catalog.software.views_catalog', fake_module)
 
     user = get_user_model().objects.create_user(username='a-signed-in-user-3')
-    request = RequestFactory().get('/software')
+    request = RequestFactory().get('/')
     request.user = user
 
     response = software_route(request)
@@ -401,7 +401,7 @@ def test_should_fall_back_to_public_list_when_the_catalog_module_cannot_be_impor
     monkeypatch.setattr(views_public_module, 'import_module', _raise_for_views_catalog)
 
     user = get_user_model().objects.create_user(username='a-signed-in-user-4')
-    request = RequestFactory().get('/software')
+    request = RequestFactory().get('/')
     request.user = user
 
     response = software_route(request)
@@ -418,7 +418,7 @@ def test_should_fall_back_to_public_list_when_the_catalog_module_cannot_be_impor
 
 
 def test_should_return_a_response_when_public_list_is_called_directly_as_a_plain_callable() -> None:
-    request = RequestFactory().get('/software')
+    request = RequestFactory().get('/')
 
     response = public_list(request)
 

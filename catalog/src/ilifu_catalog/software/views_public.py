@@ -27,7 +27,7 @@ building an unbound context, with no request in scope to resolve a theme from
 per-visitor), so a single shared entry would serve every visitor whichever
 theme happened to render first. The nightly task refreshes every theme.
 
-Routing. `/software` is one route shared with the authenticated catalog
+Routing. `/` is one route shared with the authenticated catalog
 screen (M3): anonymous visitors get this view, signed-in visitors get the
 catalog. `software_route` is the URL-mounted dispatcher that makes that
 choice, resolving `ilifu_catalog.software.views_catalog.catalog_list` lazily
@@ -157,7 +157,7 @@ def _catalog_list_view() -> Callable[[HttpRequest], HttpResponse] | None:
     Not a static `from ilifu_catalog.software.views_catalog import
     catalog_list` on purpose: that would make this module (M2) import M3's,
     the reverse of the dependency the handoff draws between them (M2 owns
-    the shared `/software` route; M3 is the one delegated to). Resolving by
+    the shared root route; M3 is the one delegated to). Resolving by
     name instead means `software_route` never raises or 500s for an
     authenticated visitor even in the window before `views_catalog` exists —
     it falls back to the anonymous-safe `public_list` instead — which is
@@ -174,7 +174,7 @@ def _catalog_list_view() -> Callable[[HttpRequest], HttpResponse] | None:
 
 
 def software_route(request: HttpRequest) -> HttpResponse:
-    """`/software`: the public list when anonymous, the catalog when signed in.
+    """`/`: the public list when anonymous, the catalog when signed in.
 
     See the module docstring's "Routing" section. Registered against the
     `software_list` URL name in `urls.py`.
