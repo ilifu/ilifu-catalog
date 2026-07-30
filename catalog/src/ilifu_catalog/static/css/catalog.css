@@ -369,6 +369,63 @@
 .catalog-detail__crumb {
   font-size: var(--fs-11);
   color: var(--dim);
+  /* Flex so the admin-only categorise control sits inline with the trail
+     rather than under it. For a non-admin the bare text becomes a single
+     anonymous flex item and renders exactly as it did before, so no
+     non-admin pixel moves. */
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8);
+}
+
+/* ---- Detail pane: the admin-only `categorise as` control ---------------
+ * Only rendered for a member of `ilifu-software-admin`, and a marker rather
+ * than a gate — `catalog_categorise` is `@admin_required` whatever reaches
+ * the template. See `views_catalog.CategoriseControl`.
+ *
+ * The select repeats `.admin-select`'s declarations rather than importing
+ * them: that class lives in admin.css, which this screen does not load, and
+ * the per-screen-sheet split is the convention here. Every token below is
+ * global (tokens.css), so the two stay in step through the themes.
+ * -------------------------------------------------------------------- */
+
+.catalog-categorise {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  margin-left: auto;
+}
+
+.catalog-categorise__label {
+  color: var(--dim);
+}
+
+.catalog-categorise__select {
+  background: var(--field);
+  border: var(--border-width) solid var(--line2);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-4);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  outline: 0;
+}
+
+/* Text-only, like `copy` and the admin screen's `remove`: base.css is
+   explicit that these deliberately are not `.btn`s. */
+.catalog-categorise__apply {
+  background: transparent;
+  color: var(--dim);
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: var(--fs-11);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.catalog-categorise__apply:hover {
+  color: var(--accent);
 }
 
 .catalog-detail__title-row {

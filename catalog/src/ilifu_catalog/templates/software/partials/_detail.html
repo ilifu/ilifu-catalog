@@ -17,7 +17,38 @@
          {% if oob %}hx-swap-oob="true"{% endif %}>
     {% if detail %}
         <div class="catalog-detail__header">
-            <div class="catalog-detail__crumb">{{ detail.breadcrumb }}</div>
+            <div class="catalog-detail__crumb">
+                {{ detail.breadcrumb }}
+                {% if detail.categorise %}
+                    {% comment %}
+                      Admin only, and a marker rather than a gate:
+                      catalog_categorise is @admin_required whatever renders
+                      here. Its own form, so the hidden `domain` input in
+                      _form_state.html (the OPEN accordion row) is not
+                      submitted with it, and hx-include stays narrowed to the
+                      live query — see views_catalog._post_over_get.
+
+                      `{% comment %}`, not `{# #}`: the latter is single-line
+                      only, and a multi-line one renders into the page as
+                      literal text.
+                    {% endcomment %}
+                    <form class="catalog-categorise"
+                          data-categorise
+                          hx-post="{{ detail.categorise.post_url }}"
+                          hx-include="#catalog-query"
+                          hx-target="#catalog-detail"
+                          hx-swap="outerHTML">
+                        <label class="catalog-categorise__label"
+                               for="catalog-categorise-domain">categorise as</label>
+                        <select class="catalog-categorise__select"
+                                id="catalog-categorise-domain"
+                                name="{{ detail.categorise.field_name }}">
+                            {% for option in detail.categorise.options %}<option value="{{ option.slug }}" {% if option.selected %}selected{% endif %}>{{ option.name }}</option>{% endfor %}
+                        </select>
+                        <button class="catalog-categorise__apply" type="submit">apply</button>
+                    </form>
+                {% endif %}
+            </div>
             <div class="catalog-detail__title-row">
                 <h1 class="catalog-detail__title u-title">{{ detail.package_name }}</h1>
                 <span class="catalog-detail__badge">{{ detail.source_label }}</span>

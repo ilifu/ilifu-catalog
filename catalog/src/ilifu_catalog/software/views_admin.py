@@ -122,7 +122,7 @@ from ilifu_catalog.software.models import (
 # reason `requests_app.views` imports them: three screens of one app must
 # never disagree about how many packages are indexed or how a username
 # abbreviates.
-from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
+from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials, is_htmx
 from ilifu_catalog.theming import theme_for_request
 
 #: URL name of this screen. Every redirect out of a POST resolves it rather
@@ -394,7 +394,7 @@ def admin_category_rules(request: HttpRequest) -> HttpResponse:
     error = ''
     if request.method == 'POST':
         error = _create_rule(request)
-    if request.method == 'POST' and not _is_htmx(request):
+    if request.method == 'POST' and not is_htmx(request):
         return _redirect_to_screen(error=error, rules_open=True)
     template = _TEMPLATE_RULES_RESPONSE if request.method == 'POST' else _TEMPLATE_RULES
     return render(request, template, {**_rules_context(error=error), **_mapping_context()})
@@ -405,7 +405,7 @@ def admin_category_rules(request: HttpRequest) -> HttpResponse:
 def admin_category_rule_delete(request: HttpRequest, rule_id: int) -> HttpResponse:
     """Retire one mapping rule."""
     CategoryRule.objects.filter(pk=rule_id).delete()
-    if not _is_htmx(request):
+    if not is_htmx(request):
         return _redirect_to_screen(error='', rules_open=True)
     return render(request, _TEMPLATE_RULES_RESPONSE, {**_rules_context(), **_mapping_context()})
 
@@ -427,7 +427,7 @@ def admin_recategorise(request: HttpRequest) -> HttpResponse:
     call_command('recategorise', stdout=output)
     lines = [line for line in output.getvalue().splitlines() if line.strip()]
     summary = lines[-1] if lines else ''
-    if not _is_htmx(request):
+    if not is_htmx(request):
         return _redirect_to_screen(error='', rules_open=True)
     context = {**_rules_context(), **_mapping_context(), 'recategorise_summary': summary}
     return render(request, _TEMPLATE_RULES_RESPONSE, context)
@@ -436,10 +436,6 @@ def admin_recategorise(request: HttpRequest) -> HttpResponse:
 # --------------------------------------------------------------------------
 # responses
 # --------------------------------------------------------------------------
-
-
-def _is_htmx(request: HttpRequest) -> bool:
-    return bool(request.headers.get('HX-Request'))
 
 
 def _respond(
@@ -454,7 +450,7 @@ def _respond(
     query string so the message survives the redirect without needing a
     session round trip.
     """
-    if _is_htmx(request):
+    if is_htmx(request):
         return render(request, template, context)
     return _redirect_to_screen(error=error, rules_open=False)
 

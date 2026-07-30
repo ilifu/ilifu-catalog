@@ -329,3 +329,18 @@ prototypes. It is **read-only** — never edit or reformat it.
 
 Open either file directly in a browser. `CLAUDE.md` summarises the decisions that are easy
 to get wrong when working from them.
+
+### Deviations from the specification, flagged for sign-off
+
+Two, both in the catalog screen and both marked with a `NOTE:` at the code that implements
+them:
+
+1. **Five tabs where the spec gives four** (`views_catalog.TABS`). `libraries` was added
+   because a library search hit needs somewhere addressable to land.
+2. **The detail pane's `categorise as` control** (`views_catalog.catalog_categorise`). The
+   spec gives the pane's first row as the breadcrumb alone and puts triage on the admin
+   screen's CATEGORY MAPPING card. Admin-only, and it does not replace that card — it writes
+   a rule *into* the same table, one narrowly anchored to the package being categorised, plus
+   the package's own domain so the change shows immediately. The reasoning is that the admin
+   who notices an `Uncategorised` package is the one browsing the catalogue, and sending them
+   to another screen to retype its name is where triage stops happening.

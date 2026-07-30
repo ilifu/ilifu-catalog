@@ -61,10 +61,19 @@ ROOT_CREATE_URL = '/admin/scan/roots'
 RESCAN_URL = '/admin/scan/rescan'
 RULES_URL = '/admin/rules'
 RECATEGORISE_URL = '/admin/recategorise'
+#: The catalog screen's detail-pane control. Admin-gated, so it is covered by
+#: the gate tests here rather than by a second table of its own.
+CATEGORISE_URL = '/categorise'
 
-#: Every route this screen owns, as (method, url-builder, refuses_get). Used
-#: by the three gate tests so a new admin route cannot be added without being
-#: covered by all of them.
+#: Every admin-gated route in the project, as (method, url-builder,
+#: refuses_get). Used by the three gate tests so a new admin route cannot be
+#: added without being covered by all of them.
+#:
+#: Most of these are this screen's, but the properties asserted below are
+#: properties of `admin_required`, not of a screen — so `/categorise`, which
+#: belongs to the *catalog* screen's detail pane, is listed here too. A second
+#: table in `test_catalog_screen.py` would reintroduce exactly the
+#: forgot-to-cover-the-new-route gap this one exists to close.
 #:
 #: `refuses_get` marks a POST-only route — one that changes stored state and
 #: has no read to serve, so it must answer 405 to GET (see
@@ -82,6 +91,7 @@ ADMIN_ROUTES: tuple[tuple[str, str, bool], ...] = (
     ('post', RULES_URL, False),
     ('post', '/admin/rules/{rule_id}/delete', True),
     ('post', RECATEGORISE_URL, True),
+    ('post', CATEGORISE_URL, True),
 )
 
 #: The subset of `ADMIN_ROUTES` that must answer 405 to GET.

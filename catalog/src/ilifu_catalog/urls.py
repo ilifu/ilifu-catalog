@@ -22,7 +22,11 @@ from ilifu_catalog.software.views_admin import (
     admin_scan_root_create,
     admin_scan_root_update,
 )
-from ilifu_catalog.software.views_catalog import catalog_detail, catalog_results
+from ilifu_catalog.software.views_catalog import (
+    catalog_categorise,
+    catalog_detail,
+    catalog_results,
+)
 from ilifu_catalog.software.views_manpage import manpage_raw
 from ilifu_catalog.software.views_public import software_route
 from ilifu_catalog.views import healthz
@@ -51,6 +55,11 @@ urlpatterns: list[URLPattern | URLResolver] = [
     # `ilifu_catalog.software.views_catalog`'s module docstring.
     path('results', catalog_results, name='catalog_results'),
     path('detail', catalog_detail, name='catalog_detail'),
+    # The detail pane's admin-only `categorise as` control. Admin-gated but a
+    # catalog-screen route, not an `admin/` one: it renders the catalog screen
+    # back, and `admin/scan`'s own rules panel remains where general patterns
+    # are edited.
+    path('categorise', catalog_categorise, name='catalog_categorise'),
     # The man reader's `view raw roff ↗`. Login-gated like the screen it is
     # reached from — see `ilifu_catalog.software.views_manpage`.
     path('manpage/<int:manpage_id>/raw', manpage_raw, name='manpage_raw'),

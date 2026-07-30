@@ -68,18 +68,27 @@ from typing import Final
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Count, Exists, Max, OuterRef, QuerySet
-from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.http import HttpRequest, HttpResponse, QueryDict
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.timesince import timesince
+from django.views.decorators.http import require_POST
 
-from ilifu_catalog.accounts.permissions import login_required
+from ilifu_catalog.accounts.permissions import (
+    admin_required,
+    login_required,
+    request_user_is_software_admin,
+)
 from ilifu_catalog.header import signed_in_header_context
-from ilifu_catalog.software import detail_panels
+from ilifu_catalog.software import categories, detail_panels
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.models import (
     Binary,
+    CategoryRule,
+    CategoryRuleType,
     Domain,
     LibraryEcosystem,
     ManPage,
@@ -95,6 +104,11 @@ from ilifu_catalog.theming import theme_for_request
 #: (see the module docstring's "Where this screen is mounted"). Every
 #: canonical, pasteable URL this screen builds points at it.
 CATALOG_ROUTE: Final[str] = 'software_list'
+
+#: URL name of the admin-only per-package categorise endpoint. A POST target,
+#: not a pasteable URL — but it still carries the whole screen state in its
+#: query string, because what it renders back is the whole screen.
+CATEGORISE_ROUTE: Final[str] = 'catalog_categorise'
 
 #: URL name of M5's request screen — the target of the header's
 #: `request software` link and of the empty state's `request it →` button.
@@ -160,6 +174,15 @@ _KEY_PACKAGE: Final[str] = 'pkg'
 _KEY_VERSION: Final[str] = 'version'
 _KEY_TAB: Final[str] = 'tab'
 _KEY_MAN: Final[str] = 'man'
+
+#: POST-body key naming the domain to categorise the selected package into.
+#:
+#: Deliberately NOT `domain`: `_KEY_DOMAIN` is the *open accordion row*, and
+#: `_post_over_get` layers the body over the query string — so a select named
+#: `domain` would overwrite that state with the domain being assigned. It is a
+#: valid slug, so `_resolve_domain_slug` would accept it, a different accordion
+#: row would silently open, and `HX-Push-Url` would make it stick.
+_KEY_CATEGORISE_DOMAIN: Final[str] = 'categorise_domain'
 
 
 # --------------------------------------------------------------------------
@@ -282,6 +305,30 @@ class TabLink:
 
 
 @dataclass(frozen=True)
+class DomainOption:
+    """One `<option>` of the categorise control's domain select."""
+
+    slug: str
+    name: str
+    selected: bool
+
+
+@dataclass(frozen=True)
+class CategoriseControl:
+    """The admin-only inline "categorise as" control in the pane header.
+
+    A *marker*, never a gate — the same contract as `header_admin_links` in
+    `partials/app_header.html`: `catalog_categorise` is `@admin_required` and
+    refuses everyone else whatever this renders. `None` for a non-admin, so the
+    region is absent rather than rendered-and-disabled.
+    """
+
+    post_url: str
+    field_name: str
+    options: tuple[DomainOption, ...]
+
+
+@dataclass(frozen=True)
 class DetailPane:
     """The detail pane's header, its tab bar, and the one panel below them.
 
@@ -291,6 +338,7 @@ class DetailPane:
     """
 
     breadcrumb: str
+    categorise: CategoriseControl | None
     package_name: str
     source_label: str
     blurb: str
@@ -346,8 +394,142 @@ def catalog_detail(request: HttpRequest) -> HttpResponse:
     stale highlight impossible, which is worth more than the saving.
     """
     state = _resolve_state(request)
-    context = {'state': state, 'left': _left_pane(state), 'detail': _detail_pane(state)}
-    return _with_push_url(render(request, 'software/partials/detail_response.html', context), state)
+    return _with_push_url(
+        render(request, 'software/partials/detail_response.html', _detail_context(request, state)),
+        state,
+    )
+
+
+@admin_required
+@require_POST
+def catalog_categorise(request: HttpRequest) -> HttpResponse:
+    """Re-categorise the selected package, then re-render this screen.
+
+    Two writes in one transaction, because they must not be able to disagree: a
+    `CategoryRule` whose anchored pattern names this package and nothing else,
+    and the package's own `domain` so the change is visible now rather than at
+    the next `recategorise`. The rule is what makes it durable — `ingest.py`
+    assigns a domain only when it first sees a package, and the admin screen's
+    "re-apply rules to every package" recomputes every domain from the rules —
+    which is the whole reason this is not a bare `Package.domain` write.
+
+    Nothing is inferred, so the "categories cannot be inferred" decision holds:
+    the admin states the domain, and it is recorded in the same editable rule
+    table that decision names as the mechanism. See `categories.override_pattern`
+    for why only the pattern's spelling is generated.
+
+    NOTE: this is a deviation from the handoff, which gives the pane's first row
+    as the breadcrumb alone and puts triage on the admin screen's CATEGORY
+    MAPPING card. Flagged for sign-off, like `TABS`' fifth tab: the admin who
+    notices an `Uncategorised` package is the one browsing the catalogue, and
+    sending them to another screen to retype its name is where triage stops
+    happening.
+
+    `@admin_required` sits outside `@require_POST` as it does throughout
+    `views_admin`: `CsrfViewMiddleware` exempts safe methods, so a mutating view
+    that answered GET would be reachable cross-site with no token.
+
+    An unknown domain, or no selectable package, is a no-op rather than an error
+    — the same call `views_admin.admin_request_update` makes about an
+    unrecognised status. The select is populated from `Domain.objects.all()`, so
+    neither is reachable without a hand-crafted request, and this screen has no
+    error slot to put a message in. The pane re-renders unchanged, which is
+    itself the feedback: the breadcrumb does not move.
+    """
+    state = _resolve_state(request, params=_post_over_get(request))
+    package = Package.objects.select_related('domain').filter(slug=state.package_slug).first()
+    domain = Domain.objects.filter(slug=request.POST.get(_KEY_CATEGORISE_DOMAIN, '')).first()
+    if package is not None and domain is not None:
+        _categorise(package, domain)
+
+    if not is_htmx(request):
+        return redirect(_canonical_url(state))
+    # Built *after* the write, so the new breadcrumb and the moved accordion
+    # counts both fall out of the ordinary queries — there is no cache to
+    # invalidate and no second place that knows a package's domain.
+    return _with_push_url(
+        render(request, 'software/partials/detail_response.html', _detail_context(request, state)),
+        state,
+    )
+
+
+def _categorise(package: Package, domain: Domain) -> None:
+    """Write the per-package override rule, then the package's own domain.
+
+    Both or neither. A `Package.domain` written without a matching rule is
+    exactly the second source of truth this endpoint exists to avoid: the admin
+    screen's "re-apply rules to every package" would quietly undo it.
+    """
+    rule = CategoryRule(
+        pattern=categories.override_pattern(package.name),
+        rule_type=CategoryRuleType.REGEX,
+        domain=domain,
+        priority=categories.OVERRIDE_RULE_PRIORITY,
+    )
+    try:
+        # The same validation the admin screen's `add rule` form runs, so the
+        # two cannot disagree about what a storable rule is. The only way to
+        # fail here is a package name long enough that `^name(?: |$)` overflows
+        # `CategoryRule.pattern` — a `DataError` 500 otherwise.
+        rule.full_clean()
+    except ValidationError:
+        return
+
+    with transaction.atomic():
+        # NOTE: `.update()`, not `update_or_create()`. `pattern` is not unique,
+        # so `update_or_create` raises `MultipleObjectsReturned` the moment two
+        # rows share the lookup — and nothing stops an admin typing this exact
+        # pattern into the admin screen's rules panel. One UPDATE cannot raise,
+        # and it converges duplicates on the new domain instead of leaving a
+        # stale one ordered in front of the fresh one.
+        #
+        # Matching on priority as well leaves a hand-authored rule with the same
+        # pattern in another band alone; the override still wins, because it
+        # sorts first.
+        duplicates = CategoryRule.objects.filter(
+            pattern=rule.pattern,
+            rule_type=CategoryRuleType.REGEX,
+            priority=categories.OVERRIDE_RULE_PRIORITY,
+        )
+        if duplicates.update(domain=domain) == 0:
+            rule.save()
+        package.domain = domain
+        package.save(update_fields=['domain'])
+
+
+def _post_over_get(request: HttpRequest) -> QueryDict:
+    """`request.GET` with `request.POST` layered over it.
+
+    The categorise form is the one control on this screen whose state arrives in
+    two places. Every other control is a GET whose own query string carries the
+    whole state except `q`, with `q` supplied by `hx-include="#catalog-query"` —
+    but `hx-include` on a POST encodes into the *body*, not the query string.
+    Reading `request.GET` alone would drop the live query, and the out-of-band
+    left column would flip from result list back to the domain accordion under
+    the user's hands.
+
+    Layering POST last is safe precisely because the two sources stay disjoint,
+    the same property the module docstring relies on for GET fragments: `q` only
+    ever arrives in the body, every other key only in the URL.
+
+    `request.GET` is immutable, hence `.copy()`; and `setlist`, not
+    `merged[key] = ...`, so a key's whole value list survives and nothing here
+    quietly changes multi-value semantics.
+    """
+    merged = request.GET.copy()
+    for key in request.POST:
+        merged.setlist(key, request.POST.getlist(key))
+    return merged
+
+
+def is_htmx(request: HttpRequest) -> bool:
+    """Whether htmx sent this request, and so whether a fragment will do.
+
+    Public and shared with `views_admin`, which imports it: two screens
+    disagreeing about how htmx identifies itself is the kind of drift that shows
+    up as one form silently full-page-reloading.
+    """
+    return bool(request.headers.get('HX-Request'))
 
 
 def _with_push_url(response: HttpResponse, state: CatalogState) -> HttpResponse:
@@ -359,10 +541,22 @@ def _with_push_url(response: HttpResponse, state: CatalogState) -> HttpResponse:
 def _screen_context(request: HttpRequest, state: CatalogState) -> dict[str, object]:
     return {
         'theme': theme_for_request(request),
+        **_detail_context(request, state),
+        **_header_context(request),
+    }
+
+
+def _detail_context(request: HttpRequest, state: CatalogState) -> dict[str, object]:
+    """The context `detail_response.html` needs, and the part of a full page it shares.
+
+    Named once so the three renders that include `_detail.html` cannot drift
+    over whether they passed `is_admin` — an omission is a `TypeError` from
+    `_detail_pane`'s keyword-only parameter, not a silently missing control.
+    """
+    return {
         'state': state,
         'left': _left_pane(state),
-        'detail': _detail_pane(state),
-        **_header_context(request),
+        'detail': _detail_pane(state, is_admin=request_user_is_software_admin(request)),
     }
 
 
@@ -419,14 +613,19 @@ def _index_stats() -> str:
 # --------------------------------------------------------------------------
 
 
-def _resolve_state(request: HttpRequest) -> CatalogState:
+def _resolve_state(request: HttpRequest, *, params: QueryDict | None = None) -> CatalogState:
     """Turn a raw query string into resolved, self-consistent screen state.
 
     Every fallback here is also the mechanism behind the design's selection
     cascade: a link that omits `version` gets the newest one, a link that
     omits `man` gets the first. Nothing resets anything imperatively.
+
+    `params` exists for the one endpoint whose state arrives split across a URL
+    and a request body — see `_post_over_get`. Every other caller passes
+    nothing and gets `request.GET`, unchanged.
     """
-    params = request.GET
+    if params is None:
+        params = request.GET
     query = params.get(_KEY_QUERY, '').strip()
     source = params.get(_KEY_SOURCE, '')
     if source not in {SoftwareKind.MODULE, SoftwareKind.CONTAINER}:
@@ -546,6 +745,18 @@ def _left_link(state: CatalogState, **overrides: str) -> Link:
 
 def _detail_link(state: CatalogState, **overrides: str) -> Link:
     return _link(state, 'catalog_detail', **overrides)
+
+
+def _categorise_url(state: CatalogState) -> str:
+    """The categorise endpoint carrying every state key except `q`.
+
+    The same disjoint split as `Link.fragment` (see `_link`): `q` arrives in the
+    body from `hx-include`, everything else rides in the URL. Which package is
+    written is read off the resolved `pkg`, so the row that is categorised and
+    the row that is rendered back cannot disagree.
+    """
+    params = {key: value for key, value in _params_for(state).items() if key != _KEY_QUERY}
+    return _url(CATEGORISE_ROUTE, params)
 
 
 def _select_package_link(
@@ -832,8 +1043,34 @@ def _collapse_version_duplicates(
 # --------------------------------------------------------------------------
 
 
-def _detail_pane(state: CatalogState) -> DetailPane | None:
-    """The detail header and tab bar, or `None` when nothing is indexed."""
+def _categorise_control(state: CatalogState, package: Package) -> CategoriseControl:
+    """The admin's domain select for `package`, with its current domain selected.
+
+    Built here rather than in the context, so the one extra `Domain` query only
+    happens for an admin who actually has a package open. Offered for every
+    package, not only `Uncategorised` ones: correcting a package the rules got
+    wrong is the same act as triaging one they missed, and the same code path.
+    """
+    return CategoriseControl(
+        post_url=_categorise_url(state),
+        field_name=_KEY_CATEGORISE_DOMAIN,
+        options=tuple(
+            DomainOption(
+                slug=domain.slug, name=domain.name, selected=domain.id == package.domain_id
+            )
+            for domain in Domain.objects.order_by('display_order', 'name')
+        ),
+    )
+
+
+def _detail_pane(state: CatalogState, *, is_admin: bool) -> DetailPane | None:
+    """The detail header and tab bar, or `None` when nothing is indexed.
+
+    `is_admin` is keyword-only and has no default so that a caller which forgets
+    it fails at type-check time. The alternative — defaulting to `False` — would
+    make "no categorise control" the silent outcome of a bug and of a
+    non-admin's ordinary page load alike.
+    """
     package = _resolve_package(state.package_slug)
     version = _resolve_version(package, state.version)
     if package is None or version is None:
@@ -846,6 +1083,7 @@ def _detail_pane(state: CatalogState) -> DetailPane | None:
 
     return DetailPane(
         breadcrumb=f'{package.domain.name} / {package.name} / {version.version}',
+        categorise=_categorise_control(state, package) if is_admin else None,
         package_name=package.name,
         source_label=package.source,
         blurb=package.blurb,
