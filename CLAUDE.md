@@ -237,8 +237,12 @@ which is the difference between reading the code and arguing with it.
 - **An ingest that reports zero packages for a populated root is refused, not applied**
   (`ingest._refuse_a_total_wipe`). Full-snapshot semantics make absence mean removal, but
   "the admin removed everything" and "the collector found nothing" arrive as the same empty
-  list — and every other check passes for both. To retire a root, delete or disable it on
-  the admin screen, which cascades.
+  list — and every other check passes for both. To retire a root, **delete** it on the admin
+  screen, which cascades away its versions. Disabling is the softer option and only stops
+  further ingest: `api._require_authorized` filters on `enabled=True`, so a disabled root
+  answers 403 on all three endpoints — including mid-upload — while keeping what it already
+  has. (Until recently `enabled` was read by nothing but the rescan flagger, so disabling a
+  root stopped nothing at all.)
 - **Selection cascades**: choosing a package resets version to newest, man page to the first
   available, and tab to `man pages`. Choosing a version resets the selected man page (man
   inventory is per version). Two documented exceptions, both a result row keeping its own

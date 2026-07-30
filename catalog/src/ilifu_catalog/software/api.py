@@ -74,15 +74,30 @@ def _authenticated_token(request: HttpRequest) -> CollectorToken:
 
 
 def _require_authorized(auth_token: CollectorToken, declaration: SnapshotOpen) -> None:
-    """Reject a request whose token is not scoped to the root it names.
+    """Reject a request whose token is not scoped to an enabled root it names.
 
     Deliberately does not distinguish "no such scan root exists" from "this
-    token isn't allowed to write it" — both come back as 403, since from the
-    collector's side the remedy is the same (ask an admin to register/scope
-    the root) and conflating them avoids leaking which scan roots exist to a
-    token that has no business with them.
+    token isn't allowed to write it" from "that root is disabled" — all three
+    come back as 403, since from the collector's side the remedy is the same
+    (ask an admin to register/scope/enable the root) and conflating them
+    avoids leaking which scan roots exist to a token that has no business with
+    them.
+
+    `enabled=True` is part of the filter, not decoration. The flag is written
+    by the admin screen's root table and used to be read by exactly one query
+    — the one that flags roots for rescan — so a disabled root went on
+    accepting and applying snapshots for ever. An admin who unticks it to stop
+    a root believes they have stopped it, and both this repo's docs and the
+    deployment contract described disabling as a way to retire one. Checked on
+    all three endpoints, so disabling also halts a scan already in flight
+    rather than letting it complete into a root that was just switched off.
+
+    Disabling is a pause; deleting is the retirement that cascades away the
+    root's versions.
     """
-    if not auth_token.allowed_roots.filter(path=declaration.root, kind=declaration.kind).exists():
+    if not auth_token.allowed_roots.filter(
+        path=declaration.root, kind=declaration.kind, enabled=True
+    ).exists():
         raise HttpError(
             403,
             f'token {auth_token.name!r} is not scoped to root '
