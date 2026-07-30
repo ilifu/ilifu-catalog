@@ -1,6 +1,7 @@
 """Tests for the collector CLI: `scan` (one pass) and `watch` (debounced rescan)."""
 
 import datetime as dt
+import shutil
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -244,6 +245,36 @@ class TestWatchLoop:
         assert handler.maybe_rescan.call_count == 3
         sleep.assert_has_calls([call(0.5), call(0.5), call(0.5)])
 
+    def test_should_log_and_keep_watching_when_a_rescan_fails(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A watcher exists precisely to survive between events.
+
+        Every failure `run_scan` can raise is transient by nature — a spider
+        timeout, an upload the API refused, an EACCES directory that appears
+        during a deploy. Letting one escape ends the daemon; under the
+        `Restart=on-failure` unit the deployment docs recommend, that turns a
+        persistent condition into a crash loop rather than a logged problem.
+        """
+        handler = Mock()
+        handler.maybe_rescan.side_effect = [OSError('storage went away'), True, True]
+
+        _watch_loop(handler, poll_interval=0.5, sleep=Mock(), iterations=3)
+
+        assert handler.maybe_rescan.call_count == 3
+        assert 'storage went away' in caplog.text
+
+    def test_should_let_a_keyboard_interrupt_stop_the_loop(self) -> None:
+        # Ctrl-C is how someone stops `watch` in a terminal, and swallowing it
+        # would make the daemon unkillable by the one signal everybody tries
+        # first. `KeyboardInterrupt` is not an `Exception`, so the catch does
+        # not reach it — this pins that rather than leaving it to inheritance.
+        handler = Mock()
+        handler.maybe_rescan.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            _watch_loop(handler, poll_interval=0.5, sleep=Mock(), iterations=3)
+
 
 class TestWatchCommand:
     def test_should_reject_an_invalid_kind(self, tmp_path: Path) -> None:
@@ -267,6 +298,11 @@ class TestWatchCommand:
     def test_should_start_and_stop_an_observer_and_run_the_watch_loop(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Stubbed rather than left to the host: `watch` now checks for lmod up
+        # front, so without this the test asserts one thing on a cluster node
+        # and another in a CI container — passing locally and failing in the
+        # image, which is how it was found.
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
         fake_observer = Mock()
         monkeypatch.setattr('ilifu_collector.cli.Observer', lambda: fake_observer)
         watch_loop_calls = []
@@ -302,6 +338,7 @@ class TestWatchCommand:
     def test_should_run_scan_and_log_the_result_when_the_watch_loop_settles(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
         monkeypatch.setattr('ilifu_collector.cli.Observer', lambda: Mock())
         monkeypatch.setattr(_DebouncedRescanHandler, 'settled', lambda self: True)
         monkeypatch.setattr(
@@ -332,3 +369,69 @@ class TestWatchCommand:
         assert invocation.exit_code == 0
         assert f'rescanning {tmp_path}' in caplog.text
         assert 'rescan uploaded: snapshot 7 accepted' in caplog.text
+
+
+def test_should_refuse_to_start_watching_a_module_root_without_lmod(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`watch` checks for lmod up front, as `scan` already did.
+
+    Not a duplicate of the `scan` check. `_watch_loop` deliberately swallows
+    errors from a rescan so a transient failure cannot end the daemon — which
+    means that without this, a missing lmod becomes a permanently
+    misconfigured watcher logging the same traceback forever and never
+    scanning anything. `ANSIBLE_DEPLOY.md` also documents `watch` as a
+    systemd unit, where a traceback at the first filesystem event is a long
+    way from whoever ran the command.
+    """
+    monkeypatch.delenv('LMOD_CMD', raising=False)
+    monkeypatch.delenv('LMOD_DIR', raising=False)
+    monkeypatch.setattr(shutil, 'which', lambda _name: None)
+
+    invocation = runner.invoke(
+        app,
+        [
+            'watch',
+            '--root',
+            str(tmp_path),
+            '--kind',
+            'module',
+            '--api-base-url',
+            'https://api.test',
+            '--token',
+            'secret',
+        ],
+    )
+
+    assert invocation.exit_code != 0
+    assert 'lmod was not found' in invocation.output
+
+
+def test_should_start_watching_a_container_root_without_lmod(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The guard is scoped to module roots: container scanning never touches
+    # lmod, and refusing there would break the one kind that works on a host
+    # with only apptainer.
+    monkeypatch.delenv('LMOD_CMD', raising=False)
+    monkeypatch.delenv('LMOD_DIR', raising=False)
+    monkeypatch.setattr(shutil, 'which', lambda _name: None)
+    monkeypatch.setattr('ilifu_collector.cli.Observer', Mock())
+    monkeypatch.setattr('ilifu_collector.cli._watch_loop', Mock())
+
+    invocation = runner.invoke(
+        app,
+        [
+            'watch',
+            '--root',
+            str(tmp_path),
+            '--kind',
+            'container',
+            '--api-base-url',
+            'https://api.test',
+            '--token',
+            'secret',
+        ],
+    )
+
+    assert invocation.exit_code == 0

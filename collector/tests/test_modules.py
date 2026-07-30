@@ -14,6 +14,7 @@ would be testing a format that never arrives.
 
 import gzip
 import logging
+import os
 import stat
 from pathlib import Path
 
@@ -446,3 +447,282 @@ def test_should_raise_from_the_fake_when_a_module_was_never_configured(tmp_path:
 
     with pytest.raises(LmodQueryError):
         _runtime(root, {}).show(root, 'blast/2.15.0')
+
+
+class TestDirectiveShapesBeyondTwoArgumentPrependPath:
+    """lmod renders more shapes than `prepend_path("VAR","value")`.
+
+    The rewrite that moved reading to `module show` narrowed the parser to two
+    regexes, which is the point of it — but narrowing it to *one* directive
+    reintroduces the fault that motivated the rewrite. A modulefile that says
+    something slightly outside what the regex expects records no binaries and
+    no man pages, and says nothing while doing it.
+
+    `append_path` is the same directive with the other insertion end, and
+    appending `MANPATH` is ordinary practice. The third argument is lmod's
+    delimiter override, which appears whenever a variable is not
+    colon-separated.
+    """
+
+    def test_should_read_a_manpath_a_module_appends_rather_than_prepends(
+        self, tmp_path: Path
+    ) -> None:
+        root = _root(tmp_path)
+        man_dir = tmp_path / 'share' / 'man' / 'man1'
+        man_dir.mkdir(parents=True)
+        (man_dir / 'demo.1').write_text('.TH DEMO 1\n')
+        runtime = _runtime(root, {'demo/1.0': f'append_path("MANPATH","{man_dir.parent}")'})
+
+        packages = scan_module_root(root, runtime)
+
+        version = packages[0].versions[0]
+        assert version.env['MANPATH'] == [str(man_dir.parent)]
+        assert [page.name for page in version.manpages] == ['demo']
+
+    def test_should_find_executables_a_module_appends_to_path(self, tmp_path: Path) -> None:
+        root = _root(tmp_path)
+        bin_dir = tmp_path / 'software' / 'demo' / '1.0' / 'bin'
+        _make_executable(bin_dir / 'demo')
+        runtime = _runtime(root, {'demo/1.0': f'append_path("PATH","{bin_dir}")'})
+
+        packages = scan_module_root(root, runtime)
+
+        version = packages[0].versions[0]
+        assert [binary.name for binary in version.binaries] == ['demo']
+        assert version.prefix == str(bin_dir.parent)
+
+    def test_should_read_a_directive_carrying_an_explicit_delimiter(self, tmp_path: Path) -> None:
+        # Real: lmod writes the third argument whenever the variable is not
+        # colon-separated, and for `CPATH`/`PKG_CONFIG_PATH` on some sites
+        # even when it is.
+        root = _root(tmp_path)
+        runtime = _runtime(root, {'demo/1.0': 'prepend_path("CPATH","/software/demo/include",":")'})
+
+        packages = scan_module_root(root, runtime)
+
+        assert packages[0].versions[0].env['CPATH'] == ['/software/demo/include']
+
+    def test_should_read_a_value_a_module_pushes_rather_than_sets(self, tmp_path: Path) -> None:
+        # `pushenv` is `setenv` that remembers the old value so `module
+        # unload` can restore it. For a scan the distinction is irrelevant —
+        # both state what the loaded environment holds — but a parser that
+        # only knows `setenv` drops the variable entirely.
+        root = _root(tmp_path)
+        runtime = _runtime(root, {'demo/1.0': 'pushenv("DEMO_HOME","/software/demo/1.0")'})
+
+        packages = scan_module_root(root, runtime)
+
+        assert packages[0].versions[0].env['DEMO_HOME'] == ['/software/demo/1.0']
+
+
+def _raising_for(attribute: str, target: Path, error: OSError):
+    """Make one `Path` method raise for exactly one path, unchanged elsewhere.
+
+    Blanket-patching the method would make every directory in the scan
+    unreadable, which proves only that an empty tree yields an empty result.
+    What has to be shown is the opposite: that the *rest* of the scan
+    survives, and that the loss is confined to the one unreadable place.
+    """
+    original = getattr(Path, attribute)
+
+    def _maybe_raise(self: Path, *args: object, **kwargs: object) -> object:
+        if self == target:
+            raise error
+        return original(self, *args, **kwargs)
+
+    return _maybe_raise
+
+
+class TestUnreadableDirectories:
+    """One EACCES must cost one directory, not the whole root.
+
+    `libraries.py` was already built this way; the PATH and MANPATH walks were
+    not, so a single unreadable directory on shared cluster storage took down
+    a ~1400-package scan from a line that reads like a boolean test. These
+    force the error rather than using `chmod(0o000)`, so they exercise the
+    same branches whatever user runs the suite — the documented container
+    recipe runs as root, where a permission fixture silently proves nothing.
+    """
+
+    def test_should_warn_and_keep_the_rest_when_a_path_directory_cannot_be_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        root = _root(tmp_path)
+        locked_dir = tmp_path / 'locked' / 'bin'
+        readable_dir = tmp_path / 'readable' / 'bin'
+        _make_executable(locked_dir / 'hidden')
+        _make_executable(readable_dir / 'visible')
+        runtime = _runtime(
+            root,
+            {
+                'locked/1.0': f'prepend_path("PATH","{locked_dir}")',
+                'readable/1.0': f'prepend_path("PATH","{readable_dir}")',
+            },
+        )
+        monkeypatch.setattr(
+            Path, 'glob', _raising_for('glob', locked_dir, PermissionError('Permission denied'))
+        )
+
+        packages = scan_module_root(root, runtime)
+
+        by_name = {package.name: package for package in packages}
+        assert by_name['locked'].versions[0].binaries == []
+        assert [b.name for b in by_name['readable'].versions[0].binaries] == ['visible']
+        assert 'could not list' in caplog.text
+
+    def test_should_warn_and_keep_the_rest_when_an_executable_cannot_be_stat_ed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # `Path.is_file()` swallows ENOENT and ENOTDIR but lets EACCES
+        # through, so the ordinary "is this a file" test raises from inside an
+        # unreadable directory.
+        root = _root(tmp_path)
+        bin_dir = tmp_path / 'demo' / 'bin'
+        _make_executable(bin_dir / 'locked')
+        _make_executable(bin_dir / 'readable')
+        runtime = _runtime(root, {'demo/1.0': f'prepend_path("PATH","{bin_dir}")'})
+        monkeypatch.setattr(
+            Path,
+            'is_file',
+            _raising_for('is_file', bin_dir / 'locked', PermissionError('Permission denied')),
+        )
+
+        packages = scan_module_root(root, runtime)
+
+        assert [b.name for b in packages[0].versions[0].binaries] == ['readable']
+        assert 'could not read' in caplog.text
+
+    def test_should_warn_and_keep_the_rest_when_a_man_section_cannot_be_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        root = _root(tmp_path)
+        man_dir = tmp_path / 'demo' / 'share' / 'man'
+        (man_dir / 'man1').mkdir(parents=True)
+        (man_dir / 'man8').mkdir(parents=True)
+        (man_dir / 'man1' / 'visible.1').write_text('.TH VISIBLE 1\n')
+        (man_dir / 'man8' / 'hidden.8').write_text('.TH HIDDEN 8\n')
+        runtime = _runtime(root, {'demo/1.0': f'prepend_path("MANPATH","{man_dir}")'})
+        monkeypatch.setattr(
+            Path,
+            'glob',
+            _raising_for('glob', man_dir / 'man8', PermissionError('Permission denied')),
+        )
+
+        packages = scan_module_root(root, runtime)
+
+        assert [page.name for page in packages[0].versions[0].manpages] == ['visible']
+        assert 'could not list' in caplog.text
+
+    def test_should_warn_and_keep_the_rest_when_a_man_page_cannot_be_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        root = _root(tmp_path)
+        man_dir = tmp_path / 'demo' / 'share' / 'man'
+        (man_dir / 'man1').mkdir(parents=True)
+        (man_dir / 'man1' / 'locked.1').write_text('.TH LOCKED 1\n')
+        (man_dir / 'man1' / 'readable.1').write_text('.TH READABLE 1\n')
+        runtime = _runtime(root, {'demo/1.0': f'prepend_path("MANPATH","{man_dir}")'})
+        monkeypatch.setattr(
+            Path,
+            'read_text',
+            _raising_for(
+                'read_text', man_dir / 'man1' / 'locked.1', PermissionError('Permission denied')
+            ),
+        )
+
+        packages = scan_module_root(root, runtime)
+
+        assert [page.name for page in packages[0].versions[0].manpages] == ['readable']
+        assert 'could not read' in caplog.text
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason='root ignores file permissions')
+    def test_should_keep_scanning_when_a_real_directory_is_locked(self, tmp_path: Path) -> None:
+        """The same thing again with real permissions rather than a stub.
+
+        Worth the overlap: it is the only check that the errors caught above
+        are the ones a real EACCES actually raises, at the call sites where it
+        actually raises them.
+        """
+        root = _root(tmp_path)
+        locked_dir = tmp_path / 'locked' / 'bin'
+        readable_dir = tmp_path / 'readable' / 'bin'
+        _make_executable(locked_dir / 'hidden')
+        _make_executable(readable_dir / 'visible')
+        runtime = _runtime(
+            root,
+            {
+                'locked/1.0': f'prepend_path("PATH","{locked_dir}")',
+                'readable/1.0': f'prepend_path("PATH","{readable_dir}")',
+            },
+        )
+        locked_dir.chmod(0o000)
+        try:
+            packages = scan_module_root(root, runtime)
+        finally:
+            locked_dir.chmod(stat.S_IRWXU)
+
+        by_name = {package.name: package for package in packages}
+        assert by_name['locked'].versions[0].binaries == []
+        assert [b.name for b in by_name['readable'].versions[0].binaries] == ['visible']
+
+
+def test_should_skip_a_subdirectory_sitting_inside_a_man_section(tmp_path: Path) -> None:
+    """A man section directory is not guaranteed to hold only files.
+
+    Real man trees carry per-locale subdirectories, and some packages leave a
+    stray directory in `man1`. Handing one to the filename parser would log
+    it as an unparseable man page on every scan.
+    """
+    root = _root(tmp_path)
+    man_dir = tmp_path / 'demo' / 'share' / 'man'
+    (man_dir / 'man1' / 'subdir').mkdir(parents=True)
+    (man_dir / 'man1' / 'demo.1').write_text('.TH DEMO 1\n')
+    runtime = _runtime(root, {'demo/1.0': f'prepend_path("MANPATH","{man_dir}")'})
+
+    packages = scan_module_root(root, runtime)
+
+    assert [page.name for page in packages[0].versions[0].manpages] == ['demo']
+
+
+def test_should_report_no_libraries_when_the_derived_prefix_is_the_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module that adds `/usr/local/bin` does not own `/usr/local`'s libraries.
+
+    The prefix is derived from PATH, and `/usr/local/bin` derives
+    `/usr/local` — under which sits the host's own Python and R. Scanning it
+    would attribute hundreds of the machine's libraries to a module that
+    ships none, and would report the same set for every module that touches
+    a system directory.
+    """
+    root = _root(tmp_path)
+    scanned: list[Path] = []
+    monkeypatch.setattr(
+        'ilifu_collector.modules.scan_libraries', lambda prefix: scanned.append(prefix) or []
+    )
+    runtime = _runtime(root, {'demo/1.0': 'prepend_path("PATH","/usr/local/bin")'})
+
+    packages = scan_module_root(root, runtime)
+
+    assert packages[0].versions[0].prefix == '/usr/local'
+    assert packages[0].versions[0].libraries == []
+    assert scanned == []
+
+
+def test_should_still_scan_libraries_for_a_prefix_that_merely_starts_with_usr(
+    tmp_path: Path,
+) -> None:
+    # `/usr/local/software/R/4.4.1` is a real install prefix that happens to
+    # live under `/usr`. The guard is an exact set of system roots, not a
+    # prefix test, precisely so this keeps working.
+    root = _root(tmp_path)
+    prefix = tmp_path / 'usr' / 'local' / 'software' / 'R' / '4.4.1'
+    (prefix / 'lib' / 'R' / 'library' / 'dplyr').mkdir(parents=True)
+    (prefix / 'lib' / 'R' / 'library' / 'dplyr' / 'DESCRIPTION').write_text(
+        'Package: dplyr\nVersion: 1.1.4\n'
+    )
+    runtime = _runtime(root, {'R/4.4.1': f'prepend_path("PATH","{prefix}/bin")'})
+
+    packages = scan_module_root(root, runtime)
+
+    assert [library.name for library in packages[0].versions[0].libraries] == ['dplyr']

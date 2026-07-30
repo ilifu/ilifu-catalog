@@ -46,12 +46,15 @@ in ~0.05s and reports `fullName`, `Version`, `mpath` and the description — but
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
+
+logger = logging.getLogger(__name__)
 
 #: Generous, because it bounds a whole root: `spider` reads every modulefile
 #: under it, off shared cluster storage that may be cold.
@@ -195,7 +198,15 @@ def _run(
         completed = subprocess.run(
             command,
             capture_output=True,
-            text=True,
+            # Both are load-bearing. `text=True` alone decodes with
+            # `locale.getencoding()` and `errors='strict'`, so under `LANG=C`
+            # — an ASCII locale, and the normal one for a systemd unit, which
+            # is how `watch` is documented to run — one accented character
+            # anywhere in a modulefile raises `UnicodeDecodeError` from inside
+            # `subprocess.run`. That escapes both the catch below and
+            # `_scan_module`'s, costing the whole root instead of one module.
+            encoding='utf-8',
+            errors='replace',
             check=False,
             timeout=timeout,
             env=env,
@@ -216,10 +227,10 @@ def _parse_spider_json(raw: str, root: Path) -> list[ModuleRecord]:
     except json.JSONDecodeError as error:
         raise LmodQueryError(f'could not parse spider output as JSON: {error}') from error
 
+    entries = [entry for versions in index.values() for entry in versions.items()]
     records = [
         _record_from(modulefile, entry)
-        for versions in index.values()
-        for modulefile, entry in versions.items()
+        for modulefile, entry in entries
         # `mpath` is what scopes the result to one root. spider reports
         # everything on MODULEPATH, and a snapshot describes a single root —
         # so a module borrowed from another root would be uploaded as this
@@ -227,7 +238,40 @@ def _parse_spider_json(raw: str, root: Path) -> list[ModuleRecord]:
         # resurrect it on every scan.
         if entry.get('mpath') == str(root) and not entry.get('hidden', False)
     ]
+    if entries and not records:
+        _warn_every_module_was_filtered_out(entries, root)
     return sorted(records, key=lambda record: (record.name, record.version))
+
+
+def _warn_every_module_was_filtered_out(
+    entries: list[tuple[str, dict[str, object]]], root: Path
+) -> None:
+    """Say so when a non-empty index yields nothing, and say which strings differed.
+
+    This is the one shape of empty result that is never a legitimate answer.
+    A snapshot reporting no packages is applied as a *removal* of everything
+    the root held, so an over-strict filter here reads downstream as "the
+    administrator uninstalled the entire cluster" — and succeeds. The most
+    plausible cause is a registered root that is a symlink, where lmod
+    reports the resolved target and this exact-match comparison rejects
+    every entry.
+
+    Deliberately not an exception: spider legitimately reports other roots on
+    `MODULEPATH`, so an index that is entirely another root's is possible
+    without anything being wrong. The server refuses to apply the resulting
+    wipe (`ingest.py`); this is what tells whoever reads the collector's log
+    which two strings failed to match.
+    """
+    reported = sorted({str(entry.get('mpath')) for _, entry in entries})
+    logger.warning(
+        'spider reported %d module(s) under %s but none matched the scan root: '
+        'every entry was filtered out by mpath. Expected mpath %r, saw %s. '
+        'If the root is a symlink, register the path lmod reports.',
+        len(entries),
+        root,
+        str(root),
+        ', '.join(repr(mpath) for mpath in reported[:5]),
+    )
 
 
 def _record_from(modulefile: str, entry: dict[str, object]) -> ModuleRecord:
@@ -236,10 +280,17 @@ def _record_from(modulefile: str, entry: dict[str, object]) -> ModuleRecord:
     # layouts) but a version never does, so the last segment is the version
     # and everything before it is the name. Real cases this has to get right
     # include `rfmix/default` and `bwa/github`, where the version is a word.
-    name, _, version = full_name.rpartition('/')
+    name, separator, version = full_name.rpartition('/')
+    if not separator:
+        # A module with no version at all: `fullName` is just the name, and
+        # the partition above would make the name its own version, cataloguing
+        # `foo` as `foo/foo`. spider reports `Version` separately, so prefer
+        # what lmod says and fall back to the bare name.
+        name = full_name
+        version = str(entry.get('Version') or full_name)
     description = entry.get('Description')
     return ModuleRecord(
-        name=name or full_name,
+        name=name,
         version=version,
         full_name=full_name,
         modulefile=modulefile,

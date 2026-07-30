@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -201,6 +202,51 @@ class TestRealLmodRuntimeListModules:
         )
 
         assert RealLmodRuntime().list_modules(ROOT) == []
+
+    def test_should_warn_when_the_root_filter_rejects_every_module_spider_found(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An empty result from a non-empty index is a wipe, not a scan.
+
+        The `mpath` filter is an exact string comparison against a path an
+        operator typed into the admin screen. If lmod reports the path in any
+        other form — the most plausible being a resolved symlink — every
+        module is rejected, `scan_module_root` returns nothing, and the
+        server's `_remove_absent` deletes the root's entire catalogue while
+        the collector prints `snapshot accepted`.
+
+        The filter is right; the silence is not. Naming a rejected `mpath`
+        beside the root turns an unexplained wipe into one line that says
+        exactly which two strings failed to match.
+        """
+        spider = {
+            'R': {
+                '/software/modules/common/R/4.4.1.lua': {
+                    'fullName': 'R/4.4.1',
+                    'Version': '4.4.1',
+                    # What lmod reports when the registered root is a symlink.
+                    'mpath': '/idia/software/modules/common',
+                    'hidden': False,
+                }
+            }
+        }
+        monkeypatch.setattr(
+            subprocess, 'run', Mock(return_value=_completed(stdout=json.dumps(spider)))
+        )
+
+        assert RealLmodRuntime().list_modules(ROOT) == []
+        assert '/idia/software/modules/common' in caplog.text
+        assert str(ROOT) in caplog.text
+
+    def test_should_stay_quiet_when_the_root_genuinely_holds_no_modules(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # An empty root is not a mismatch, and warning about it would train
+        # whoever reads these logs to ignore the warning that matters.
+        monkeypatch.setattr(subprocess, 'run', Mock(return_value=_completed(stdout='{}')))
+
+        assert RealLmodRuntime().list_modules(ROOT) == []
+        assert caplog.text == ''
 
     def test_should_skip_a_module_lmod_marks_hidden(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spider = {
@@ -413,6 +459,89 @@ class TestAgainstRealLmod:
         assert version.prefix == '/software/demo/1.0'
 
 
+class TestDecodingUnderAnAsciiLocale:
+    """`module show` output must be decoded as UTF-8, not as the machine's locale.
+
+    `subprocess.run(text=True)` with no `encoding=` decodes using
+    `locale.getencoding()` and `errors='strict'`. Under `LANG=C` that is
+    ASCII, so a single accented character anywhere in a modulefile — a
+    `whatis()` naming an author, a help block — raises `UnicodeDecodeError`
+    from *inside* `subprocess.run`. `_run` catches only `TimeoutExpired` and
+    `_scan_module` only `LmodQueryError`, so it would escape `scan_module_root`
+    and cost the whole root rather than one module.
+
+    See `conftest.c_locale_python` for why this has to be a subprocess.
+    """
+
+    @pytest.fixture
+    def fake_lmod(self, tmp_path: Path) -> Path:
+        """A stand-in for the lmod binary that emits bytes lmod could emit.
+
+        `\\303\\251` and `\\303\\274` are UTF-8 `é` and `ü`; `\\377` is a lone
+        `0xff`, which is not valid UTF-8 in any position. The first two prove
+        the codec is UTF-8 rather than the locale's, the third proves
+        `errors='replace'` — a modulefile may hold bytes in no encoding at
+        all, and one of those must not be fatal either.
+        """
+        script = tmp_path / 'lmod'
+        script.write_text(
+            '#!/bin/sh\n'
+            'printf \'whatis("Description: caf\\303\\251 by M\\303\\274ller \\377")\\n\' >&2\n'
+        )
+        script.chmod(0o755)
+        return script
+
+    def test_should_decode_as_utf8_when_the_locale_is_ascii(
+        self, fake_lmod: Path, c_locale_python: Callable[[str], str]
+    ) -> None:
+        output = c_locale_python(
+            'import os\n'
+            'from pathlib import Path\n'
+            'from ilifu_collector.lmod import RealLmodRuntime\n'
+            f'os.environ["LMOD_CMD"] = {str(fake_lmod)!r}\n'
+            f'os.environ["LMOD_DIR"] = {str(fake_lmod.parent)!r}\n'
+            f'print(RealLmodRuntime().show(Path({str(fake_lmod.parent)!r}), "demo/1.0"))\n'
+        )
+
+        assert 'café' in output
+        assert 'Müller' in output
+
+    def test_should_read_a_utf8_man_page_when_the_locale_is_ascii(
+        self, tmp_path: Path, c_locale_python: Callable[[str], str]
+    ) -> None:
+        """The same fault in `modules.py`, where it is worse than an abort.
+
+        A man page decoded through the ASCII codec is stored *successfully*
+        with every non-ASCII byte replaced. Ingest never re-reads the file, so
+        the mojibake is permanent until someone notices and forces a rescan —
+        a corrupted page rather than a loud failure.
+        """
+        man_dir = tmp_path / 'share' / 'man' / 'man1'
+        man_dir.mkdir(parents=True)
+        (man_dir / 'demo.1').write_bytes('.TH DEMO 1\n.SH NAME\ndemo \\- café by Müller\n'.encode())
+
+        output = c_locale_python(
+            'from pathlib import Path\n'
+            'from ilifu_collector.lmod import FakeLmodRuntime, ModuleRecord\n'
+            'from ilifu_collector.modules import scan_module_root\n'
+            f'root = Path({str(tmp_path / "modules")!r})\n'
+            'root.mkdir(exist_ok=True)\n'
+            'record = ModuleRecord(\n'
+            '    name="demo", version="1.0", full_name="demo/1.0",\n'
+            '    modulefile=str(root / "demo" / "1.0.lua"),\n'
+            ')\n'
+            'runtime = FakeLmodRuntime(\n'
+            '    records={str(root): [record]},\n'
+            '    shown={"demo/1.0": '
+            f'\'prepend_path("MANPATH","{man_dir.parent}")\'}},\n'
+            ')\n'
+            'packages = scan_module_root(root, runtime)\n'
+            'print(packages[0].versions[0].manpages[0].roff)\n'
+        )
+
+        assert 'café by Müller' in output
+
+
 class TestFakeLmodRuntime:
     def test_should_raise_the_same_error_as_the_real_one_when_a_module_is_unknown(self) -> None:
         # The double's failure shape has to match, or `modules.py`'s
@@ -422,3 +551,64 @@ class TestFakeLmodRuntime:
 
         with pytest.raises(LmodQueryError):
             runtime.show(ROOT, 'R/4.4.1')
+
+
+class TestVersionlessModules:
+    """A module whose `fullName` carries no version at all.
+
+    `rpartition('/')` on a name with no slash puts the whole name in the
+    *version* half, so `foo` would be catalogued as `foo/foo` — a version
+    number that is the software's own name. spider reports `Version`
+    separately, which is the only thing that actually knows.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _lmod_on_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Without this the test asserts one thing on a machine that has lmod
+        # and another in a CI container: `list_modules` calls `find_lmod()`
+        # before it ever reaches the parsing under test.
+        monkeypatch.setenv('LMOD_CMD', '/opt/lmod/libexec/lmod')
+        monkeypatch.setenv('LMOD_DIR', '/opt/lmod/libexec')
+
+    def test_should_take_the_version_spider_reports_when_the_name_has_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spider = {
+            'standalone': {
+                '/software/modules/common/standalone.lua': {
+                    'fullName': 'standalone',
+                    'Version': '2.1',
+                    'mpath': str(ROOT),
+                    'hidden': False,
+                }
+            }
+        }
+        monkeypatch.setattr(
+            subprocess, 'run', Mock(return_value=_completed(stdout=json.dumps(spider)))
+        )
+
+        records = RealLmodRuntime().list_modules(ROOT)
+
+        assert [(record.name, record.version) for record in records] == [('standalone', '2.1')]
+
+    def test_should_fall_back_to_the_name_when_spider_reports_no_version_either(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spider = {
+            'standalone': {
+                '/software/modules/common/standalone.lua': {
+                    'fullName': 'standalone',
+                    'mpath': str(ROOT),
+                    'hidden': False,
+                }
+            }
+        }
+        monkeypatch.setattr(
+            subprocess, 'run', Mock(return_value=_completed(stdout=json.dumps(spider)))
+        )
+
+        records = RealLmodRuntime().list_modules(ROOT)
+
+        assert [(record.name, record.version) for record in records] == [
+            ('standalone', 'standalone')
+        ]

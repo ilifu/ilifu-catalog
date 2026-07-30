@@ -319,3 +319,100 @@ class TestAbsentAndUnreadableTrees:
             locked.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
         assert [lib.name for lib in libraries] == ['dplyr']
+
+
+class TestDecodingUnderAnAsciiLocale:
+    """Metadata is decoded as UTF-8, not through the machine's locale.
+
+    `errors='replace'` alone hides this rather than fixing it: text mode
+    defaults to `locale.getencoding()`, so under `LANG=C` a non-ASCII byte is
+    *successfully* replaced with U+FFFD and the library is stored under a
+    mangled name. Nothing ever corrects it, because the mangling is stable —
+    every rescan reads the same bytes through the same wrong codec, so the
+    diff sees no change and writes no event.
+
+    See `conftest.c_locale_python` for why this cannot be tested in-process.
+    """
+
+    def test_should_read_metadata_as_utf8_when_the_locale_is_ascii(
+        self, tmp_path: Path, c_locale_python: Callable[[str], str]
+    ) -> None:
+        # A real case: several CRAN packages carry an accented author name,
+        # and `Encoding: UTF-8` is a declared DESCRIPTION field.
+        _r_library(tmp_path, 'café', 'Package: café\nVersion: 1.0.0\nEncoding: UTF-8\n')
+
+        output = c_locale_python(
+            'from pathlib import Path\n'
+            'from ilifu_collector.libraries import scan_libraries\n'
+            f'for library in scan_libraries(Path({str(tmp_path)!r})):\n'
+            '    print(library.name, library.version)\n'
+        )
+
+        assert output.strip() == 'café 1.0.0'
+
+
+class TestInstallLayoutsBeyondLibSlashLibrary:
+    """`lib/R/library` and `lib/python*/site-packages` are not the only trees.
+
+    Both omissions cost libraries silently — the scan succeeds and simply
+    reports fewer — which is the failure mode this package exists to avoid.
+
+    - **`lib64`** is where the RHEL family, the usual HPC base, installs both
+      Python and R on a 64-bit host.
+    - **`site-library`** is R's `.Library.site`, and on a managed R install it
+      is where every CRAN package lands. `library` alone is R's *bundled* set
+      of about 30 — so a prefix using `site-library` reports those and none of
+      the hundreds someone actually searches for.
+    """
+
+    def test_should_read_an_r_library_from_site_library(self, tmp_path: Path) -> None:
+        _write(tmp_path / 'lib' / 'R' / 'site-library' / 'dplyr' / 'DESCRIPTION', DPLYR_DESCRIPTION)
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [(lib.ecosystem, lib.name) for lib in libraries] == [(ECOSYSTEM_R, 'dplyr')]
+
+    def test_should_read_an_r_library_from_lib64(self, tmp_path: Path) -> None:
+        _write(tmp_path / 'lib64' / 'R' / 'library' / 'dplyr' / 'DESCRIPTION', DPLYR_DESCRIPTION)
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [(lib.ecosystem, lib.name) for lib in libraries] == [(ECOSYSTEM_R, 'dplyr')]
+
+    def test_should_read_a_python_distribution_from_lib64(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path
+            / 'lib64'
+            / 'python3.13'
+            / 'site-packages'
+            / 'aiohttp-3.13.2.dist-info'
+            / 'METADATA',
+            AIOHTTP_METADATA,
+        )
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [(lib.ecosystem, lib.name) for lib in libraries] == [(ECOSYSTEM_PYTHON, 'aiohttp')]
+
+    def test_should_prefer_site_library_over_the_bundled_library_for_the_same_name(
+        self, tmp_path: Path
+    ) -> None:
+        """R's own search order, not an arbitrary tie-break.
+
+        `.Library.site` precedes `.Library` on `.libPaths()`, so when both
+        trees carry a package it is site-library's copy that `library(dplyr)`
+        actually loads. Reporting the bundled version instead would state a
+        version number nobody on the cluster is running.
+        """
+        _write(
+            tmp_path / 'lib' / 'R' / 'library' / 'dplyr' / 'DESCRIPTION',
+            'Package: dplyr\nVersion: 1.0.0\n',
+        )
+        _write(
+            tmp_path / 'lib' / 'R' / 'site-library' / 'dplyr' / 'DESCRIPTION',
+            'Package: dplyr\nVersion: 1.1.4\n',
+        )
+
+        libraries = scan_libraries(tmp_path)
+
+        assert [(lib.name, lib.version) for lib in libraries] == [('dplyr', '1.1.4')]
