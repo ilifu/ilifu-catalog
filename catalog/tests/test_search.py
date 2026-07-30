@@ -819,3 +819,100 @@ def test_should_respect_the_limit_parameter() -> None:
     matches = check_name_exists('sametool', limit=3)
 
     assert len(matches) == 3
+
+
+class TestCollapsingLibraryHits:
+    """One row per library, not one per version that installs it.
+
+    A library hit is joined to the version whose prefix holds it, and on the
+    real cluster 19 python versions each install `numpy`. Uncollapsed, a
+    search for a common library returns 19 rows that read identically, all
+    sharing one rank, sorted adjacently — so they fill the result list and
+    push out the package hits that answer the question better. The facet
+    counts inherit the same multiplier and report thousands for an ordinary
+    query.
+
+    Binaries have the same shape, but ~10 per version rather than ~2000, so
+    the same structure that is a wart there is a broken result list here.
+    """
+
+    def test_should_return_one_hit_when_many_versions_install_the_same_library(self) -> None:
+        domain = _make_domain()
+        package = _make_package(domain, name='python', slug='python')
+        scan_root = _make_scan_root()
+        for version_number in ('3.11.9', '3.12.4', '3.13.2'):
+            version = _make_module_version(package, scan_root, version=version_number)
+            _make_library(version, name='numpy', library_version='2.2.6')
+
+        result = search('numpy')
+
+        library_hits = [hit for hit in result.hits if isinstance(hit, LibraryHit)]
+        assert len(library_hits) == 1
+
+    def test_should_name_the_newest_version_that_installs_the_library(self) -> None:
+        """Which of the duplicates survives is the answer the user acts on.
+
+        The row says `in python/X` and someone types `module load python/X`.
+        Naming an older version because it happened to sort first in the
+        collapse would send them to an install they have no reason to prefer.
+        """
+        domain = _make_domain()
+        package = _make_package(domain, name='python', slug='python')
+        scan_root = _make_scan_root()
+        # Created oldest-last so insertion order cannot be what makes this pass.
+        for version_number in ('3.13.2', '3.9.1', '3.12.4'):
+            version = _make_module_version(package, scan_root, version=version_number)
+            _make_library(version, name='numpy', library_version='2.2.6')
+
+        result = search('numpy')
+
+        library_hits = [hit for hit in result.hits if isinstance(hit, LibraryHit)]
+        assert [hit.version for hit in library_hits] == ['3.13.2']
+
+    def test_should_keep_both_when_the_same_name_exists_in_two_ecosystems(self) -> None:
+        # The collapse key is `(ecosystem, name)`, not `name`: an R library
+        # and a Python distribution sharing a name are different software,
+        # and answering with one of them would be wrong half the time.
+        domain = _make_domain()
+        package = _make_package(domain, name='python', slug='python')
+        version = _make_module_version(package, _make_scan_root(), version='3.13.2')
+        _make_library(version, name='arrow', library_version='1.3.0')
+        _make_library(version, name='arrow', ecosystem=LibraryEcosystem.R, library_version='14.0.0')
+
+        result = search('arrow')
+
+        library_hits = [hit for hit in result.hits if isinstance(hit, LibraryHit)]
+        assert {hit.ecosystem for hit in library_hits} == {
+            LibraryEcosystem.PYTHON,
+            LibraryEcosystem.R,
+        }
+
+    def test_should_keep_both_when_two_packages_install_the_same_library(self) -> None:
+        # `numpy` in `python` and `numpy` in `python-ml` are two different
+        # answers to "where do I get numpy", and collapsing across packages
+        # would hide one of them.
+        domain = _make_domain()
+        scan_root = _make_scan_root()
+        for package_name in ('python', 'python-ml'):
+            package = _make_package(domain, name=package_name, slug=package_name)
+            version = _make_module_version(package, scan_root, version='3.13.2')
+            _make_library(version, name='numpy', library_version='2.2.6')
+
+        result = search('numpy')
+
+        library_hits = [hit for hit in result.hits if isinstance(hit, LibraryHit)]
+        assert {hit.package_name for hit in library_hits} == {'python', 'python-ml'}
+
+    def test_should_count_a_library_once_in_the_facets_however_many_versions_hold_it(self) -> None:
+        domain = _make_domain()
+        package = _make_package(domain, name='python', slug='python')
+        scan_root = _make_scan_root()
+        for version_number in ('3.11.9', '3.12.4', '3.13.2'):
+            version = _make_module_version(package, scan_root, version=version_number)
+            _make_library(version, name='numpy', library_version='2.2.6')
+
+        result = search('numpy', with_facets=True)
+
+        assert result.facets is not None
+        # One library, and the package `python` does not match the query.
+        assert result.facets.all_sources == 1

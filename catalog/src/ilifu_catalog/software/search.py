@@ -448,9 +448,44 @@ def _matching_libraries(
             source=library.version.package.source,
             rank=library.rank,
         )
-        # See the identical slice in `_matching_packages`.
-        for library in queryset.order_by('-rank', 'name')[:limit]
+        # See the identical slice in `_matching_packages`. The `.filter()` is
+        # applied here rather than inside the helper so the queryset keeps the
+        # `rank` annotation django-stubs cannot carry through a declared
+        # `QuerySet[Library]` return type — the same limitation
+        # `_annotate_package_has_man` documents.
+        for library in queryset.filter(
+            pk__in=_newest_library_per_package(queryset).values('pk')
+        ).order_by('-rank', 'name')[:limit]
     ]
+
+
+def _newest_library_per_package(queryset: QuerySet[Library]) -> QuerySet[Library]:
+    """One row per `(package, ecosystem, name)`, keeping the newest version.
+
+    A library row exists per *version*, and 19 python versions each install
+    `numpy`. Left uncollapsed a common library returns 19 rows that read
+    identically and share one rank, so they sort adjacently, fill `limit`,
+    and push out the package hits that answer the question better.
+
+    The key is deliberately not `(ecosystem, name)` alone. `numpy` in
+    `python` and `numpy` in `python-ml` are two different answers to "where
+    do I get numpy", and collapsing across packages would hide one of them —
+    whereas `numpy` in nineteen *versions* of `python` is one answer repeated.
+    Ecosystem is in the key for the same reason: an R library and a Python
+    distribution sharing a name are different software.
+
+    Newest wins because the row is an instruction. It says `in python/3.13.2`
+    and someone types `module load python/3.13.2`; naming whichever version
+    happened to sort first would send them to an install they have no reason
+    to prefer.
+
+    Consumed as a `pk__in` subquery rather than applied directly because
+    Postgres requires `DISTINCT ON` to match the leading `ORDER BY`, and the
+    outer list has to be ordered by rank instead.
+    """
+    return queryset.order_by(
+        'version__package_id', 'ecosystem', 'name', '-version__sort_key'
+    ).distinct('version__package_id', 'ecosystem', 'name')
 
 
 # -- facets -------------------------------------------------------------------
@@ -490,7 +525,15 @@ def _facet_counts(
         queryset = libraries
         if filter_source is not None:
             queryset = queryset.filter(version__package__source=filter_source)
-        return queryset.count()
+        # Counted the way `_matching_libraries` collapses, or the facet
+        # promises rows the list will not produce — nineteen python versions
+        # holding `numpy` would report nineteen results and show one.
+        return (
+            queryset.order_by()
+            .values('version__package_id', 'ecosystem', 'name')
+            .distinct()
+            .count()
+        )
 
     def total(*, filter_source: str | None, filter_has_man: bool) -> int:
         return (
