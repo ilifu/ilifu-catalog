@@ -9,6 +9,83 @@
   from a shell, not a second implementation of it.
 {% endcomment %}
 <div id="admin-rules" class="admin-rules">
+  {% comment %}
+    DOMAINS — the groupings the rules below sort packages into.
+
+    In this panel rather than one of its own, and inside the same swap target,
+    because adding or removing a domain changes what the add-rule form's
+    domain select offers. One target means the two tables cannot disagree
+    about what exists — the same argument `_roots_section.html` makes for its
+    own two tables.
+
+    A domain's slug is set once, from its name, and never edited: `?domain=`
+    is URL state, and `views_catalog._resolve_domain_slug` silently drops an
+    unknown slug, so a rename would quietly break every shared catalog link.
+    Renaming the display name is therefore safe even for Uncategorised —
+    only its removal is refused.
+  {% endcomment %}
+  <div class="admin-rootgroup__head">
+    <span class="u-label">Domains</span>
+    <span class="admin-rootgroup__explain">the order number positions a domain in the catalogue; the slug in URLs is set from the name and never changes</span>
+  </div>
+  {% if domain_error %}<p class="admin-error">{{ domain_error }}</p>{% endif %}
+  {% if domain_summary %}<p class="admin-rules__summary">{{ domain_summary }}</p>{% endif %}
+  <div class="admin-table">
+    <div class="admin-domain admin-domain--head">
+      <span>name</span>
+      <span>order</span>
+      <span>packages</span>
+      {# the fourth and fifth columns hold each row's `save` and `remove` controls #}
+    </div>
+    {% for domain in domains %}
+      <div class="admin-domain" data-domain-row="{{ domain.slug }}">
+        <form class="admin-domain__edit"
+              hx-post="{% url 'admin_domain_update' domain.id %}"
+              hx-target="#admin-rules"
+              hx-swap="outerHTML">
+          <input class="admin-input"
+                 type="text"
+                 name="name"
+                 value="{{ domain.name }}"
+                 aria-label="domain name">
+          <input class="admin-input admin-domain__order"
+                 type="number"
+                 name="display_order"
+                 value="{{ domain.display_order }}"
+                 min="0"
+                 aria-label="display order">
+          <span class="admin-domain__count">{{ domain.package_count }}</span>
+          <button class="admin-domain__save" type="submit">save</button>
+        </form>
+        {% if domain.deletable %}
+          <form hx-post="{% url 'admin_domain_delete' domain.id %}"
+                hx-target="#admin-rules"
+                hx-swap="outerHTML">
+            <button class="admin-rule__remove" type="submit">remove</button>
+          </form>
+        {% else %}
+          <span class="admin-domain__protected">kept</span>
+        {% endif %}
+      </div>
+    {% endfor %}
+    <form class="admin-domain admin-domain--add"
+          hx-post="{% url 'admin_domain_create' %}"
+          hx-target="#admin-rules"
+          hx-swap="outerHTML">
+      <input class="admin-input"
+             type="text"
+             name="name"
+             placeholder="new domain name"
+             aria-label="new domain name">
+      <input class="admin-input admin-domain__order"
+             type="number"
+             name="display_order"
+             value="0"
+             min="0"
+             aria-label="display order">
+      <button class="btn btn--outline-accent admin-btn" type="submit">add domain</button>
+    </form>
+  </div>
   <div class="admin-rootgroup__head">
     <span class="u-label">Category mapping rules</span>
     <span class="admin-rootgroup__explain">lowest priority number wins; the first matching rule takes the package</span>

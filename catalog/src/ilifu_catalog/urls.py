@@ -15,6 +15,9 @@ from ilifu_catalog.software.api import api
 from ilifu_catalog.software.views_admin import (
     admin_category_rule_delete,
     admin_category_rules,
+    admin_domain_create,
+    admin_domain_delete,
+    admin_domain_update,
     admin_recategorise,
     admin_request_update,
     admin_rescan,
@@ -94,6 +97,15 @@ urlpatterns: list[URLPattern | URLResolver] = [
         name='admin_category_rule_delete',
     ),
     path('admin/recategorise', admin_recategorise, name='admin_recategorise'),
+    # Domains — the other half of the Category mapping panel. Until these
+    # existed a Domain could only be created by a data migration.
+    path('admin/domains', admin_domain_create, name='admin_domain_create'),
+    path('admin/domains/<int:domain_id>', admin_domain_update, name='admin_domain_update'),
+    path(
+        'admin/domains/<int:domain_id>/delete',
+        admin_domain_delete,
+        name='admin_domain_delete',
+    ),
 ]
 
 

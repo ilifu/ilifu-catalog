@@ -88,12 +88,14 @@ from urllib.parse import urlencode
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, transaction
+from django.db.models import Count, Q
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.text import slugify
 from django.utils.timesince import timesince
 from django.views.decorators.http import require_POST
 
@@ -263,6 +265,23 @@ class RuleRow:
     priority: int
 
 
+@dataclass(frozen=True)
+class DomainRow:
+    """One row of the Domains table above the mapping rules.
+
+    `deletable` decides whether the row renders a remove control. It is a
+    marker, not the gate — `admin_domain_delete` refuses `Uncategorised`
+    independently, whatever reaches the template.
+    """
+
+    id: int
+    slug: str
+    name: str
+    display_order: int
+    package_count: int
+    deletable: bool
+
+
 # --------------------------------------------------------------------------
 # routes
 # --------------------------------------------------------------------------
@@ -408,6 +427,135 @@ def admin_category_rule_delete(request: HttpRequest, rule_id: int) -> HttpRespon
     if not is_htmx(request):
         return _redirect_to_screen(error='', rules_open=True)
     return render(request, _TEMPLATE_RULES_RESPONSE, {**_rules_context(), **_mapping_context()})
+
+
+@admin_required
+@require_POST
+def admin_domain_create(request: HttpRequest) -> HttpResponse:
+    """Add a `Domain`.
+
+    Until this existed a domain could only be created by a data migration:
+    `0003_seed_default_domains` seeds the design's six and nothing else in the
+    codebase creates one, with `django.contrib.admin` installed but never
+    mounted. So the screen could say which names land in Bioinformatics but not
+    that Bioinformatics exists.
+    """
+    name = request.POST.get('name', '').strip()
+    error = _validate_domain_name(name)
+    if not error:
+        Domain.objects.create(
+            name=name,
+            slug=slugify(name),
+            display_order=_as_int(request.POST.get('display_order', '')),
+        )
+    return _respond_domains(request, error=error)
+
+
+@admin_required
+@require_POST
+def admin_domain_update(request: HttpRequest, domain_id: int) -> HttpResponse:
+    """Rename a domain, or move it in the display order.
+
+    The slug is deliberately not editable. `?domain=<slug>` is URL state that
+    `HX-Push-Url` publishes, and `views_catalog._resolve_domain_slug` silently
+    drops a slug that no longer exists — so renaming one would quietly degrade
+    every shared or bookmarked catalog link into "nothing selected", with
+    nothing anywhere saying why.
+
+    That is also what makes renaming `Uncategorised` safe: `ingest.py`,
+    `recategorise.py` and `views_public.py` all find it by slug, so only its
+    deletion needs protecting.
+    """
+    domain = Domain.objects.filter(pk=domain_id).first()
+    if domain is None:
+        return _respond_domains(request, error='')
+
+    name = request.POST.get('name', '').strip()
+    error = _validate_domain_name(name, exclude_id=domain.pk, exclude_slug=domain.slug)
+    if not error:
+        domain.name = name
+        domain.display_order = _as_int(request.POST.get('display_order', ''))
+        domain.save(update_fields=['name', 'display_order'])
+    return _respond_domains(request, error=error)
+
+
+@admin_required
+@require_POST
+def admin_domain_delete(request: HttpRequest, domain_id: int) -> HttpResponse:
+    """Remove a domain, moving any packages it holds to `Uncategorised`.
+
+    Reassigning first is what avoids `Package.domain`'s `PROTECT` entirely,
+    rather than reporting it as an error the admin then has to work around by
+    hand one package at a time. The triage bucket is where they belong in the
+    meantime, and the catalog screen's `categorise as` control is how they get
+    re-homed.
+
+    The domain's `CategoryRule` rows go with it — `CategoryRule.domain` is
+    `CASCADE`, and a rule pointing at a domain that no longer exists would mean
+    nothing. It does mean a delete-then-recreate is not a round trip, so the
+    summary line says what went.
+    """
+    domain = Domain.objects.filter(pk=domain_id).first()
+    if domain is None:
+        return _respond_domains(request, error='')
+    if domain.slug == UNCATEGORISED_DOMAIN_SLUG:
+        # Refused here rather than merely by omitting the button: three modules
+        # look this row up by literal slug, so losing it turns the next scan
+        # into a DoesNotExist and nothing outside the seed migration puts it
+        # back.
+        return _respond_domains(request, error=f'{domain.name} cannot be removed.')
+
+    with transaction.atomic():
+        moved = Package.objects.filter(domain=domain).update(
+            domain=Domain.objects.get(slug=UNCATEGORISED_DOMAIN_SLUG)
+        )
+        name = domain.name
+        domain.delete()
+
+    noun = 'package' if moved == 1 else 'packages'
+    return _respond_domains(
+        request, error='', summary=f'removed {name}; {moved} {noun} moved to Uncategorised'
+    )
+
+
+def _validate_domain_name(name: str, *, exclude_id: int = 0, exclude_slug: str = '') -> str:
+    """Return an error message for `name`, or '' when it is usable.
+
+    `exclude_slug` keeps a rename from colliding with the domain's own slug —
+    the slug never changes, so re-saving a domain under a new name must not be
+    refused by the row it already owns.
+    """
+    if not name:
+        return 'A domain needs a name.'
+    slug = slugify(name)
+    if not slug:
+        # `slugify('C++')` is 'c', but `slugify('数学')` is '' — and a blank
+        # slug cannot be used as URL state.
+        return f'{name} cannot be used as a URL slug.'
+    clashes = Domain.objects.filter(Q(name=name) | Q(slug=slug)).exclude(pk=exclude_id)
+    if exclude_slug:
+        clashes = clashes.exclude(slug=exclude_slug)
+    if clashes.exists():
+        return f'{name} already exists.'
+    return ''
+
+
+def _respond_domains(request: HttpRequest, *, error: str, summary: str = '') -> HttpResponse:
+    """Re-render the mapping panel, plus the sidebar card out of band.
+
+    The whole panel, not just the domains table: adding or removing a domain
+    changes what the add-rule form's domain select offers, and a delete moves
+    packages into `Uncategorised`, which moves the count the card reports. One
+    swap target is what stops the two tables disagreeing about what exists —
+    the same argument `_roots_section.html` makes for its own two tables.
+    """
+    if not is_htmx(request):
+        return _redirect_to_screen(error=error, rules_open=True)
+    context = {
+        **_rules_context(domain_error=error, domain_summary=summary),
+        **_mapping_context(),
+    }
+    return render(request, _TEMPLATE_RULES_RESPONSE, context)
 
 
 @admin_required
@@ -735,7 +883,9 @@ def _mapping_context() -> dict[str, object]:
     return {'uncategorised_label': f'{uncategorised:,} {noun} uncategorised.'}
 
 
-def _rules_context(*, error: str = '') -> dict[str, object]:
+def _rules_context(
+    *, error: str = '', domain_error: str = '', domain_summary: str = ''
+) -> dict[str, object]:
     rules = CategoryRule.objects.select_related('domain').order_by('priority', 'pattern')
     return {
         'rules': tuple(
@@ -752,6 +902,37 @@ def _rules_context(*, error: str = '') -> dict[str, object]:
         'rule_domains': tuple(Domain.objects.all()),
         'rule_error': error,
         'recategorise_summary': '',
+        **_domains_context(error=domain_error, summary=domain_summary),
+    }
+
+
+def _domains_context(*, error: str = '', summary: str = '') -> dict[str, object]:
+    """The Domains table. One annotated query, whatever the row count.
+
+    `order_by` is explicit and load-bearing: adding an aggregate makes this a
+    GROUP BY query, and Django ignores `Meta.ordering` on those — the SQL comes
+    back with no ORDER BY at all, so the table renders in whatever order
+    Postgres happens to return. `Domain.Meta.ordering` is repeated here rather
+    than relied upon, and `display_order` is the column the admin edits, so a
+    table that ignored it would make that control look broken.
+    """
+    domains = Domain.objects.annotate(package_count=Count('packages')).order_by(
+        'display_order', 'name'
+    )
+    return {
+        'domains': tuple(
+            DomainRow(
+                id=domain.pk,
+                slug=domain.slug,
+                name=domain.name,
+                display_order=domain.display_order,
+                package_count=domain.package_count,
+                deletable=domain.slug != UNCATEGORISED_DOMAIN_SLUG,
+            )
+            for domain in domains
+        ),
+        'domain_error': error,
+        'domain_summary': summary,
     }
 
 

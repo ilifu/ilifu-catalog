@@ -513,6 +513,71 @@
   color: var(--accent);
 }
 
+/* ---- Category mapping: the Domains table ------------------------------
+ * Sits above the mapping rules in the same panel. Two grids rather than one:
+ * the row's editable fields are a `<form>` (so `save` posts name and order
+ * together), and `remove` has to be a second, separate form — nested forms
+ * are not legal HTML. So the row is a 2-column grid holding the edit form's
+ * own 4-column grid, which keeps both aligned with the rules table below
+ * without either form knowing about the other.
+ * -------------------------------------------------------------------- */
+
+.admin-domain {
+  display: grid;
+  grid-template-columns: 1fr 90px;
+  gap: var(--space-11);
+  align-items: center;
+  padding: var(--space-9) var(--space-13);
+  border-bottom: var(--border-width) solid var(--line);
+  font-size: var(--fs-11-5);
+}
+
+.admin-domain__edit,
+.admin-domain--head,
+.admin-domain--add {
+  display: grid;
+  grid-template-columns: 1fr 90px 90px 70px;
+  gap: var(--space-11);
+  align-items: center;
+}
+
+.admin-domain--head {
+  background: var(--panel2);
+  font-size: var(--fs-10);
+  letter-spacing: 0.08em;
+  color: var(--dim);
+}
+
+.admin-domain--add {
+  border-bottom: 0;
+}
+
+.admin-domain__count {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-domain__save {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  cursor: pointer;
+}
+
+.admin-domain__save:hover {
+  color: var(--accent);
+}
+
+/* `Uncategorised` has no remove control: ingest.py, recategorise.py and
+   views_public.py all look that row up by literal slug. */
+.admin-domain__protected {
+  color: var(--dim);
+  font-size: var(--fs-10-5);
+}
+
 .admin-rule {
   display: grid;
   grid-template-columns: 1fr 90px 180px 70px 90px;
