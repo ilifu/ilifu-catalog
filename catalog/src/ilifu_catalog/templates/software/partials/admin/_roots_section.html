@@ -7,6 +7,22 @@
   changes the status dot on every row. One target means the two tables can
   never disagree about what is configured.
 
+  NOTE: the `explanation` strings say what registering a path *does*, which
+  is not what it looks like. Adding a row starts no scan and can start no
+  scan — the collector runs on a login node, is told its path with `--root`
+  on its own command line, and pushes. A row here authorises that push:
+  `CollectorToken.allowed_roots` points at these rows, and `api.py`'s
+  `_require_authorized` refuses any snapshot naming a path that is not one of
+  them and enabled. These explanations previously described the scan itself
+  ("scanned with `module show` — PATH / MANPATH parsed from each modulefile")
+  directly beside a text box with a `/path/to/...` placeholder, which reads
+  as "type a path here and it will be scanned" — and made unticking `enabled`
+  look like a way to stop a scan rather than a way to refuse an upload.
+
+  The path must match the collector's `--root` character for character;
+  neither side normalises. See `lmod.py`'s symlink warning for what a
+  near-miss costs.
+
   `oob` — include with `oob=True` to have htmx swap this section out of band
   as part of another response.
 {% endcomment %}
@@ -14,6 +30,6 @@
      class="admin-roots"
      {% if oob %}hx-swap-oob="true"{% endif %}>
   {% if root_error %}<p class="admin-error">{{ root_error }}</p>{% endif %}
-  {% include "software/partials/admin/_roots_table.html" with label="Module roots" explanation="scanned with `module show` — PATH / MANPATH parsed from each modulefile" rows=module_roots kind="module" placeholder="/path/to/modulefiles" %}
-  {% include "software/partials/admin/_roots_table.html" with label="Container roots" explanation="*.sif inspected for PATH binaries and man pages; skipped when the digest is unchanged" rows=container_roots kind="container" placeholder="/path/to/containers" %}
+  {% include "software/partials/admin/_roots_table.html" with label="Module roots" explanation="permits a collector run with --root &lt;path&gt; --kind module to upload; must match its path exactly. Adding a row starts no scan" rows=module_roots kind="module" placeholder="/path/to/modulefiles" %}
+  {% include "software/partials/admin/_roots_table.html" with label="Container roots" explanation="permits a collector run with --root &lt;path&gt; --kind container to upload; must match its path exactly. Adding a row starts no scan" rows=container_roots kind="container" placeholder="/path/to/containers" %}
 </div>
