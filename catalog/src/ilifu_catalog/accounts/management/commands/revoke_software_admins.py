@@ -22,9 +22,22 @@ reads the cache first and trusts what it finds there, falling back to the
 database only on a miss. Deleting the `django_session` rows alone therefore
 signs *nobody* out until the cache entries expire by themselves.
 
-Clearing the default cache also drops the cached public list, which the
-nightly Celery job regenerates and any request will rebuild. That is a
-deliberate trade: a slower first page load is worth an immediate revocation.
+Clearing the default cache is a `FLUSHDB` on the Redis database behind it, so
+it takes everything else in there with it. Two things are:
+
+- the cached public list, which the nightly Celery job regenerates and any
+  request will rebuild;
+- Celery's task results, because `CELERY_RESULT_BACKEND` is `REDIS_URL` — the
+  *same* logical database as the default cache, not merely the same server.
+  Nothing in this app ever reads one back (`api.py` fires
+  `apply_pending_snapshot.delay(...)` and discards the handle), so today this
+  costs nothing; it is recorded because it would stop being free the moment
+  anything polls an `AsyncResult`.
+
+Both are a deliberate trade: a slower first page load is worth an immediate
+revocation. What is *not* in the blast radius is the part that would hurt —
+ingest staging is `INGEST_REDIS_URL` (database 2) and the Celery broker is
+`CELERY_BROKER_URL` (database 1), so a scan already in flight survives this.
 
 ## The standing limitation
 
