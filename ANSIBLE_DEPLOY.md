@@ -275,6 +275,24 @@ uv run ilifu-collector watch --root /software/modules/common --kind module \
 `watch` is a debounced rescan on filesystem change; run it under systemd if you want it
 supervised.
 
+**`--api-base-url` must be `https://`** (or `http://localhost` for the development stack).
+The collector refuses anything else before it scans, because the request carries the bearer
+token and an entire cluster's catalogue. It also refuses a redirect rather than following
+one: `follow_redirects` is off so the `Authorization` header cannot be replayed to a
+redirect target, and a server answering 3xx used to read as success — which meant an
+`http://` URL against a site that redirects to `https://` uploaded nothing at all and only
+surfaced later as a package-count mismatch at `/complete`. Point it at the final URL.
+
+**Registering a scan root does not cause a scan.** The two are separate halves and there is
+no channel from the server to the collector: `--root` on the command line decides what is
+read, and the `ScanRoot` row plus the token's `allowed_roots` decide what the server will
+accept. The two paths must match character for character — neither side normalises, so a
+symlinked root is a live trap (lmod reports the resolved target, every module is filtered
+out, and the collector uploads an empty snapshot that `ingest._refuse_a_total_wipe` then
+declines to apply). A root must also be **enabled**: disabling one on the admin screen makes
+all three ingest endpoints answer 403, which is the supported way to pause a root without
+deleting the software it already carries.
+
 **Sizing note.** An upload is a full snapshot per root, chunked, staged in Redis with a TTL
 until the apply runs. Man page sources dominate it — a real module root carries tens of MB
 of roff before compression. `REDIS_MAXMEMORY` must therefore hold a whole staged snapshot

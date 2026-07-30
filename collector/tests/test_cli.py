@@ -130,6 +130,67 @@ class TestScanCommand:
         assert invocation.exit_code == 0
         assert 'snapshot 7 accepted' in invocation.stdout
 
+    @pytest.mark.parametrize('command', ['scan', 'watch'])
+    def test_should_refuse_a_plaintext_api_base_url_before_scanning_anything(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        """Checked with `--kind`, not after the scan, and answered in one second.
+
+        `SnapshotClient` refuses the URL on its own, but it is built only once
+        the scan has finished — so without this check the operator waits out a
+        full pass over the cluster before being told the URL was wrong from
+        the start. `scanned` proves nothing was read.
+        """
+        scanned = []
+        monkeypatch.setattr(
+            'ilifu_collector.cli.run_scan',
+            lambda *args, **kwargs: scanned.append(args) or SnapshotAccepted(snapshot_id=1),
+        )
+
+        invocation = runner.invoke(
+            app,
+            [
+                command,
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'module',
+                '--api-base-url',
+                'http://catalog.example.ac.za',
+                '--token',
+                'secret',
+            ],
+        )
+
+        assert invocation.exit_code != 0
+        assert scanned == []
+
+    def test_should_allow_a_plaintext_api_base_url_pointing_at_localhost(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The documented `docker compose up` loop is Caddy on :80."""
+        monkeypatch.setattr(
+            'ilifu_collector.cli.run_scan',
+            lambda *args, **kwargs: SnapshotAccepted(snapshot_id=7),
+        )
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'module',
+                '--api-base-url',
+                'http://localhost',
+                '--token',
+                'secret',
+            ],
+        )
+
+        assert invocation.exit_code == 0
+
     def test_should_explain_itself_when_lmod_is_not_installed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
