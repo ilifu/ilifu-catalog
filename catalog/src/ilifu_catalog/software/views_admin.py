@@ -99,9 +99,8 @@ from django.utils.text import slugify
 from django.utils.timesince import timesince
 from django.views.decorators.http import require_POST
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
 from ilifu_catalog.accounts.permissions import admin_required
-from ilifu_catalog.header import signed_in_header_context
+from ilifu_catalog.header import header_display_name, signed_in_header_context
 from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
 from ilifu_catalog.software.models import (
     UNCATEGORISED_DOMAIN_SLUG,
@@ -130,6 +129,13 @@ from ilifu_catalog.theming import theme_for_request
 #: URL name of this screen. Every redirect out of a POST resolves it rather
 #: than repeating the path.
 ADMIN_SCAN_ROUTE: Final[str] = 'admin_scan'
+
+#: The environment variable that decides who sees this screen, named in the
+#: title row so an admin can tell where their own access comes from. The
+#: handoff spec puts "keycloak group: <name>" in that slot; admin no longer
+#: comes from a group claim — the realm sends none — so the spec's copy would
+#: be false, and pointing at SSO would send an operator to the wrong system.
+ADMIN_ALLOW_LIST_VAR: Final[str] = 'ILIFU_ADMIN_EMAILS'
 
 #: How recently a snapshot must have landed for the watcher to count as
 #: delivering. Longer than any plausible collector schedule (`watch` rescans
@@ -296,7 +302,12 @@ def admin_scan(request: HttpRequest) -> HttpResponse:
     roots = _all_roots()
     context: dict[str, object] = {
         'theme': theme_for_request(request),
-        'admin_group_name': ADMIN_GROUP_NAME,
+        # Names the environment variable, not the `auth.Group` it writes and
+        # not the addresses in it. An admin reading this screen needs to know
+        # *where* their own access comes from — the answer is now "a deploy",
+        # not "ask SSO" — and listing the addresses would put the one thing
+        # this app deliberately never stores onto a rendered page.
+        'admin_allow_list_var': ADMIN_ALLOW_LIST_VAR,
         'rules_open': rules_open,
         **_header_context(request),
         **_roots_context(error=request.GET.get(ERROR_PARAM, ''), roots=roots),
@@ -1027,13 +1038,16 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
     left out because this screen's audience is staff configuring the
     scanner, and `software` links back to the catalogue itself.
     """
-    username = request.user.get_username()
+    display_name = header_display_name(request)
     return {
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'catalogue', 'url': reverse('software_list')},
             {'label': 'docs', 'url': DOCS_URL},
         ],
-        'header_user': {'initials': _initials(username), 'username': username},
+        'header_user': {
+            'initials': _initials(display_name),
+            'username': display_name,
+        },
         **signed_in_header_context(request),
     }

@@ -23,21 +23,24 @@ Three layers, each exercising a different part of the boundary:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, SuspiciousOperation
+from django.db import IntegrityError
 from django.test import Client, RequestFactory, override_settings
 from django.urls import reverse
 from django.views import View
 
 from ilifu_catalog.accounts.backends import IlifuOIDCAuthenticationBackend
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
-from ilifu_catalog.accounts.models import Theme, UserProfile
+from ilifu_catalog.accounts.claims import resolve_identity, username_candidates
+from ilifu_catalog.accounts.models import OIDCIdentity, Theme, UserProfile
 from ilifu_catalog.accounts.permissions import (
+    ADMIN_GROUP_NAME,
     AdminRequiredMixin,
     admin_required,
     user_is_software_admin,
@@ -74,8 +77,26 @@ def _plain_user() -> Any:
     return get_user_model().objects.create_user(username='a-plain-user')
 
 
-class TestBackend:
-    """`IlifuOIDCAuthenticationBackend`, called directly with fabricated claims."""
+#: Claims shaped like the ilifu realm's, for a fictional user.
+def _claims(**overrides: Any) -> dict[str, Any]:
+    base = {
+        'sub': 'sub-riya',
+        'email_verified': True,
+        'name': 'Riya Patel',
+        'preferred_username': 'riya',
+        'given_name': 'Riya',
+        'family_name': 'Patel',
+        'email': 'riya@example.ac.za',
+    }
+    merged = {**base, **overrides}
+    return {key: value for key, value in merged.items() if value is not None}
+
+
+ADMIN_ALLOW_LIST = ['riya@example.ac.za']
+
+
+class TestBackendIdentity:
+    """Who a login resolves to, and what is stored about them."""
 
     @staticmethod
     def _backend() -> IlifuOIDCAuthenticationBackend:
@@ -87,73 +108,283 @@ class TestBackend:
     def test_should_accept_claims_that_have_a_subject(self) -> None:
         assert self._backend().verify_claims({'sub': 'user-1'}) is True
 
-    def test_should_create_a_new_user_keyed_on_the_subject_claim(self) -> None:
+    def test_should_accept_claims_with_a_subject_but_no_email(self) -> None:
+        """A user without an email must still be able to sign in, as a non-admin.
+
+        mozilla's own `verify_claims` refuses this whenever `email` is in
+        `OIDC_RP_SCOPES`, which it is — so this asserts the override is still
+        in place, not merely that the code happens to work.
+        """
+        assert self._backend().verify_claims({'sub': 'user-1'}) is True
+
+    def test_should_name_the_username_from_preferred_username(self) -> None:
+        user = self._backend().create_user(_claims())
+
+        assert user.username == 'riya'
+
+    def test_should_split_the_name_across_first_and_last_name(self) -> None:
+        user = self._backend().create_user(_claims())
+
+        assert (user.first_name, user.last_name) == ('Riya', 'Patel')
+        assert user.get_full_name() == 'Riya Patel'
+
+    def test_should_store_the_subject_in_its_own_identity_row(self) -> None:
+        user = self._backend().create_user(_claims())
+
+        assert OIDCIdentity.objects.get(user=user).subject == 'sub-riya'
+
+    def test_should_give_the_new_user_a_theme_profile(self) -> None:
+        """The `post_save` receiver runs inside `create_user`'s transaction."""
+        user = self._backend().create_user(_claims())
+
+        assert user.profile.theme == Theme.DARK
+
+    def test_should_store_no_email_address(self) -> None:
+        """The whole point. Asserted on the model, not on the mapper."""
+        user = self._backend().create_user(_claims())
+
+        assert user.email == ''
+
+    def test_should_leave_no_stored_email_anywhere_after_a_login(self) -> None:
         backend = self._backend()
+        backend.create_user(_claims())
+        backend.create_user(_claims(sub='sub-asha', preferred_username='asha'))
 
-        user = backend.create_user({'sub': 'sub-1', 'email': 'a@example.ac.za', 'name': 'A One'})
+        assert get_user_model().objects.exclude(email='').count() == 0
 
-        assert user.username == 'sub-1'
-        assert user.email == 'a@example.ac.za'
-        assert user.first_name == 'A One'
-        assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+    def test_should_fall_back_to_the_subject_when_no_username_claim_arrives(self) -> None:
+        user = self._backend().create_user(_claims(preferred_username=None))
 
-    def test_should_add_the_admin_group_when_claims_grant_admin(self) -> None:
+        assert user.username == 'sub-riya'
+
+    def test_should_find_an_existing_user_by_subject_not_by_username(self) -> None:
+        """An address or a username being reassigned must not hand over an account."""
         backend = self._backend()
+        backend.create_user(_claims())
+        second = backend.create_user(_claims(sub='sub-other', preferred_username='other'))
 
-        user = backend.create_user({'sub': 'sub-admin', 'groups': ['/ilifu-software-admin']})
+        found = backend.filter_users_by_claims(_claims(sub='sub-other', preferred_username='riya'))
 
-        assert user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+        assert list(found) == [second]
 
-    def test_should_find_an_existing_user_by_subject_never_by_email(self) -> None:
-        # The whole point of matching on `sub`: an email address getting
-        # reassigned or reused by the IdP must never make one person's
-        # login resolve to a different person's account.
+    def test_should_not_match_a_user_who_has_no_identity_row(self) -> None:
+        """A break-glass `createsuperuser` account is unreachable by any claim."""
+        get_user_model().objects.create_user(username='local-admin', password='x')
+
+        found = self._backend().filter_users_by_claims(_claims(preferred_username='local-admin'))
+
+        assert list(found) == []
+
+    def test_should_refresh_the_stored_name_and_username_on_a_later_login(self) -> None:
         backend = self._backend()
-        user_a = backend.create_user({'sub': 'sub-a', 'email': 'shared@example.ac.za'})
-        user_b = backend.create_user({'sub': 'sub-b', 'email': 'other@example.ac.za'})
-
-        found = backend.filter_users_by_claims({'sub': 'sub-b', 'email': 'shared@example.ac.za'})
-
-        assert list(found) == [user_b]
-        assert user_a.pk != user_b.pk
-
-    def test_should_revoke_the_admin_group_on_a_later_login_without_the_claim(self) -> None:
-        # Sync must not only ever accrete privilege: a group removed in
-        # Keycloak has to actually come off on the next login.
-        backend = self._backend()
-        user = backend.create_user({'sub': 'sub-x', 'groups': ['/ilifu-software-admin']})
-        assert user.groups.filter(name=ADMIN_GROUP_NAME).exists()
-
-        backend.update_user(user, {'sub': 'sub-x', 'groups': []})
-
-        user.refresh_from_db()
-        assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
-
-    def test_should_grant_the_admin_group_on_a_later_login_that_newly_carries_the_claim(
-        self,
-    ) -> None:
-        backend = self._backend()
-        user = backend.create_user({'sub': 'sub-z', 'groups': []})
-        assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
-
-        backend.update_user(user, {'sub': 'sub-z', 'groups': ['/ilifu-software-admin']})
-
-        user.refresh_from_db()
-        assert user.groups.filter(name=ADMIN_GROUP_NAME).exists()
-
-    def test_should_update_email_and_display_name(self) -> None:
-        backend = self._backend()
-        user = backend.create_user(
-            {'sub': 'sub-y', 'email': 'old@example.ac.za', 'name': 'Old Name'}
-        )
+        user = backend.create_user(_claims())
 
         backend.update_user(
-            user, {'sub': 'sub-y', 'email': 'new@example.ac.za', 'name': 'New Name'}
+            user,
+            _claims(preferred_username='riya.patel', given_name='Riya', family_name='Naidoo'),
         )
 
         user.refresh_from_db()
-        assert user.email == 'new@example.ac.za'
-        assert user.first_name == 'New Name'
+        assert user.username == 'riya.patel'
+        assert user.last_name == 'Naidoo'
+
+    def test_should_keep_the_same_account_across_a_rename(self) -> None:
+        """A rename must not orphan anything the user owns."""
+        backend = self._backend()
+        user = backend.create_user(_claims())
+        original_pk = user.pk
+
+        backend.update_user(user, _claims(preferred_username='renamed'))
+
+        assert user.pk == original_pk
+        assert OIDCIdentity.objects.get(subject='sub-riya').user_id == original_pk
+
+    def test_should_describe_a_login_by_subject_and_never_by_email(self) -> None:
+        described = self._backend().describe_user_by_claims(_claims())
+
+        assert 'sub-riya' in described
+        assert '@' not in described
+
+    def test_should_describe_an_identity_row_by_user_and_subject(self) -> None:
+        user = self._backend().create_user(_claims())
+
+        assert str(user.oidc_identity) == f'{user.pk} → sub-riya'
+
+
+class TestBackendUsernameCollisions:
+    """Two people cannot hold one username, and the incumbent always wins."""
+
+    @staticmethod
+    def _backend() -> IlifuOIDCAuthenticationBackend:
+        return IlifuOIDCAuthenticationBackend()
+
+    def test_should_disambiguate_when_the_username_is_held_by_another_subject(self) -> None:
+        backend = self._backend()
+        incumbent = backend.create_user(_claims(sub='sub-first'))
+
+        newcomer = backend.create_user(_claims(sub='sub-second'))
+
+        assert newcomer.username.startswith('riya-')
+        incumbent.refresh_from_db()
+        assert incumbent.username == 'riya'
+
+    def test_should_not_resolve_onto_or_rename_a_break_glass_local_account(self) -> None:
+        """The account whose compromise no env-var edit can revoke.
+
+        A `createsuperuser` user named `riya` must neither be handed to a
+        Keycloak user of the same name, nor renamed out of the way for them.
+        """
+        local = get_user_model().objects.create_user(username='riya', password='x')
+
+        newcomer = self._backend().create_user(_claims())
+
+        assert newcomer.pk != local.pk
+        local.refresh_from_db()
+        assert local.username == 'riya'
+
+    def test_should_keep_its_own_username_on_a_re_login(self) -> None:
+        """Excluding self is what stops a user colliding with themselves."""
+        backend = self._backend()
+        user = backend.create_user(_claims())
+
+        backend.update_user(user, _claims())
+
+        user.refresh_from_db()
+        assert user.username == 'riya'
+
+    def test_should_rename_in_place_for_a_case_only_change(self) -> None:
+        backend = self._backend()
+        user = backend.create_user(_claims())
+
+        backend.update_user(user, _claims(preferred_username='Riya'))
+
+        user.refresh_from_db()
+        assert user.username == 'Riya'
+        assert get_user_model().objects.count() == 1
+
+    def test_should_treat_a_case_variant_of_another_user_as_a_collision(self) -> None:
+        """Django's unique constraint is case-sensitive; the header is not."""
+        backend = self._backend()
+        backend.create_user(_claims(sub='sub-first', preferred_username='Riya'))
+
+        newcomer = backend.create_user(_claims(sub='sub-second', preferred_username='riya'))
+
+        assert newcomer.username != 'riya'
+
+    def test_should_offer_the_same_disambiguated_name_on_a_retry(self) -> None:
+        """Deterministic, so a half-failed first login converges on retry."""
+        backend = self._backend()
+        backend.create_user(_claims(sub='sub-first'))
+        first_attempt = backend.create_user(_claims(sub='sub-second')).username
+        get_user_model().objects.filter(username=first_attempt).delete()
+
+        second_attempt = backend.create_user(_claims(sub='sub-second')).username
+
+        assert second_attempt == first_attempt
+
+    def test_should_fail_the_login_cleanly_when_every_candidate_is_taken(self) -> None:
+        backend = self._backend()
+        identity = resolve_identity(_claims(), admin_emails=[])
+        for taken in username_candidates(identity):
+            get_user_model().objects.create_user(username=taken)
+
+        with pytest.raises(SuspiciousOperation):
+            backend.create_user(_claims())
+
+    def test_should_warn_with_both_subjects_and_no_address_on_a_collision(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        backend = self._backend()
+        backend.create_user(_claims(sub='sub-first'))
+
+        with caplog.at_level(logging.WARNING):
+            backend.create_user(_claims(sub='sub-second'))
+
+        assert 'sub-first' in caplog.text
+        assert 'sub-second' in caplog.text
+        assert '@' not in caplog.text
+
+
+class TestBackendAdminAllowList:
+    """Admin comes from configuration, and is re-derived on every login."""
+
+    @staticmethod
+    def _backend() -> IlifuOIDCAuthenticationBackend:
+        return IlifuOIDCAuthenticationBackend()
+
+    @override_settings(ILIFU_ADMIN_EMAILS=ADMIN_ALLOW_LIST)
+    def test_should_grant_admin_when_the_verified_address_is_allow_listed(self) -> None:
+        user = self._backend().create_user(_claims())
+
+        assert user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+    @override_settings(ILIFU_ADMIN_EMAILS=['RIYA@EXAMPLE.AC.ZA'])
+    def test_should_grant_admin_across_a_case_difference(self) -> None:
+        user = self._backend().create_user(_claims())
+
+        assert user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+    @override_settings(ILIFU_ADMIN_EMAILS=['someone.else@example.ac.za'])
+    def test_should_deny_admin_when_the_address_is_not_allow_listed(self) -> None:
+        user = self._backend().create_user(_claims())
+
+        assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+    @override_settings(ILIFU_ADMIN_EMAILS=ADMIN_ALLOW_LIST)
+    def test_should_deny_admin_when_the_address_is_unverified(self) -> None:
+        """The self-promotion guard, end to end through the backend."""
+        user = self._backend().create_user(_claims(email_verified=None))
+
+        assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+    @override_settings(ILIFU_ADMIN_EMAILS=ADMIN_ALLOW_LIST)
+    def test_should_deny_admin_when_the_claims_carry_no_address(self) -> None:
+        user = self._backend().create_user(_claims(email=None))
+
+        assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+    def test_should_revoke_admin_on_a_later_login_after_removal_from_the_list(self) -> None:
+        """Privilege must not only ever accrete."""
+        backend = self._backend()
+        with override_settings(ILIFU_ADMIN_EMAILS=ADMIN_ALLOW_LIST):
+            user = backend.create_user(_claims())
+            assert user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+        with override_settings(ILIFU_ADMIN_EMAILS=['someone.else@example.ac.za']):
+            backend.update_user(user, _claims())
+
+        user.refresh_from_db()
+        assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+    def test_should_grant_admin_on_a_later_login_after_addition_to_the_list(self) -> None:
+        backend = self._backend()
+        with override_settings(ILIFU_ADMIN_EMAILS=['someone.else@example.ac.za']):
+            user = backend.create_user(_claims())
+            assert not user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+        with override_settings(ILIFU_ADMIN_EMAILS=ADMIN_ALLOW_LIST):
+            backend.update_user(user, _claims())
+
+        user.refresh_from_db()
+        assert user.groups.filter(name=ADMIN_GROUP_NAME).exists()
+
+
+class TestBackendAtomicity:
+    """A half-created account is worse than a refused login. See `create_user`."""
+
+    def test_should_create_nothing_when_the_identity_row_cannot_be_written(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def explode(*args: Any, **kwargs: Any) -> None:
+            raise IntegrityError('simulated failure writing the identity row')
+
+        monkeypatch.setattr(OIDCIdentity.objects, 'create', explode)
+
+        with pytest.raises(SuspiciousOperation):
+            IlifuOIDCAuthenticationBackend().create_user(_claims())
+
+        assert get_user_model().objects.filter(username='riya').count() == 0
+        assert UserProfile.objects.count() == 0
 
 
 class TestUserProfileSignal:
@@ -307,8 +538,11 @@ def test_should_run_a_full_devauth_login_and_sync_the_admin_group(
     landing = client.get(callback_response.url)
     assert landing.status_code == 200
 
-    user = get_user_model().objects.get(username=ADMIN_USER.key)
-    assert user.email == ADMIN_USER.email
+    user = get_user_model().objects.get(oidc_identity__subject=ADMIN_USER.key)
+    assert user.username == ADMIN_USER.username
+    assert user.get_full_name() == ADMIN_USER.name
+    # The address that decided the group was never written down.
+    assert user.email == ''
     assert user_is_software_admin(user) is True
 
 
@@ -336,5 +570,41 @@ def test_should_not_grant_admin_after_a_full_devauth_login_as_the_plain_user(
         )
         client.get(authorize_submit.url)
 
-    user = get_user_model().objects.get(username=PLAIN_USER.key)
+    user = get_user_model().objects.get(oidc_identity__subject=PLAIN_USER.key)
+    assert user_is_software_admin(user) is False
+
+
+def test_should_refuse_admin_after_a_full_devauth_login_with_an_unverified_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The self-promotion attempt, driven through the whole real login flow.
+
+    `UNVERIFIED_ADMIN_USER` carries the *same* allow-listed address as the
+    admin fixture under a different subject and without `email_verified` —
+    which is exactly the shape a user editing their own email in Keycloak's
+    account console would produce. It must reach a working session and no
+    admin group.
+    """
+    from ilifu_catalog.devauth.fixtures import UNVERIFIED_ADMIN_USER
+
+    with override_settings(ROOT_URLCONF=ROUND_TRIP_URLCONF, DEBUG=True):
+        client = Client()
+        _route_requests_through_test_client(monkeypatch, client)
+
+        init_response = client.get(reverse('oidc_authentication_init'))
+        authorize_url = init_response.url
+        query = parse_qs(urlsplit(authorize_url).query)
+
+        authorize_submit = client.post(
+            urlsplit(authorize_url).path,
+            {
+                'user_key': UNVERIFIED_ADMIN_USER.key,
+                'redirect_uri': query['redirect_uri'][0],
+                'state': query['state'][0],
+                'nonce': query.get('nonce', [''])[0],
+            },
+        )
+        client.get(authorize_submit.url)
+
+    user = get_user_model().objects.get(oidc_identity__subject=UNVERIFIED_ADMIN_USER.key)
     assert user_is_software_admin(user) is False

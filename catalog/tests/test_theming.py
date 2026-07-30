@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from django.contrib.staticfiles import finders
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.theming import (
     DEFAULT_THEME,
     THEME_COOKIE_NAME,

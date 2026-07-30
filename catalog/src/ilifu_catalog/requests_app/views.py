@@ -52,7 +52,7 @@ from django.urls import reverse
 from django.utils.timesince import timesince
 
 from ilifu_catalog.accounts.permissions import login_required
-from ilifu_catalog.header import signed_in_header_context
+from ilifu_catalog.header import header_display_name, signed_in_header_context
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
 from ilifu_catalog.theming import theme_for_request
@@ -88,10 +88,17 @@ _BADGE_TOKEN_BY_STATUS: Final[dict[str, str]] = {
 #: handoff's sample data (every sample row there already carries a note);
 #: these are this screen's own reasonable default per status, overridden
 #: the moment an admin writes a real `admin_note`.
+#
+# NOTE: the BUILDING note used to promise "you'll be emailed when it lands".
+# Nothing has ever sent a user an email — the only `send_mail` in this project
+# goes to SUPPORT_EMAIL — and now nothing can: the app stores no address (see
+# `accounts.claims`). A promise on a user-facing screen that the system cannot
+# keep is worse than no promise, so it points at the place the answer really
+# does appear, which is this same card.
 _DEFAULT_NOTE_BY_STATUS: Final[dict[str, str]] = {
     RequestStatus.NEW: 'Submitted — awaiting review.',
     RequestStatus.ACCEPTED: 'Accepted — build not yet scheduled.',
-    RequestStatus.BUILDING: "Build in progress — you'll be emailed when it lands.",
+    RequestStatus.BUILDING: 'Build in progress — this card shows the status as it changes.',
     RequestStatus.INSTALLED: 'Installed on the cluster.',
     RequestStatus.DECLINED: 'Declined — contact support@ilifu.ac.za for details.',
 }
@@ -150,15 +157,28 @@ def _save_and_notify(request: HttpRequest, form: SoftwareRequestForm) -> Softwar
 
 
 def _notify_support(software_request: SoftwareRequest) -> None:
+    """Tell support a request landed, and how to reach the person who made it.
+
+    The requester is named by `get_username()` — Keycloak's
+    `preferred_username` — explicitly rather than by interpolating the user
+    object and relying on `User.__str__` to be the same thing. It has silently
+    been the OIDC subject UUID until now, which is what this email said.
+
+    There is deliberately no reply-to address: this application stores none
+    (see `accounts.claims`), so the last line says where to look the username
+    up instead of implying support can just hit reply.
+    """
+    username = software_request.user.get_username()
     send_mail(
         subject=f'[ilifu software] request: {software_request.name} {software_request.version}',
         message=(
-            f'{software_request.user} requested '
-            f'{software_request.name} {software_request.version}.\n\n'
+            f'{username} requested {software_request.name} {software_request.version}.\n\n'
             f'Source: {software_request.source_url}\n'
             f'Licence: {software_request.get_licence_display()}\n'
             f'Delivery preference: {software_request.get_delivery_pref_display()}\n\n'
-            f'{software_request.justification}'
+            f'{software_request.justification}\n\n'
+            f'To contact the requester, look up the Keycloak user {username!r} — '
+            f'the catalogue stores no email addresses.'
         ),
         from_email=None,
         recipient_list=[_support_email()],
@@ -235,14 +255,17 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
     screen's header: linking a screen to itself is a no-op a user would
     only ever click by mistake.
     """
-    username = request.user.get_username()
+    display_name = header_display_name(request)
     return {
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'docs', 'url': DOCS_URL},
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],
-        'header_user': {'initials': _initials(username), 'username': username},
+        'header_user': {
+            'initials': _initials(display_name),
+            'username': display_name,
+        },
         **signed_in_header_context(request),
     }
 

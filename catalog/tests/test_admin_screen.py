@@ -36,7 +36,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
 from ilifu_catalog.software import views_admin
 from ilifu_catalog.software.models import (
@@ -367,7 +367,13 @@ def test_should_render_the_screen_when_the_user_carries_the_admin_group(
     body = response.content.decode()
     assert 'Scan configuration' in body
     assert 'admin only' in body
-    assert 'keycloak group: ilifu-software-admin' in body
+    # A deliberate departure from the handoff spec, which pins the copy
+    # "keycloak group: <name>" in this slot. Admin no longer comes from a
+    # Keycloak group — the realm sends no group claim — so that sentence would
+    # be a lie told on the one screen whose readers act on it. See the README's
+    # list of documented deviations.
+    assert 'admin allow-list: ILIFU_ADMIN_EMAILS' in body
+    assert 'keycloak group' not in body
 
 
 # --------------------------------------------------------------------------

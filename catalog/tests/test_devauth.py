@@ -31,13 +31,18 @@ from django.http import Http404
 from django.test import Client, RequestFactory, override_settings
 from django.urls import reverse
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
 from ilifu_catalog.devauth import keys, views
 from ilifu_catalog.devauth.apps import DevAuthConfig, assert_debug_enabled
 from ilifu_catalog.devauth.fixtures import ADMIN_USER, FIXTURE_USERS, PLAIN_USER
 from ilifu_catalog.urls import _devauth_urlpatterns
 
 DEVAUTH_URLCONF = 'tests.devauth_urlconf'
+
+#: Every claim the real ilifu realm sends. `devauth` must send these and no
+#: more, so that a claim absent in production is absent in development too.
+REALM_CLAIM_KEYS = frozenset(
+    {'sub', 'email_verified', 'name', 'preferred_username', 'given_name', 'family_name', 'email'}
+)
 
 
 def _decode(token: str) -> dict[str, Any]:
@@ -231,10 +236,14 @@ class TestDevAuthEndpoints:
             claims = _decode(token_body['id_token'])
             assert claims['sub'] == ADMIN_USER.key
             assert claims['nonce'] == 'n'
-            assert ADMIN_GROUP_NAME in claims['groups'][1] or any(
-                group.endswith(ADMIN_GROUP_NAME) for group in claims['groups']
-            )
-            assert ADMIN_GROUP_NAME in claims['realm_access']['roles']
+            # The fake issuer must emit the *real* realm's claim shape, key for
+            # key. A fixture richer than production turns every "what if this
+            # claim is missing" question into an untested branch — which is how
+            # a group-membership admin path survived here for months while
+            # being dead against a realm that sends no group claim at all.
+            assert set(claims) >= REALM_CLAIM_KEYS
+            assert 'groups' not in claims
+            assert 'realm_access' not in claims
 
             userinfo_response = client.get(
                 '/dev-oidc/userinfo',
