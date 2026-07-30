@@ -76,6 +76,15 @@ class Settings(BaseSettings):
     # own check runs against CONTENT_LENGTH, which for a compressed request is
     # the size on the wire, so `software.middleware.GzipRequestMiddleware`
     # re-applies this figure while inflating rather than trusting the sender.
+    #
+    # NOTE: Django has no per-route form of this, so raising it for ingest
+    # raises it for every browser-facing POST too, and `GzipRequestMiddleware`
+    # reads `request.body` on `/api/ingest/*` *before* django-ninja
+    # authenticates. An unauthenticated caller can therefore make the server
+    # hold roughly 128 MB (compressed plus inflated) for the length of one
+    # request. Bounded, and acceptable for a site whose ingest surface is
+    # reachable only from cluster login nodes — but it is the reason this
+    # number should not be raised further without a per-route check.
     data_upload_max_memory_size: int = 64 * 1024 * 1024
 
     # OIDC (Keycloak in production; `ilifu_catalog.devauth` in development —

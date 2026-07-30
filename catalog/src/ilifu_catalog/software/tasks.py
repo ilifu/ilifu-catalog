@@ -13,7 +13,7 @@ import logging
 from typing import Any
 
 from ilifu_catalog.celery import app
-from ilifu_catalog.software.ingest import apply_snapshot
+from ilifu_catalog.software.ingest import EmptySnapshotError, apply_snapshot
 from ilifu_catalog.software.models import ScanRoot
 from ilifu_catalog.software.snapshots import take_completed_snapshot
 
@@ -76,7 +76,19 @@ def apply_pending_snapshot(snapshot_id: int) -> dict[str, Any]:
         )
         return {}
 
-    report = apply_snapshot(scan_root=scan_root, declaration=declaration, packages=staged.packages)
+    try:
+        report = apply_snapshot(
+            scan_root=scan_root, declaration=declaration, packages=staged.packages
+        )
+    except EmptySnapshotError as error:
+        # Logged and swallowed rather than raised, for the same reason as the
+        # two branches above: there is no HTTP requester left to hand an error
+        # to, and letting it escape only turns one refused apply into Celery
+        # retries of a snapshot that will be refused identically every time.
+        # The root keeps its contents, which is the whole point of refusing.
+        logger.error('snapshot %s refused: %s', snapshot_id, error)
+        return {}
+
     result = report.as_snapshot_result().model_dump()
     logger.info('snapshot %s applied: %s', snapshot_id, result)
     return result

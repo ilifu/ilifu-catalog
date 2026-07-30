@@ -808,3 +808,32 @@ class TestApplyPendingSnapshotTaskDirectly:
 
         assert result == {}
         assert Package.objects.count() == 0
+
+    def test_should_return_empty_result_and_log_when_a_snapshot_would_wipe_the_root(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A refused apply is logged and swallowed, not raised.
+
+        For the same reason as the two branches above: by the time this runs
+        there is no HTTP requester left to hand an error to, and letting it
+        escape turns one refusal into Celery retries of a snapshot that will
+        be refused identically every time. The root keeps its contents, which
+        is the whole point of refusing.
+        """
+        scan_root = _scan_root()
+        populated = snapshots.open_snapshot(_declaration())
+        snapshots.stage_batch(populated, 0, [_samtools_package()])
+        snapshots.complete_snapshot(populated, 1)
+        apply_pending_snapshot(populated)
+        assert Package.objects.count() == 1
+
+        emptied = snapshots.open_snapshot(_declaration())
+        snapshots.complete_snapshot(emptied, 0)
+
+        with caplog.at_level('ERROR'):
+            result = apply_pending_snapshot(emptied)
+
+        assert result == {}
+        assert Package.objects.count() == 1
+        assert scan_root.path in caplog.text
+        assert 'refused' in caplog.text

@@ -194,15 +194,15 @@ _BACKFILL_BINARY_VECTORS = """
 UPDATE software_binary SET search_vector = to_tsvector('english', coalesce(name, ''));
 """
 
+_BACKFILL_LIBRARY_VECTORS = """
+UPDATE software_library SET search_vector = to_tsvector('english', coalesce(name, ''));
+"""
+
 # Hand-written in place of `GinIndex(OpClass(...))` — see the module
 # docstring. The double parentheses are load-bearing: Postgres' `CREATE
 # INDEX` grammar is `{ column_name | ( expression ) } [ opclass ]`, so an
 # expression (as opposed to a bare column) needs its own parentheses around
 # just the expression, with the opclass name outside them.
-_BACKFILL_LIBRARY_VECTORS = """
-UPDATE software_library SET search_vector = to_tsvector('english', coalesce(name, ''));
-"""
-
 _CREATE_PACKAGE_NAME_TRIGRAM_INDEX = """
 CREATE INDEX pkg_name_lower_trgm_gin ON software_package
 USING gin ((lower(name)) gin_trgm_ops);

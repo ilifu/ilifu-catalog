@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.db import connection
@@ -31,6 +31,7 @@ from django.test.utils import CaptureQueriesContext
 
 from ilifu_catalog.software.ingest import (
     Clock,
+    EmptySnapshotError,
     IngestReport,
     ManPageRenderFailure,
     SnapshotScopeError,
@@ -474,14 +475,18 @@ def test_should_remove_a_version_when_the_snapshot_dropped_one() -> None:
 
 
 def test_should_remove_the_package_when_every_one_of_its_versions_disappeared() -> None:
+    # A survivor rides along so this is a package disappearing rather than the
+    # root emptying — `_refuse_a_total_wipe` refuses the latter, and without
+    # the survivor this would be testing that guard instead of this removal.
     scan_root = _scan_root()
-    _apply(scan_root, [_package()])
+    survivor = _package('bcftools', [_module_version(name='bcftools')])
+    _apply(scan_root, [_package(), survivor])
 
-    report = _apply(scan_root, [])
+    report = _apply(scan_root, [survivor])
 
     assert (report.added, report.updated, report.removed) == (0, 0, 2)
-    assert Package.objects.count() == 0
-    assert Version.objects.count() == 0
+    assert list(Package.objects.values_list('name', flat=True)) == ['bcftools']
+    assert Version.objects.count() == 1
     assert [
         event.target_description
         for event in ChangeEvent.objects.filter(kind=ChangeEventKind.REMOVED).order_by('id')
@@ -853,29 +858,36 @@ def test_should_leave_digest_changed_at_unset_when_the_container_digest_is_uncha
 
 
 def test_should_not_remove_versions_belonging_to_another_root() -> None:
+    # Root A drops 1.19 and keeps 1.21 rather than emptying: the scoping this
+    # asserts is about which root a removal reaches, and an empty snapshot
+    # would be refused before the removal pass ran at all.
     root_a = _scan_root(MODULE_ROOT)
     root_b = _scan_root(OTHER_MODULE_ROOT)
-    _apply(root_a, [_package(versions=[_module_version('1.19')])])
+    _apply(root_a, [_package(versions=[_module_version('1.19'), _module_version('1.21')])])
     _apply(root_b, [_package(versions=[_module_version('1.20')])])
 
-    report = _apply(root_a, [])
+    report = _apply(root_a, [_package(versions=[_module_version('1.21')])])
 
     assert (report.added, report.updated, report.removed) == (0, 0, 1)
-    assert list(Version.objects.values_list('version', flat=True)) == ['1.20']
-    assert Version.objects.get().scan_root == root_b
+    assert sorted(Version.objects.values_list('version', flat=True)) == ['1.20', '1.21']
+    assert Version.objects.get(version='1.20').scan_root == root_b
     assert Package.objects.count() == 1
 
 
 def test_should_not_remove_packages_belonging_to_another_root() -> None:
+    # `samtools` goes, `bwa` stays, so root A is not emptied — an empty
+    # snapshot is refused before the removal pass, and the point here is that
+    # deleting an emptied *package* never reaches root B's.
     root_a = _scan_root(MODULE_ROOT)
     root_b = _scan_root(OTHER_MODULE_ROOT)
-    _apply(root_a, [_package('samtools')])
+    survivor = _package('bwa', [_module_version(name='bwa')])
+    _apply(root_a, [_package('samtools'), survivor])
     _apply(root_b, [_package('bcftools', [_module_version(name='bcftools')])])
 
-    _apply(root_a, [])
+    _apply(root_a, [survivor])
 
-    assert list(Package.objects.values_list('name', flat=True)) == ['bcftools']
-    assert Version.objects.get().scan_root == root_b
+    assert sorted(Package.objects.values_list('name', flat=True)) == ['bcftools', 'bwa']
+    assert Version.objects.get(package__name='bcftools').scan_root == root_b
 
 
 def test_should_not_steal_a_version_already_owned_by_another_root(
@@ -1014,3 +1026,108 @@ def test_should_convert_the_report_to_the_contracts_snapshot_result() -> None:
     result = report.as_snapshot_result()
 
     assert result.model_dump() == {'added': 3, 'updated': 2, 'removed': 1}
+
+
+# --------------------------------------------------------------------------
+# the total-wipe guard
+# --------------------------------------------------------------------------
+
+
+class TestRefusingATotalWipe:
+    """A snapshot that empties a populated root is refused, not applied.
+
+    Full-snapshot semantics are correct — the absence of a package *is* the
+    instruction to remove it — but "absent" and "the collector found nothing"
+    arrive as the same empty list, and only one of them is a real answer.
+
+    The realistic cause is upstream: `lmod.py` filters spider's index on an
+    exact `mpath == str(root)` comparison, so a scan root registered by a path
+    that is a symlink matches no entry and yields zero packages. Every check
+    downstream passes — the declaration names the right root, the batches are
+    well formed — and the root's entire catalogue is deleted while the
+    collector reports success.
+
+    Refusing costs an operator who genuinely retired a root one extra step
+    (disable or delete it on the admin screen, which cascades). Not refusing
+    costs a silent deletion that only a rescan repairs, and only if the cause
+    has been found.
+    """
+
+    def test_should_refuse_and_change_nothing_when_a_snapshot_empties_a_populated_root(
+        self,
+    ) -> None:
+        scan_root = _scan_root()
+        _apply(scan_root, [_package(versions=[_module_version()])])
+        events_before = ChangeEvent.objects.count()
+
+        with pytest.raises(EmptySnapshotError, match='would remove all'):
+            _apply(scan_root, [])
+
+        assert Package.objects.count() == 1
+        assert Version.objects.count() == 1
+        assert ChangeEvent.objects.count() == events_before
+
+    def test_should_leave_the_scan_root_untouched_when_it_refuses(self) -> None:
+        # The refusal happens inside `apply_snapshot`'s `transaction.atomic()`,
+        # so the stamping in `_stamp_scan_root` must roll back with everything
+        # else — a root left marked healthy with a fresh `last_scanned` would
+        # report that the wipe-that-did-not-happen had succeeded.
+        scan_root = _scan_root()
+        _apply(scan_root, [_package(versions=[_module_version()])])
+        scan_root.refresh_from_db()
+        scanned_before, count_before = scan_root.last_scanned, scan_root.item_count
+
+        with pytest.raises(EmptySnapshotError):
+            _apply(
+                scan_root,
+                [],
+                declaration=_declaration(
+                    root=scan_root.path,
+                    kind=scan_root.kind,
+                    scanned_at=SERVER_NOW + timedelta(days=1),
+                ),
+            )
+
+        scan_root.refresh_from_db()
+        assert (scan_root.last_scanned, scan_root.item_count) == (scanned_before, count_before)
+
+    def test_should_allow_an_empty_snapshot_when_the_root_is_already_empty(self) -> None:
+        # Nothing to lose, so nothing to guard. This is the ordinary first
+        # scan of a root that genuinely holds no modules yet.
+        report = _apply(_scan_root(), [])
+
+        assert (report.added, report.updated, report.removed) == (0, 0, 0)
+
+    def test_should_allow_a_snapshot_that_removes_all_but_one_version(self) -> None:
+        """The guard is about *total* loss, not about large removals.
+
+        Deleting 99 of 100 packages is a legitimate thing for an
+        administrator to have done, and a threshold that second-guessed it
+        would refuse real scans. Only zero is unambiguous.
+        """
+        scan_root = _scan_root()
+        _apply(
+            scan_root,
+            [
+                _package(name='keeper', versions=[_module_version()]),
+                _package(name='doomed', versions=[_module_version()]),
+            ],
+        )
+
+        report = _apply(scan_root, [_package(name='keeper', versions=[_module_version()])])
+
+        assert {package.name for package in Package.objects.all()} == {'keeper'}
+        assert report.removed >= 1
+
+    def test_should_not_refuse_when_another_root_holds_the_versions(self) -> None:
+        # The guard reads only the root being applied to. A second root's
+        # contents are not this snapshot's to keep or remove, and counting
+        # them would let a populated neighbour mask a real wipe.
+        populated = _scan_root(path=MODULE_ROOT)
+        _apply(populated, [_package(versions=[_module_version()])])
+        empty_root = _scan_root(path='/idia/software/other-modules')
+
+        report = _apply(empty_root, [])
+
+        assert (report.added, report.updated, report.removed) == (0, 0, 0)
+        assert Package.objects.count() == 1

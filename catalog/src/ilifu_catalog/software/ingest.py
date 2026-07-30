@@ -123,6 +123,15 @@ class SnapshotScopeError(Exception):
     """
 
 
+class EmptySnapshotError(Exception):
+    """A snapshot reported no packages for a root that currently holds some.
+
+    Raised before any deletion, so a collector that came back empty for a
+    reason other than "everything really was removed" cannot silently empty
+    the catalogue. See `_SnapshotApplication._refuse_a_total_wipe`.
+    """
+
+
 class UnresolvedManPageError(Exception):
     """A man page reached the diff engine still referencing its roff by digest."""
 
@@ -294,6 +303,7 @@ class _SnapshotApplication:
             scanned_item_count += len(package_payload.versions)
             surviving_version_ids |= self._apply_package(package_payload, rules, uncategorised)
 
+        self._refuse_a_total_wipe(surviving_version_ids)
         self._remove_absent(surviving_version_ids)
         self._stamp_scan_root(scanned_item_count)
 
@@ -635,6 +645,47 @@ class _SnapshotApplication:
         return True
 
     # -- removals ----------------------------------------------------------
+
+    def _refuse_a_total_wipe(self, surviving_version_ids: set[int]) -> None:
+        """Refuse a snapshot that would delete everything this root holds.
+
+        Full-snapshot semantics make absence the instruction to remove, and
+        that is right — but "the administrator removed it" and "the collector
+        found nothing" arrive here as the same empty set, and only the first
+        is an answer. Every other check passes for both: the declaration
+        names the right root, the batches are well formed, the token is
+        scoped. So the wipe is applied and reported as a successful scan.
+
+        The known way to produce the second is upstream in `lmod.py`, whose
+        `mpath` filter compares an operator-typed root path against what
+        spider reports; a symlinked root matches no entry and the scan yields
+        zero packages. That filter now logs when it rejects everything, but a
+        log line on a cluster node is not a control — this is.
+
+        Raising rather than logging, and raising *before* `_remove_absent`,
+        because the whole point is that nothing is deleted. It sits inside
+        `apply_snapshot`'s `transaction.atomic()`, so the scan root's own
+        stamping rolls back with it and the root is not left claiming a
+        healthy scan it refused.
+
+        The escape hatch for a root genuinely retired is to disable or delete
+        it on the admin screen, which cascades — a deliberate act, rather than
+        an indistinguishable side effect of an empty upload.
+        """
+        if surviving_version_ids:
+            return
+        current_version_count = Version.objects.filter(scan_root=self.scan_root).count()
+        if current_version_count == 0:
+            return
+
+        raise EmptySnapshotError(
+            f'snapshot for root {self.scan_root.path!r} ({self.scan_root.kind}) reported no '
+            f'packages, which would remove all {current_version_count} version(s) the root '
+            f'currently holds. Refusing to apply it. If the root really is empty now, disable '
+            f'or delete it on the admin screen; otherwise check the collector log — a scan root '
+            f'registered by a symlinked path makes lmod report every module under a different '
+            f'path, and the scan comes back empty.'
+        )
 
     def _remove_absent(self, surviving_version_ids: set[int]) -> None:
         """Delete everything this root owns that the snapshot did not mention.
