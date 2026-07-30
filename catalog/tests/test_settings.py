@@ -187,6 +187,175 @@ def test_should_point_back_channel_oidc_endpoints_at_the_app_itself_by_default()
         assert back_channel.netloc != front_channel.netloc
 
 
+def test_should_request_the_profile_scope_so_the_username_claims_arrive() -> None:
+    """`preferred_username`, `name`, `given_name` and `family_name` need `profile`.
+
+    mozilla-django-oidc defaults `OIDC_RP_SCOPES` to `'openid email'`, and all
+    four of the claims this app stores a user's identity from are supplied by
+    Keycloak's *`profile`* client scope. The ilifu realm currently has `profile`
+    as a **default** client scope, which Keycloak applies whatever the request
+    asks for — so the claims arrive today by configuration rather than by
+    request. Demote it to optional and every user silently falls back to a
+    UUID username.
+
+    No other test can catch that: `devauth`'s `/userinfo` returns its whole
+    fixture claim set regardless of the scopes asked for, exactly as the
+    front-channel/back-channel bug above was invisible to the test client.
+
+    `email` stays in the list because the admin allow-list decision needs it,
+    and because mozilla's own `verify_claims` refuses an emailless login
+    whenever `email` is in scope — which is why `accounts.backends` overrides
+    that method rather than inheriting it.
+    """
+    scopes = django_settings_from(Settings())['OIDC_RP_SCOPES'].split()
+
+    assert set(scopes) == {'openid', 'email', 'profile'}
+
+
+@pytest.mark.parametrize('setting_name', ['OIDC_STORE_ACCESS_TOKEN', 'OIDC_STORE_ID_TOKEN'])
+def test_should_not_store_oidc_tokens_in_the_session(setting_name: str) -> None:
+    """Storing either token would put the email claim back into the database.
+
+    This application deliberately persists no email address anywhere. Both of
+    these default to `False` in mozilla-django-oidc, so the property holds
+    today by inheritance — but enabling either writes a bearer token whose
+    payload *contains* `email` into `django_session`, in Postgres, and would
+    undo the whole no-stored-email design through a settings change that
+    reviews as entirely unrelated to it.
+    """
+    assert not django_settings_from(Settings()).get(setting_name, False)
+
+
+class TestAdminEmailAllowList:
+    """`ILIFU_ADMIN_EMAILS` is the entire authorisation configuration.
+
+    It is read the way compose reads it — from the environment — because that
+    is the path a deployment exercises, and the failure it guards against is a
+    variable that was set but never took effect.
+    """
+
+    def test_should_split_the_allow_list_on_commas(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv('ILIFU_ADMIN_EMAILS', 'one@example.ac.za,two@example.ac.za')
+
+        assert Settings().admin_emails == ['one@example.ac.za', 'two@example.ac.za']
+
+    def test_should_ignore_surrounding_whitespace_and_empty_entries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv('ILIFU_ADMIN_EMAILS', ' one@example.ac.za , , two@example.ac.za ')
+
+        assert Settings().admin_emails == ['one@example.ac.za', 'two@example.ac.za']
+
+    def test_should_reject_the_configuration_when_the_allow_list_is_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An empty list means nobody can ever reach the admin screen.
+
+        Failing to boot is the right outcome: the alternative is a running
+        site whose admin screen is unreachable by every person alive, with
+        nothing anywhere saying why.
+        """
+        monkeypatch.setenv('ILIFU_ADMIN_EMAILS', ' , ')
+
+        with pytest.raises(ValueError, match='at least one'):
+            Settings()
+
+    def test_should_reject_an_entry_that_cannot_be_an_address(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A typo'd entry can never match, and says nothing when it doesn't.
+
+        Rejecting it at boot converts the silent failure ("I set the variable
+        and I'm still not an admin") into a loud one.
+        """
+        monkeypatch.setenv('ILIFU_ADMIN_EMAILS', 'one@example.ac.za,not-an-address')
+
+        with pytest.raises(ValueError, match='not-an-address'):
+            Settings()
+
+    def test_should_expose_the_allow_list_to_django(self) -> None:
+        assert django_settings_from(Settings())['ILIFU_ADMIN_EMAILS'] == Settings().admin_emails
+
+    def test_should_default_to_the_devauth_admin_fixture(self) -> None:
+        """So a fresh clone has a working admin without editing anything.
+
+        `settings.base` cannot import `devauth` to derive this — see the
+        `INGEST_CACHE_ALIAS` comment there for why settings never import an
+        application module — so the literal is duplicated and this test is
+        what keeps the two in agreement.
+        """
+        from ilifu_catalog.devauth.fixtures import ADMIN_USER
+
+        assert Settings().admin_emails == [ADMIN_USER.email]
+
+
+#: Every variable `ProductionSettings` declares without a default, with values
+#: shaped like a real deployment's. Importing `settings.prod` instantiates the
+#: model at module scope, so a complete environment is what "importable" means.
+PROD_ENV = {
+    'DJANGO_SECRET_KEY': 'a-production-secret-key',
+    'DJANGO_ALLOWED_HOSTS': 'catalog.example.ac.za',
+    'OIDC_RP_CLIENT_ID': 'ilifu-catalog',
+    'OIDC_RP_CLIENT_SECRET': 'a-production-client-secret',
+    'OIDC_OP_AUTHORIZATION_ENDPOINT': 'https://sso.example.ac.za/auth',
+    'OIDC_OP_TOKEN_ENDPOINT': 'https://sso.example.ac.za/token',
+    'OIDC_OP_USER_ENDPOINT': 'https://sso.example.ac.za/userinfo',
+    'OIDC_OP_JWKS_ENDPOINT': 'https://sso.example.ac.za/certs',
+    'ILIFU_ADMIN_EMAILS': 'admin@example.ac.za',
+}
+
+
+class TestProductionRequiresTheAllowList:
+    """A production deployment must not be able to boot with no admin configured.
+
+    These import `settings.prod` for real, because the guarantee lives in the
+    *absence* of a default on the model — which only bites at instantiation,
+    and `prod.py` instantiates at import time. Asserting on the class alone
+    would pass even if someone gave the field a fallback.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _unimport_prod(self) -> object:
+        """Keep the module out of `sys.modules` on both sides of each test.
+
+        Without this, the first import wins and the second test reads a cached
+        module built from the first test's environment.
+        """
+        import sys
+
+        sys.modules.pop('ilifu_catalog.settings.prod', None)
+        yield
+        sys.modules.pop('ilifu_catalog.settings.prod', None)
+
+    @staticmethod
+    def _import_prod(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> object:
+        import importlib
+
+        for name in PROD_ENV:
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        return importlib.import_module('ilifu_catalog.settings.prod')
+
+    def test_should_import_when_every_required_variable_is_set(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        prod = self._import_prod(monkeypatch, PROD_ENV)
+
+        assert prod.ILIFU_ADMIN_EMAILS == ['admin@example.ac.za']  # type: ignore[attr-defined]
+        assert prod.DEBUG is False  # type: ignore[attr-defined]
+
+    def test_should_refuse_to_boot_without_the_admin_allow_list(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        without_allow_list = {
+            name: value for name, value in PROD_ENV.items() if name != 'ILIFU_ADMIN_EMAILS'
+        }
+
+        with pytest.raises(ValueError, match='ilifu_admin_emails'):
+            self._import_prod(monkeypatch, without_allow_list)
+
+
 @pytest.mark.parametrize('setting_name', ['LOGIN_REDIRECT_URL', 'LOGOUT_REDIRECT_URL'])
 def test_should_resolve_the_post_auth_redirect_targets_to_a_real_view(setting_name: str) -> None:
     """Signing in must not land the user on a 404.

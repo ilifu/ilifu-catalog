@@ -19,6 +19,11 @@ settings = Settings(
     ingest_redis_url='redis://localhost:6379/2',
     site_address=':80',
     support_email='support@ilifu.ac.za',
+    # Matches `devauth.fixtures.ADMIN_USER.email`, so the devauth round-trip
+    # test in `test_auth_flow.py` still proves that signing in as the admin
+    # fixture actually earns the `ilifu-software-admin` group. Tests that need
+    # a different allow-list use `override_settings(ILIFU_ADMIN_EMAILS=[...])`.
+    ilifu_admin_emails='werner.groenewald@example.ac.za',
 )
 
 globals().update(django_settings_from(settings))

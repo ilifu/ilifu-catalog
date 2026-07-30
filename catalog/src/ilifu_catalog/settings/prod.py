@@ -7,6 +7,12 @@ an insecure shared default. The same applies to every OIDC field: a
 production deployment must point at the real Keycloak and a real client
 secret, never at `base.Settings`'s devauth-shaped defaults.
 
+`ILIFU_ADMIN_EMAILS` is required here for a slightly different reason than
+the rest: its development default names a `devauth` fixture user who cannot
+exist in production, so inheriting it would produce a site whose admin screen
+is unreachable by every person alive, with nothing anywhere saying why.
+Refusing to boot states the problem at the only moment anyone is watching.
+
 `DEBUG = False` below is a hardcoded literal, not `settings.django_debug` —
 this is what makes it impossible for a stray `DJANGO_DEBUG=1` in a
 production `.env` to boot the stack in debug mode, and it is exactly the
@@ -29,6 +35,7 @@ class ProductionSettings(Settings):
     oidc_op_token_endpoint: str
     oidc_op_user_endpoint: str
     oidc_op_jwks_endpoint: str
+    ilifu_admin_emails: str
 
 
 settings = ProductionSettings()
