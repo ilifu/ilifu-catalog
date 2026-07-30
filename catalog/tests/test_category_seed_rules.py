@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from ilifu_catalog.software.categories import resolve_domain
+from ilifu_catalog.software.categories import OVERRIDE_RULE_PRIORITY, resolve_domain
 from ilifu_catalog.software.models import UNCATEGORISED_DOMAIN_SLUG, CategoryRule, Domain
 
 pytestmark = pytest.mark.django_db
@@ -95,3 +95,14 @@ def test_should_categorise_a_known_package_into_its_domain_when_the_seed_rules_a
     name: str, expected_slug: str
 ) -> None:
     assert _resolved_slug(name) == expected_slug
+
+
+def test_should_outrank_every_seeded_rule_when_the_override_priority_is_compared() -> None:
+    # The catalog screen's "categorise as" control writes its per-package rule
+    # at OVERRIDE_RULE_PRIORITY so an admin's explicit choice cannot be undone
+    # by a broader seeded rule the next time `recategorise` runs. A future seed
+    # migration that reached for the same band would break that silently — one
+    # package would keep flipping back — so this fails the suite instead.
+    lowest_seeded = CategoryRule.objects.order_by('priority').values_list('priority', flat=True)
+
+    assert lowest_seeded[0] > OVERRIDE_RULE_PRIORITY
