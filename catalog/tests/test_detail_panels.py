@@ -179,7 +179,7 @@ def add_manpage(version: Version, name: str, *, section: int = 1, html: str = ''
 
 
 def fake_link(man_name: str) -> Link:
-    return Link(href=f'/software?man={man_name}', fragment=f'/software/detail?man={man_name}')
+    return Link(href=f'/?man={man_name}', fragment=f'/detail?man={man_name}')
 
 
 def build(
@@ -348,7 +348,7 @@ class TestManPanel:
 
         panel = build(version, tab='man', selected_man='casa')
 
-        assert panel.entries[0].link.fragment == '/software/detail?man=casa'
+        assert panel.entries[0].link.fragment == '/detail?man=casa'
 
     def test_should_show_the_manpath_note_when_the_version_has_no_man_pages(self) -> None:
         panel = build(make_version(), tab='man')
@@ -875,7 +875,11 @@ class TestRawRoffRoute:
         assert response.status_code == 302
 
     def test_should_return_not_found_when_the_page_does_not_exist(self, client: Client) -> None:
-        assert client.get('/software/manpage/999999/raw').status_code == 404
+        # The path has to be the routed one. Against `/software/manpage/...`
+        # — where this route lived before the prefix was dropped — the URL
+        # resolver 404s before the view is reached, so the test passed while
+        # exercising none of the branch it names.
+        assert client.get('/manpage/999999/raw').status_code == 404
 
     def test_should_never_be_sniffed_as_html_when_served(self, client: Client) -> None:
         manpage = add_manpage(make_version(), 'casa')

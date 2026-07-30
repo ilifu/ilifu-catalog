@@ -441,12 +441,11 @@ def admin_domain_create(request: HttpRequest) -> HttpResponse:
     that Bioinformatics exists.
     """
     name = request.POST.get('name', '').strip()
-    error = _validate_domain_name(name)
+    raw_display_order = request.POST.get('display_order', '')
+    error = _validate_domain_name(name) or _validate_display_order(raw_display_order)
     if not error:
         Domain.objects.create(
-            name=name,
-            slug=slugify(name),
-            display_order=_as_int(request.POST.get('display_order', '')),
+            name=name, slug=slugify(name), display_order=_as_int(raw_display_order)
         )
     return _respond_domains(request, error=error)
 
@@ -471,10 +470,16 @@ def admin_domain_update(request: HttpRequest, domain_id: int) -> HttpResponse:
         return _respond_domains(request, error='')
 
     name = request.POST.get('name', '').strip()
-    error = _validate_domain_name(name, exclude_id=domain.pk, exclude_slug=domain.slug)
+    raw_display_order = request.POST.get('display_order', '')
+    # `check_slug=False`: the slug is frozen on a rename, so a slug clash is
+    # not a thing that can happen — and checking anyway refuses a legitimate
+    # rename while explaining it with a message that is simply untrue.
+    error = _validate_domain_name(
+        name, exclude_id=domain.pk, check_slug=False
+    ) or _validate_display_order(raw_display_order)
     if not error:
         domain.name = name
-        domain.display_order = _as_int(request.POST.get('display_order', ''))
+        domain.display_order = _as_int(raw_display_order)
         domain.save(update_fields=['name', 'display_order'])
     return _respond_domains(request, error=error)
 
@@ -518,25 +523,52 @@ def admin_domain_delete(request: HttpRequest, domain_id: int) -> HttpResponse:
     )
 
 
-def _validate_domain_name(name: str, *, exclude_id: int = 0, exclude_slug: str = '') -> str:
+def _validate_domain_name(name: str, *, exclude_id: int = 0, check_slug: bool = True) -> str:
     """Return an error message for `name`, or '' when it is usable.
 
-    `exclude_slug` keeps a rename from colliding with the domain's own slug —
-    the slug never changes, so re-saving a domain under a new name must not be
-    refused by the row it already owns.
+    `check_slug` is off for a rename. A domain's slug is derived once and
+    frozen, so on an edit nothing about the slug can change — and checking it
+    anyway refuses a rename whose *name* is free purely because some other
+    domain already slugifies the same way, with a message ("X already
+    exists") describing a collision that would never have occurred.
     """
     if not name:
         return 'A domain needs a name.'
-    slug = slugify(name)
-    if not slug:
-        # `slugify('C++')` is 'c', but `slugify('数学')` is '' — and a blank
-        # slug cannot be used as URL state.
-        return f'{name} cannot be used as a URL slug.'
-    clashes = Domain.objects.filter(Q(name=name) | Q(slug=slug)).exclude(pk=exclude_id)
-    if exclude_slug:
-        clashes = clashes.exclude(slug=exclude_slug)
-    if clashes.exists():
+    # Bounded here rather than left to Postgres, matching `_validate_path`:
+    # over the column length this is a `DataError` 500, and under htmx a 500
+    # swaps nothing, so the form appears to do nothing at all.
+    name_max_length = Domain._meta.get_field('name').max_length
+    if name_max_length is not None and len(name) > name_max_length:
+        return 'That name is too long to store.'
+
+    clashes = Domain.objects.filter(name=name)
+    if check_slug:
+        slug = slugify(name)
+        if not slug:
+            # `slugify('C++')` is 'c', but `slugify('数学')` is '' — and a blank
+            # slug cannot be used as URL state.
+            return f'{name} cannot be used as a URL slug.'
+        clashes = Domain.objects.filter(Q(name=name) | Q(slug=slug))
+    if clashes.exclude(pk=exclude_id).exists():
         return f'{name} already exists.'
+    return ''
+
+
+def _validate_display_order(raw: str) -> str:
+    """Reject a display order Postgres would reject, in words.
+
+    `Domain.display_order` is a `PositiveIntegerField`, which carries a
+    `CHECK >= 0` — so a negative value is an `IntegrityError` 500 rather than
+    a message. The template's `min="0"` is a client-side hint on a route that
+    is reachable without it.
+
+    A non-numeric value stays a 0 default rather than an error: the field is
+    a spinner whose empty state is ordinary, and `_as_int` has always read it
+    that way.
+    """
+    stripped = raw.strip()
+    if stripped and _as_int(stripped) < 0:
+        return 'A display order cannot be negative.'
     return ''
 
 
@@ -570,6 +602,18 @@ def admin_recategorise(request: HttpRequest) -> HttpResponse:
     one implementation of it. The command's own closing summary line is
     reported back verbatim — this screen states what the command did, it
     does not paraphrase it.
+
+    # NOTE: synchronous, in the request thread, over every package. Two
+    # consequences, both accepted rather than missed. It is an O(rules ×
+    # packages) regex walk against a ~1400-package catalogue, so the request
+    # is slow by construction; and `CategoryRule.clean()` only checks that a
+    # pattern *compiles*, not that it terminates, so an admin who enters a
+    # catastrophically backtracking pattern (`(a+)+$`) ties up a worker for
+    # as long as it runs. Admin-only and self-inflicted — the generated
+    # per-package override patterns are safe by construction (`re.escape`
+    # plus a literal alternation) — and moving it to Celery would cost the
+    # summary line this screen exists to show. Revisit if either the
+    # catalogue or the rule table grows an order of magnitude.
     """
     output = io.StringIO()
     call_command('recategorise', stdout=output)

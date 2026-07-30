@@ -35,7 +35,9 @@
       <span>name</span>
       <span>order</span>
       <span>packages</span>
-      {# the fourth and fifth columns hold each row's `save` and `remove` controls #}
+      {# the fourth and fifth columns hold each row's `save` and `remove` #}
+      {# controls, and need no headings — see `.admin-domain--head` for why #}
+      {# this grid carries five columns while a data row's form carries four #}
     </div>
     {% for domain in domains %}
       <div class="admin-domain" data-domain-row="{{ domain.slug }}">
@@ -43,25 +45,41 @@
               hx-post="{% url 'admin_domain_update' domain.id %}"
               hx-target="#admin-rules"
               hx-swap="outerHTML">
+          {% comment %}
+            Every label carries the domain's name. Without it a screen-reader
+            user tabbing this table hears "domain name", "display order",
+            "remove" repeated once per row, with nothing saying which row they
+            are on — worst on `remove`, the one control that cannot be undone.
+          {% endcomment %}
           <input class="admin-input"
                  type="text"
                  name="name"
                  value="{{ domain.name }}"
-                 aria-label="domain name">
+                 aria-label="{{ domain.name }} name">
           <input class="admin-input admin-domain__order"
                  type="number"
                  name="display_order"
                  value="{{ domain.display_order }}"
                  min="0"
-                 aria-label="display order">
+                 aria-label="{{ domain.name }} display order">
           <span class="admin-domain__count">{{ domain.package_count }}</span>
           <button class="admin-domain__save" type="submit">save</button>
         </form>
         {% if domain.deletable %}
+          {% comment %}
+            The only destructive control in the project — a scan root can be
+            disabled, a mapping rule retyped, but this cascades the domain's
+            rules away and cannot be undone by recreating it. `hx-confirm` is
+            a native `confirm()`, so it adds no dependency and no animation,
+            and it names both the domain and what removing it costs.
+          {% endcomment %}
           <form hx-post="{% url 'admin_domain_delete' domain.id %}"
                 hx-target="#admin-rules"
-                hx-swap="outerHTML">
-            <button class="admin-rule__remove" type="submit">remove</button>
+                hx-swap="outerHTML"
+                hx-confirm="Remove {{ domain.name }}? Its {{ domain.package_count }} package{{ domain.package_count|pluralize }} move to Uncategorised and its mapping rules are deleted. This cannot be undone.">
+            <button class="admin-rule__remove"
+                    type="submit"
+                    aria-label="remove {{ domain.name }}">remove</button>
           </form>
         {% else %}
           <span class="admin-domain__protected">kept</span>

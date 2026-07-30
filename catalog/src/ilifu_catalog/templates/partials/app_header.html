@@ -109,8 +109,12 @@
                     {# submit buttons: `aria-checked` on a `menuitemradio` #}
                     {# needs to sit on the control itself, and a button is #}
                     {# the control. #}
+                    {# `role="group"` on the form: a `menuitemradio` has a #}
+                    {# required owning context of menu/menubar/group, and an #}
+                    {# unnamed `<form>` is a generic container that does not #}
+                    {# reliably preserve that ownership in the a11y tree. #}
                     {% for choice in header_themes %}
-                        <form method="post" action="{% url 'set_theme' %}">
+                        <form method="post" action="{% url 'set_theme' %}" role="group">
                             {% csrf_token %}
                             <input type="hidden" name="theme" value="{{ choice.name }}">
                             <input type="hidden" name="next" value="{{ header_return_to }}">

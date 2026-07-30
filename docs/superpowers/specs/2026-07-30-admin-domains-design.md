@@ -143,7 +143,7 @@ One transaction:
 
 ```python
 moved = Package.objects.filter(domain=domain).update(domain=uncategorised)
-domain.delete()   # CASCADEs its CategoryRule rows
+domain.delete()  # CASCADEs its CategoryRule rows
 ```
 
 Reported in the panel the way `recategorise` already reports its own summary line:
@@ -205,6 +205,16 @@ refusal branches need the tests above. No migration: `Domain` is unchanged.
    public list. That is already true of the seeded empty domains, so it is not hidden.
 3. **Deleting a domain deletes its mapping rules.** Unavoidable given `CASCADE`, and correct
    — but it means a delete-then-recreate is not a round trip, and the summary line says so.
+   Because of that, `remove` is the one control in the project that asks first: it carries an
+   `hx-confirm` naming the domain and its package count. A summary line explains a loss after
+   it has happened; this is the only place that is not good enough, since nothing here can put
+   the rules back. `hx-confirm` is a native `confirm()`, so it adds no dependency and no
+   animation.
+4. **Both domain forms validate before they write.** An over-long name and a negative display
+   order are refused in words, not as a `DataError`/`IntegrityError` 500 — under htmx a 500
+   swaps nothing, so the form would appear simply not to work. On a *rename* the slug is not
+   checked at all: it is frozen, so a slug collision cannot occur, and checking anyway refused
+   legitimate renames with a message that was untrue.
 
 ## Out of scope
 

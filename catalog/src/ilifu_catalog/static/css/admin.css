@@ -532,13 +532,33 @@
   font-size: var(--fs-11-5);
 }
 
-.admin-domain__edit,
-.admin-domain--head,
-.admin-domain--add {
+.admin-domain__edit {
   display: grid;
   grid-template-columns: 1fr 90px 90px 70px;
   gap: var(--space-11);
   align-items: center;
+}
+
+/* The head and add rows are single grids spanning the whole row, so they need
+   the edit form's four columns *plus* the outer grid's `remove` column, or
+   their labels sit one 90px track left of the inputs they name.
+
+   The two arrangements line up exactly because the gap is the same
+   everywhere: a data row's nested form gets `width - 90 - gap`, and these
+   five columns leave their first track exactly that wide. Changing the gap
+   on one and not the other is what would break it. */
+.admin-domain--head,
+.admin-domain--add {
+  display: grid;
+  grid-template-columns: 1fr 90px 90px 70px 90px;
+  gap: var(--space-11);
+  align-items: center;
+}
+
+/* Spans the save and remove columns, which have no counterpart on this row.
+   Without it the button is squeezed into the 90px `packages` track. */
+.admin-domain--add .admin-btn {
+  grid-column: 3 / -1;
 }
 
 .admin-domain--head {

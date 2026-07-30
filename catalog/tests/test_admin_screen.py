@@ -1323,3 +1323,168 @@ def test_should_reopen_the_panel_with_the_error_when_a_domain_post_arrives_witho
     assert response.status_code == 302
     assert f'{views_admin.RULES_PARAM}=1' in response['Location']
     assert views_admin.ERROR_PARAM in response['Location']
+
+
+# ---- validation ---------------------------------------------------------
+
+
+class TestDomainInputValidation:
+    """Two ordinary inputs reached Postgres as a 500 instead of a message.
+
+    Both values come straight off a form: a name longer than
+    `Domain.name`'s 100 characters raises `DataError`, and a negative
+    `display_order` violates the `CHECK >= 0` that Postgres gives a
+    `PositiveIntegerField`. Under htmx a 500 is worse than it looks — the
+    swap never happens, so the panel does not update and the control simply
+    appears dead, with no message anywhere saying why.
+
+    The template's `min="0"` is a client-side hint, not a constraint; the
+    route is reachable without it.
+
+    This is also the standard the module already holds itself to elsewhere:
+    `_validate_path` bounds its length "so an over-long path is refused in
+    words on the screen rather than as a `DataError` 500", and `_create_rule`
+    runs `full_clean()`.
+    """
+
+    def test_should_refuse_a_domain_name_too_long_to_store(self, client: Client) -> None:
+        response = client.post(
+            DOMAIN_CREATE_URL, {'name': 'D' * 101, 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        assert 'too long' in response.content.decode()
+        assert not Domain.objects.filter(name='D' * 101).exists()
+
+    def test_should_accept_a_domain_name_that_exactly_fills_the_column(
+        self, client: Client
+    ) -> None:
+        # The bound must be the column's own, not one short of it.
+        name = 'D' * 100
+
+        client.post(DOMAIN_CREATE_URL, {'name': name, 'display_order': '1'}, **HTMX_HEADERS)
+
+        assert Domain.objects.filter(name=name).exists()
+
+    def test_should_refuse_a_negative_display_order_when_creating(self, client: Client) -> None:
+        response = client.post(
+            DOMAIN_CREATE_URL, {'name': 'Statistics', 'display_order': '-1'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        assert 'display order' in response.content.decode().lower()
+        assert not Domain.objects.filter(name='Statistics').exists()
+
+    def test_should_refuse_a_negative_display_order_when_editing(self, client: Client) -> None:
+        domain = Domain.objects.get(slug='bioinformatics')
+
+        response = client.post(
+            _domain_url(domain), {'name': domain.name, 'display_order': '-5'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        domain.refresh_from_db()
+        assert domain.display_order >= 0
+
+    def test_should_refuse_a_rename_too_long_to_store(self, client: Client) -> None:
+        domain = Domain.objects.get(slug='bioinformatics')
+
+        response = client.post(
+            _domain_url(domain), {'name': 'D' * 101, 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        assert response.status_code == 200
+        domain.refresh_from_db()
+        assert domain.name == 'Bioinformatics'
+
+    def test_should_allow_a_rename_whose_slug_would_collide_with_another_domain(
+        self, client: Client
+    ) -> None:
+        """On a rename the slug is frozen, so a slug clash cannot happen.
+
+        Checking it anyway refuses a legitimate rename and explains it with a
+        message that is simply untrue — "Radio Astronomy already exists" when
+        no domain has that name, and when nothing about the renamed domain's
+        slug would change. The *name* still has to be unique; that is the
+        constraint that actually exists.
+        """
+        domain = Domain.objects.get(slug='bioinformatics')
+
+        client.post(
+            _domain_url(domain), {'name': 'Radio Astronomy', 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        domain.refresh_from_db()
+        assert domain.name == 'Radio Astronomy'
+        assert domain.slug == 'bioinformatics'
+
+    def test_should_still_refuse_a_rename_onto_another_domains_name(self, client: Client) -> None:
+        domain = Domain.objects.get(slug='bioinformatics')
+        taken = Domain.objects.exclude(pk=domain.pk).first()
+        assert taken is not None
+
+        response = client.post(
+            _domain_url(domain), {'name': taken.name, 'display_order': '1'}, **HTMX_HEADERS
+        )
+
+        assert 'already exists' in response.content.decode()
+        domain.refresh_from_db()
+        assert domain.name == 'Bioinformatics'
+
+
+class TestDomainRemovalIsConfirmed:
+    """Removing a domain is the first genuinely destructive control here.
+
+    A scan root can only be disabled; a mapping rule is one row to retype.
+    This deletes the domain's `CategoryRule` rows via `CASCADE` and moves
+    every package it held to Uncategorised — a delete-then-recreate is not a
+    round trip, as the design spec's own "Known consequences" says. Yet the
+    button sat one click away, on a visually uniform row, directly beside
+    `save`, reading `remove` on every row with nothing naming which.
+
+    `hx-confirm` is a native `confirm()`: no animation, no new dependency,
+    consistent with a design whose only motion is two transient labels.
+    """
+
+    def test_should_confirm_before_removing_a_domain(self, client: Client) -> None:
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'hx-confirm' in row
+
+    def test_should_name_the_domain_and_its_cost_in_the_confirmation(self, client: Client) -> None:
+        # A confirmation that does not say what is about to be lost is a
+        # keystroke, not a decision.
+        _package('samtools', domain_slug='bioinformatics')
+
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'Bioinformatics' in row
+        assert 'Uncategorised' in row
+
+    def test_should_give_each_removal_button_a_name_that_says_which_row(
+        self, client: Client
+    ) -> None:
+        # Every button read `remove`, so a screen-reader user tabbing the
+        # table hears the same word on every row with nothing to tell them
+        # apart — on the one control that cannot be undone.
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'aria-label="remove Bioinformatics"' in row
+
+    def test_should_give_each_domain_input_a_name_that_says_which_row(self, client: Client) -> None:
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, 'bioinformatics')
+        assert 'aria-label="Bioinformatics name"' in row
+        assert 'aria-label="Bioinformatics display order"' in row
+
+    def test_should_not_offer_a_confirmation_for_the_domain_that_cannot_be_removed(
+        self, client: Client
+    ) -> None:
+        body = client.get(RULES_URL, **HTMX_HEADERS).content.decode()
+
+        row = _domain_row(body, UNCATEGORISED_DOMAIN_SLUG)
+        assert 'hx-confirm' not in row

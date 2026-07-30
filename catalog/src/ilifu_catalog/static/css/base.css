@@ -70,6 +70,10 @@
   /* Borders are 1px only, everywhere. There is no shadow token — this
      design has no shadows at all, on purpose. */
   --border-width: 1px;
+
+  /* An outline, not a border, so it can be 2px without contradicting the
+     rule above and without shifting layout when it appears. */
+  --focus-ring-width: 2px;
 }
 
 /* ---- Base element styles -------------------------------------------- */
@@ -197,4 +201,31 @@ a:hover {
 .btn--outline-accent:hover,
 .btn--outline-neutral:hover {
   background: var(--panel2);
+}
+
+/* ---- Keyboard focus -------------------------------------------------- */
+
+/* Several component rules set `outline: 0` on the element itself rather than
+   on `:focus` — `.admin-input`, `.admin-select`, the catalog search field and
+   the categorise select, the request form's inputs. That removes the
+   browser's focus ring for keyboard users as well as pointer users, leaving
+   no way to tell where you are while tabbing.
+
+   `:focus-visible` fires only when the browser judges focus to warrant an
+   indicator — keyboard, not a click — so this restores the ring without
+   drawing a box around every clicked input, which is what those rules were
+   suppressing in the first place.
+
+   Spelled out per element rather than with `:where()` so the specificity
+   (0,1,1) beats the single-class rules that set `outline: 0`; inside
+   `:where()` it would tie with them and lose to whichever loaded last. */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: 2px;
 }

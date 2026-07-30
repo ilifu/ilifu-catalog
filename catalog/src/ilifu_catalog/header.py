@@ -27,9 +27,17 @@ from ilifu_catalog.theming import theme_choices, theme_for_request
 def signed_in_header_context(request: HttpRequest) -> dict[str, object]:
     """The account menu's context for `partials/app_header.html`.
 
-    `get_full_path`, not `path`: choosing a theme from a filtered catalog
-    view returns to that same filtered view rather than dropping the query
-    the user had built up.
+    `get_full_path`, not `path`: a theme chosen from a filtered view returns
+    to that view's query string rather than dropping it.
+
+    # NOTE: on the catalog screen that is the URL *as the page was loaded*,
+    # not the state htmx has since pushed. The header renders only on a full
+    # page load — neither `results_response.html` nor `detail_response.html`
+    # includes it or swaps it out of band — so someone who searches, picks a
+    # package and then changes theme lands back where they started. Reading
+    # the return path from `window.location` on submit would fix it; left as
+    # is because the alternative is the header's only piece of JavaScript,
+    # and this is a preference change, not navigation.
     """
     return {
         'header_themes': theme_choices(theme_for_request(request)),
