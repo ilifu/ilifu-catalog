@@ -96,12 +96,55 @@ quietly running on a shared placeholder.
 | `OIDC_OP_TOKEN_ENDPOINT` | back-channel — fetched by the app server |
 | `OIDC_OP_USER_ENDPOINT` | back-channel |
 | `OIDC_OP_JWKS_ENDPOINT` | back-channel |
+| `ILIFU_ADMIN_EMAILS` | comma-separated email addresses; parsed as a plain string like the hosts list. **Nobody can reach the admin screen without this**, which is why it has no default in production |
 
 Against real Keycloak all four endpoints are externally reachable and the front/back-channel
 distinction disappears; it only matters against the in-process development issuer.
 
-Admin access is gated on the claim `ilifu-software-admin`, read from **either** `groups` or
-`realm_access.roles` — configure whichever your realm already populates.
+### Admin access, and how to revoke it
+
+Admin is **not** a Keycloak group. The ilifu realm sends no `groups` claim and no
+`realm_access` claim, so there is nothing on the SSO side to configure and nothing for SSO
+ops to maintain. Instead, `ILIFU_ADMIN_EMAILS` lists the addresses that get admin, the app
+compares the `email` claim against it at each login, and writes the *result* into the
+`ilifu-software-admin` Django group.
+
+Three consequences the playbook and its operators need to know:
+
+1. **The app stores no email address at all** — not on the user, not hashed, not in a log
+   line. Only the group membership persists. So the catalogue cannot tell you who its admins
+   *ought* to be without a login to read claims from, and there is no reconciliation job.
+2. **An address only grants admin if the claim carries `email_verified: true`.** If the realm
+   permits self-service email changes, an unverified match would be a self-promotion route,
+   so it is refused and logged (by subject, never by address). If admins are unexpectedly
+   locked out, check that the realm populates that claim.
+3. **The realm must grant this client the `profile` client scope.** The app reads
+   `preferred_username`, `name`, `given_name` and `family_name` from it. Without them every
+   user's stored username silently becomes their subject UUID — no error, just UUIDs in the
+   page header and the admin request queue.
+
+**Revoking an admin takes three steps, and the third is not optional:**
+
+```
+1. remove the address from ILIFU_ADMIN_EMAILS
+2. redeploy, so all three app containers read the new value
+3. docker compose exec -T web python manage.py revoke_software_admins
+```
+
+Step 3 exists because membership is only re-derived at *login*: without it, the removed
+admin's existing session keeps working for up to `SESSION_COOKIE_AGE` — Django's default is
+two weeks. The command empties the group (everyone still listed earns it back at their next
+sign-in), deletes every session row **and** clears the default cache. That last part is the
+trap: `SESSION_ENGINE` is `cached_db`, which reads the cache before the database and trusts
+it, so deleting session rows by hand signs nobody out. Use the command rather than SQL.
+
+### One realm-configuration dependency worth recording
+
+Users are matched on the OIDC `sub`, stored in `accounts.OIDCIdentity`. OIDC only guarantees
+`sub` is stable for a given issuer **and client**, so switching the realm to pairwise subject
+identifiers, or pointing the deployment at a different `OIDC_RP_CLIENT_ID`, invalidates every
+row at once. The symptom is not an error: every user silently gets a brand-new account with
+an empty request history.
 
 ### Required in practice, but with a working default
 
@@ -162,6 +205,13 @@ queries it unconditionally. There is no repair short of `docker compose down -v`
 migrations are append-only again, and CI runs `makemigrations --check --dry-run` so a model
 change without one fails the build.
 
+**`accounts/0001_initial` was regenerated the same way, for the same reason**, when
+`OIDCIdentity` was added — again *under its existing name*, again safe only because nothing
+has been deployed. Any development database that predates it must be recreated with
+`docker compose down -v`, not migrated; `migrate` will report nothing to do and the
+`accounts_oidcidentity` table will not exist, at which point every login fails on the missing
+relation. This is the last such rewrite.
+
 **Rollback** is `IMAGE_TAG=<previous-sha>` and the same two commands — with the standing
 caveat that this does not un-apply migrations. A release containing a destructive migration
 is not rollback-safe by image tag alone; check `catalog/src/ilifu_catalog/software/
@@ -174,8 +224,11 @@ done by hand. **None of these has a management command** — that is a known gap
 under "Open" in the README, not an omission here. `README.md` §"First run" has the full
 walkthrough; the shape is:
 
-1. **Sign in** at `/` via OIDC. The first sign-in creates the Django user; admin
-   screens additionally require the `ilifu-software-admin` claim.
+1. **Sign in** at `/` via OIDC. The first sign-in creates the Django user — any user the
+   realm authenticates gets an account, with no group membership required. Admin screens
+   additionally require that the person's verified email address appears in
+   `ILIFU_ADMIN_EMAILS`, so make sure at least one real address is listed *before* this step
+   or nobody can complete step 2.
 2. **Register the scan roots** — one `ScanRoot` row per `(path, kind)` the collector will
    upload, via `/admin/scan`. Ingest rejects any snapshot whose
    `(root, kind)` has no row, so this must come first.
