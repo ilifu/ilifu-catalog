@@ -128,8 +128,19 @@ UNCATEGORISED_DOMAIN_SLUG = 'uncategorised'
 #: The six domains from the design (`(name, slug)`, in display order). The
 #: seed data migration is the only place this is consumed at runtime; it is
 #: exposed here too so tests don't have to duplicate the list by hand.
+#: Seeded by `0003_seed_default_domains`, whose `enumerate` turns this order
+#: into `display_order` — so the sequence here is the order the accordion and
+#: the admin table show, and `Uncategorised` stays last on purpose.
+#:
+#: `system` is the design's six plus one. It was not in the handoff; it was
+#: added by an admin through the Category mapping panel once a real cluster
+#: scan showed how much of the catalogue is toolchain plumbing (`hwloc`,
+#: `pmix`, `jemalloc`, `gettext`, …) that belongs in none of the six and made
+#: `Uncategorised` unusable as a triage queue. Seeded rather than left to be
+#: recreated by hand because `0005`'s rules now point at it.
 DEFAULT_DOMAINS: tuple[tuple[str, str], ...] = (
     ('Radio astronomy', 'radio-astronomy'),
+    ('system', 'system'),
     ('Bioinformatics', 'bioinformatics'),
     ('Languages & compilers', 'languages-compilers'),
     ('ML & data science', 'ml-data-science'),

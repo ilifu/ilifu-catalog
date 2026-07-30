@@ -39,6 +39,22 @@ from ilifu_catalog.software.models import CategoryRule, CategoryRuleType, Domain
 #: priority 100 the next time `recategorise` ran.
 OVERRIDE_RULE_PRIORITY: Final[int] = 0
 
+#: Priority of the per-package pins *shipped* by migration 0005 — an admin's
+#: hand triage of a real cluster scan, seeded so a fresh database reproduces
+#: it instead of starting again from 55 packages in Uncategorised.
+#:
+#: Between the two existing bands, and both boundaries carry weight. Below
+#: 100–500, so a pin beats the broad rule it was written to correct. Above
+#: `OVERRIDE_RULE_PRIORITY`, so a live `categorise as` click still overrules
+#: anything shipped here — a seeded pin is a default, not a verdict, and
+#: seeding into the override band would have made the two indistinguishable.
+#:
+#: Lives here rather than in the migration because the ordering *between*
+#: these two numbers is the whole invariant, and a reader checking it should
+#: not have to open a file they cannot import (`0005_…` is not a valid module
+#: name).
+HAND_TRIAGE_PRIORITY: Final[int] = 50
+
 
 def resolve_domain(
     package_name: str,

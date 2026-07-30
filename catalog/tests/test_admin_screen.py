@@ -1271,6 +1271,7 @@ def test_should_list_the_domains_in_display_order_when_the_panel_is_opened(
     rendered = re.findall(r'data-domain-row="([^"]+)"', body)
     assert rendered == [
         'radio-astronomy',
+        'system',
         'languages-compilers',
         'ml-data-science',
         'workflow-utilities',
