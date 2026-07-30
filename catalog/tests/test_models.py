@@ -42,7 +42,11 @@ from ilifu_catalog.software.models import (
     hash_token,
     version_sort_key,
 )
-from ilifu_contracts.snapshot import LibraryPayload
+from ilifu_contracts.snapshot import (
+    MAX_LIBRARY_NAME_LENGTH,
+    MAX_LIBRARY_VERSION_LENGTH,
+    LibraryPayload,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -482,6 +486,26 @@ def test_should_offer_exactly_the_ecosystems_the_contract_allows() -> None:
     contract_values = set(get_args(LibraryPayload.model_fields['ecosystem'].annotation))
 
     assert set(LibraryEcosystem.values) == contract_values
+
+
+@pytest.mark.parametrize(
+    ('field_name', 'contract_limit'),
+    [('name', MAX_LIBRARY_NAME_LENGTH), ('library_version', MAX_LIBRARY_VERSION_LENGTH)],
+)
+def test_should_bound_the_contract_at_exactly_the_column_that_stores_it(
+    field_name: str, contract_limit: int
+) -> None:
+    """The contract's length limit and the column's must agree, both ways.
+
+    Too loose and an over-long value from a third-party metadata file reaches
+    Postgres as a `DataError`, aborting the whole ingest transaction — and
+    identically on every rescan, so one library costs the root every future
+    scan. Too tight and real libraries are refused with a 422 for no reason.
+
+    Like the ecosystem test above, the two declarations live in packages that
+    never import each other, so nothing but this connects them.
+    """
+    assert Library._meta.get_field(field_name).max_length == contract_limit
 
 
 def test_should_reject_a_duplicate_library_name_in_the_same_ecosystem_on_one_version() -> None:

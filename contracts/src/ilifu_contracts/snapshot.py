@@ -32,6 +32,13 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 MIN_MAN_SECTION = 1
 MAX_MAN_SECTION = 9
 
+#: Must equal `software.Library.name.max_length` and `.library_version`'s. A
+#: test in the catalog suite asserts they agree, so widening the column
+#: without widening these fails in the suite rather than as a 422 from a
+#: cluster login node.
+MAX_LIBRARY_NAME_LENGTH = 200
+MAX_LIBRARY_VERSION_LENGTH = 100
+
 
 class SnapshotPayload(BaseModel):
     """Base for every snapshot payload model: immutable, unknown fields refused."""
@@ -101,9 +108,17 @@ class LibraryPayload(SnapshotPayload):
     there is nothing to gain by executing anything to read it.
     """
 
+    #: The lengths of `software.Library.name` and `.library_version`. Bounded
+    #: here because both values come from files nobody in this project wrote
+    #: — thousands of third-party `METADATA` and `DESCRIPTION` headers — and
+    #: an over-long one reaching Postgres is a `DataError` that aborts the
+    #: whole of `apply_snapshot`'s transaction. Every rescan then reads the
+    #: same file and fails the same way, so one unlucky library costs the root
+    #: every future scan. A 422 names the file instead, before anything is
+    #: staged.
     ecosystem: Literal['r', 'python']
-    name: str
-    version: str
+    name: str = Field(max_length=MAX_LIBRARY_NAME_LENGTH)
+    version: str = Field(max_length=MAX_LIBRARY_VERSION_LENGTH)
 
     @model_validator(mode='after')
     def _reject_unnamed_library(self) -> Self:

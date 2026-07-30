@@ -168,6 +168,41 @@ class TestLibraryPayload:
         with pytest.raises(ValidationError, match='non-empty'):
             LibraryPayload(ecosystem='python', name=name, version=version)
 
+    @pytest.mark.parametrize(
+        ('name', 'version'),
+        [('n' * 201, '1.0.0'), ('numpy', 'v' * 101)],
+        ids=['over-long name', 'over-long version'],
+    )
+    def test_should_reject_a_library_too_long_for_the_column_that_stores_it(
+        self, name: str, version: str
+    ) -> None:
+        """Bounded here, or one bad metadata file poisons the root forever.
+
+        Both values are read straight out of third-party files — thousands of
+        `METADATA` and `DESCRIPTION` files nobody in this project wrote. The
+        columns behind them are `max_length=200` and `100`, and an over-long
+        value reaches Postgres as a `DataError` that aborts
+        `apply_snapshot`'s whole `transaction.atomic()` block. Every
+        subsequent rescan reads the same file and fails identically, so a
+        single unlucky library costs the root every future scan.
+
+        Refusing at the contract turns that into a 422 the collector reports
+        against the one file responsible, before anything is staged.
+        """
+        with pytest.raises(ValidationError):
+            LibraryPayload(ecosystem='python', name=name, version=version)
+
+    @pytest.mark.parametrize(
+        ('name', 'version'), [('n' * 200, '1.0.0'), ('numpy', 'v' * 100)], ids=['name', 'version']
+    )
+    def test_should_accept_a_library_that_exactly_fills_the_column(
+        self, name: str, version: str
+    ) -> None:
+        # The bound has to be the column's, not one short of it: an off-by-one
+        # here rejects real libraries for no reason and is invisible until one
+        # of that exact length shows up.
+        assert LibraryPayload(ecosystem='python', name=name, version=version).name == name
+
     def test_should_default_to_no_libraries_when_a_version_declares_none(self) -> None:
         version = VersionPayload.model_validate(_module_version())
 
