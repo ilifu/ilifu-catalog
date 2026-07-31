@@ -102,8 +102,8 @@ The scoping is enforced on all three ingest endpoints, not just the first — a 
 write into, or complete, a snapshot for a root it does not own, even if it learns that
 snapshot's id. A token scoped to nothing can ingest nothing.
 
-**4. Scan.** On a cluster login node — not in the container, which cannot see cluster
-storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
+**4. Scan.** On a cluster node that mounts the trees being scanned (usually a login node)
+— not in the container, which cannot see cluster storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
 `lmod` on `PATH`): the collector reads modulefiles through `module show` rather than parsing
 Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`.
 
@@ -170,7 +170,7 @@ is then only ever tested against a fake.
 
 A [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) with three
 members. The split is load-bearing, not cosmetic — it is what keeps Django off the cluster
-login node.
+node the collector runs on.
 
 ```
 contracts/    shared Pydantic snapshot schema — the only code both sides import

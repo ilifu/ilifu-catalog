@@ -14,8 +14,9 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run pre-commit run --all-files       # what CI's lint job runs — the authority
 
-# Collector (runs on a cluster login node, never in the container — it needs
-# lmod for module roots and apptainer for container roots)
+# Collector (runs on a cluster node with the software trees mounted — usually
+# a login node, never in the container — and needs lmod for module roots and
+# apptainer for container roots)
 uv run ilifu-collector scan  --root <path> --kind module --api-base-url <url> --token <tok>
 uv run ilifu-collector watch --root <path> --kind module --api-base-url <url> --token <tok>
                                         # `watch` = debounced rescan on filesystem change;
@@ -203,8 +204,8 @@ which is the difference between reading the code and arguing with it.
   never by renaming the incumbent (which is how a break-glass `createsuperuser` account stays
   unreachable from OIDC). `OIDC_RP_SCOPES` must keep `profile`, or none of those claims arrive.
 - **The watcher runs on the cluster, not the server.** The handoff imagined a server-side
-  watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on the
-  login node instead, debouncing and pushing. This is why "rescan all" in the admin screen
+  watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on a
+  cluster node instead, debouncing and pushing. This is why "rescan all" in the admin screen
   records an intention rather than triggering anything (README gap 4).
 - **Settings are a pydantic-settings model** (`settings/base.py::Settings`), not scattered
   `os.environ` reads. Adding a config variable means adding a typed field there.

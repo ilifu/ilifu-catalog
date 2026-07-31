@@ -5,8 +5,8 @@ software installed on the cluster — modules and containers, their versions, th
 they provide, and their man pages. It runs as six Docker containers on a single host (the
 web app, a background worker and scheduler, Postgres, Redis, and Caddy in front doing TLS),
 and users sign in with their existing ilifu credentials via Keycloak. The catalogue's data
-does not come from the web host at all: a separate scanner runs on a cluster login node and
-pushes what it finds to the site over HTTPS.
+does not come from the web host at all: a separate scanner runs on a cluster node with the
+software trees mounted, and pushes what it finds to the site over HTTPS.
 
 This repository builds and publishes an image. It does **not** deploy — that is owned by a
 separate repository running Ansible. This file is the contract between the two, written for
@@ -256,15 +256,18 @@ walkthrough; the shape is:
    A token is scoped: ingest rejects a snapshot whose `(root, kind)` is not among its
    `allowed_roots`, on all three endpoints.
 
-## 7. The collector is not deployed by this playbook
+## 7. Deploying the collector — a separate job, on the cluster
 
-The scanner runs **on an ilifu cluster login node**, not on the Docker host. A container
-cannot see cluster storage, which is the whole reason the system is split in two — and why
-"rescan all" in the admin screen records an intention rather than triggering anything.
+The scanner runs **inside the cluster**, not on the Docker host: on any node that mounts
+the module and container trees being scanned — a login node is the usual choice, but
+nothing requires one. A container on the web host cannot see cluster storage, which is the
+whole reason the system is split in two — and why "rescan all" in the admin screen records
+an intention rather than triggering anything: it flags roots QUEUED, and the collector's
+next run is what answers the flag.
 
-Deploying it is a separate job with different prerequisites:
+Prerequisites on the chosen node:
 
-- a Python 3.13 environment with `uv`, and this repo's `collector` package installed;
+- a Python 3.13 environment with `uv`, and this repo's collector package installed;
 - read access to the module and container trees being scanned;
 - **lmod, for module roots.** The scanner reads modulefiles through `module show` rather
   than parsing Lua itself, so it needs `LMOD_CMD` and `LMOD_DIR` in its environment (a
@@ -275,15 +278,114 @@ Deploying it is a separate job with different prerequisites:
 - `apptainer` on `PATH` for container roots;
 - `$ILIFU_COLLECTOR_TOKEN` set to the plaintext from §6.3, and network reach to the site.
 
+### Installing it
+
+There is no published wheel; install from a checkout of this repository, pinned to the
+same SHA the web stack was deployed from:
+
 ```bash
-uv run ilifu-collector scan  --root /software/modules/common --kind module \
+git clone https://github.com/ilifu/ilifu-catalog /opt/ilifu-catalog
+cd /opt/ilifu-catalog && git checkout <git-sha>
+uv sync --frozen --package ilifu-catalog-collector
+```
+
+`--package ilifu-catalog-collector` installs the collector and its dependencies only — no
+Django, no Postgres driver — from the workspace lockfile. Keep the flag on `uv run` too: a
+bare `uv run` re-syncs the environment against the workspace root instead, quietly
+installing the rest of the workspace at what would otherwise be service start time.
+
+```bash
+uv run --package ilifu-catalog-collector ilifu-collector scan \
+    --root /software/modules/common --kind module \
     --api-base-url https://catalog.ilifu.ac.za
-uv run ilifu-collector watch --root /software/modules/common --kind module \
+uv run --package ilifu-catalog-collector ilifu-collector watch \
+    --root /software/modules/common --kind module \
     --api-base-url https://catalog.ilifu.ac.za
 ```
 
-`watch` is a debounced rescan on filesystem change; run it under systemd if you want it
-supervised.
+### Running it under systemd
+
+Two modes, which compose:
+
+- **`scan` under a timer** — a periodic full scan. This is the recommended baseline: it is
+  stateless, a failure is a visibly failed unit, and it is what eventually answers the
+  admin screen's "rescan all" flag.
+- **`watch` as a long-running service** — a debounced rescan on filesystem change, for
+  freshness between timer runs. Its loop deliberately swallows rescan errors (a transient
+  upload failure must not kill the watcher), so treat it as an *addition* to the timer,
+  not a replacement — the nightly scan is the backstop that guarantees convergence.
+
+Run **one service (and timer) per `(root, kind)`**; the Ansible role should template these
+from its list of roots. Both modes read the same environment file, which is where the two
+things a systemd unit does not inherit from a login shell must live: the token, and lmod's
+location.
+
+```ini
+# /etc/ilifu-collector/env — mode 0600, owned by the service user.
+# The token is the plaintext from §6.3; it is a bearer credential, hence 0600.
+ILIFU_COLLECTOR_TOKEN=<token>
+# systemd units do not source lmod's profile init; point these at the same
+# paths a login shell exports (echo $LMOD_CMD / $LMOD_DIR to find them).
+LMOD_CMD=/usr/share/lmod/lmod/libexec/lmod
+LMOD_DIR=/usr/share/lmod/lmod/libexec
+```
+
+```ini
+# /etc/systemd/system/ilifu-collector-scan-modules.service
+[Unit]
+Description=Scan /software/modules/common and upload to the software catalogue
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Any account with read access to the tree; it needs nothing else.
+User=catalog-collector
+WorkingDirectory=/opt/ilifu-catalog
+EnvironmentFile=/etc/ilifu-collector/env
+ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector scan \
+    --root /software/modules/common --kind module \
+    --api-base-url https://catalog.ilifu.ac.za
+```
+
+```ini
+# /etc/systemd/system/ilifu-collector-scan-modules.timer
+[Unit]
+Description=Nightly catalogue scan of /software/modules/common
+
+[Timer]
+# Before 02:00: Celery beat regenerates the anonymous public list at 02:00,
+# so a scan that lands first is reflected in that night's regeneration.
+OnCalendar=*-*-* 01:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+The optional watcher is the same unit minus the timer, with supervision:
+
+```ini
+# /etc/systemd/system/ilifu-collector-watch-modules.service
+[Unit]
+Description=Watch /software/modules/common and rescan the catalogue on change
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=catalog-collector
+WorkingDirectory=/opt/ilifu-catalog
+EnvironmentFile=/etc/ilifu-collector/env
+ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector watch \
+    --root /software/modules/common --kind module \
+    --api-base-url https://catalog.ilifu.ac.za
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
 
 **`--api-base-url` must be `https://`** (or `http://localhost` for the development stack).
 The collector refuses anything else before it scans, because the request carries the bearer
