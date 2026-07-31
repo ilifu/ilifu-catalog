@@ -37,6 +37,14 @@ _a_stored_field` sweep exists to keep that true for every combination of
 present and absent claims, because it was previously false: the old
 display-name chain ended `... or email or subject`.
 
+One honest limit on that guarantee: `given_name`/`family_name` (and
+`preferred_username`) are user-editable in the same Keycloak account console
+the `email_verified` rule exists for, so a person who types their address
+into their own name fields will see it stored and rendered. That is their
+input being displayed, not the email claim being persisted — the invariant
+this module enforces is that the address the IdP asserts never lands in a
+stored field, not that no stored string can look like one.
+
 ## Matching rule: exact equality after normalising both sides
 
 Both the claim and every allow-list entry are stripped and case-folded, and

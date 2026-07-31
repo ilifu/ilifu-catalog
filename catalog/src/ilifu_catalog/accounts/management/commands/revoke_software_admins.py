@@ -90,9 +90,13 @@ class Command(BaseCommand):
         # the commit, the two agree.
         caches['default'].clear()
 
+        # The line an operator reads under pressure, so it matches the module
+        # docstring: the clear is a FLUSHDB, and naming only the sessions
+        # would misreport the blast radius.
         self.stdout.write(
-            f'revoked {revoked} admin(s), ended {sessions_ended} session(s), '
-            f'and cleared the session cache'
+            f'revoked {revoked} admin(s), ended {sessions_ended} session(s), and flushed the '
+            f'default cache (sessions, the public list, and Celery task results share it; '
+            f'ingest staging and the broker are untouched)'
         )
         self.stdout.write(
             'admins listed in ILIFU_ADMIN_EMAILS regain the group at their next sign-in'

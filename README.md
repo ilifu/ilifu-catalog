@@ -191,7 +191,8 @@ software/     the domain. models, the ingest API (api.py) and its staging
               (snapshots.py), the diff engine (ingest.py), search, category
               rules, the man renderer, Celery tasks, and one view module per
               screen (views_catalog / views_public / views_admin / views_manpage)
-accounts/     OIDC backend and claim mapping (claims.py — the admin gate),
+accounts/     OIDC backend and claim mapping (claims.py — the admin *decision*;
+              the two gates that enforce it live in permissions.py),
               OIDCIdentity (the subject a login is matched on), UserProfile
               (theme), and the revoke_software_admins command
 requests_app/ the software request form and its licence gating
@@ -253,8 +254,9 @@ group membership is required or checked.
 claim against that list and writes the *result* into the `ilifu-software-admin` Django group,
 which is what the two gates in `accounts/permissions.py` check.
 
-**The app stores no email address.** The claim decides the group and is then dropped — no
-column, no hash, no log line. That is why the admin screen names the environment variable
+**The app stores no email address.** The claim decides the group and is then dropped —
+nothing on the user (stock `auth.User` keeps its `email` column; nothing writes it), no
+hash, no log line. That is why the admin screen names the environment variable
 rather than listing its contents, why support's request notification tells them to look the
 requester up in Keycloak, and why revoking an admin is a procedure rather than an edit:
 

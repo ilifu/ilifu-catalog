@@ -131,11 +131,12 @@ from ilifu_catalog.theming import theme_for_request
 #: than repeating the path.
 ADMIN_SCAN_ROUTE: Final[str] = 'admin_scan'
 
-#: The environment variable that decides who sees this screen, named in the
-#: title row so an admin can tell where their own access comes from. The
-#: handoff spec puts "keycloak group: <name>" in that slot; admin no longer
-#: comes from a group claim — the realm sends none — so the spec's copy would
-#: be false, and pointing at SSO would send an operator to the wrong system.
+#: NOTE: the environment variable that decides who sees this screen, named in
+#: the title row so an admin can tell where their own access comes from. This
+#: is a documented deviation from the handoff spec, which puts "keycloak
+#: group: <name>" in that slot; admin no longer comes from a group claim — the
+#: realm sends none — so the spec's copy would be false, and pointing at SSO
+#: would send an operator to the wrong system.
 ADMIN_ALLOW_LIST_VAR: Final[str] = 'ILIFU_ADMIN_EMAILS'
 
 #: How recently a snapshot must have landed for the watcher to count as

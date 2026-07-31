@@ -185,7 +185,8 @@ which is the difference between reading the code and arguing with it.
   fixture users (plain, admin, and an unverified one carrying the admin's address).
   `settings.prod` hardcodes `DEBUG = False` and drops every OIDC default, so production cannot
   boot pointed at the fake issuer.
-- **The app stores no email address, anywhere.** Not a column, not a hash, not a log line —
+- **The app stores no email address, anywhere.** Not on the user (stock `auth.User` keeps its
+  `email` column; nothing writes it), not a hash, not a log line —
   `MappedIdentity` has no `email` field, so the backend cannot persist one by accident, and
   `describe_user_by_claims` is overridden because mozilla's default logs the address. Three
   consequences that look like bugs until you know: the admin badge names the env var instead
