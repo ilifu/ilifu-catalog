@@ -162,16 +162,20 @@ def subject_from_claims(claims: Mapping[str, Any]) -> str:
 
 
 def normalise_email(value: Any) -> str:
-    """Strip and case-fold an address for comparison; `''` for anything unusable.
+    """Strip and lowercase an address for comparison; `''` for anything unusable.
 
-    `casefold` rather than `lower` because allow-list entries are typed by a
-    human into a `.env` file, and case-folding is the correct
-    case-insensitive comparison for text (it maps `ẞ` and `ss` together,
-    where `lower` does not).
+    `lower` rather than `casefold`, and the distinction is a security edge
+    rather than pedantry: `casefold` is a *compatibility* fold, so it also
+    maps the ligature `ﬁ` onto `fi` and `ẞ` onto `ss` — meaning a verified
+    mailbox at a visually-identical non-ASCII address would satisfy an
+    ASCII allow-list entry. The module rule is exact equality after case
+    normalisation and nothing else matches; for the ASCII addresses a
+    `.env` file actually holds, `lower` is that rule and `casefold` is
+    quietly more.
     """
     if not isinstance(value, str):
         return ''
-    return value.strip().casefold()
+    return value.strip().lower()
 
 
 def is_admin_email(claims: Mapping[str, Any], admin_emails: Collection[str]) -> bool:

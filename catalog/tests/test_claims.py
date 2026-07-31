@@ -87,10 +87,18 @@ class TestNormaliseEmail:
     def test_should_lowercase_and_strip(self) -> None:
         assert normalise_email('  Riya@Example.AC.ZA  ') == 'riya@example.ac.za'
 
-    def test_should_casefold_rather_than_merely_lowercase(self) -> None:
-        # The German sharp s lowercases to itself but casefolds to 'ss'. An
-        # allow-list is typed by a human, so the two spellings must agree.
-        assert normalise_email('WEIẞ@example.ac.za') == normalise_email('weiss@example.ac.za')
+    def test_should_lowercase_rather_than_casefold(self) -> None:
+        # `casefold` is a *compatibility* fold: it also maps the ligature
+        # `ﬁ` onto `fi` and the sharp s onto `ss`, so a verified mailbox at
+        # a visually-identical non-ASCII address would satisfy an ASCII
+        # allow-list entry. That contradicts the module's documented rule —
+        # exact equality after case normalisation, nothing else matches —
+        # and the docstring's own asymmetry argument decides it: a locked-out
+        # admin is loud, a widened match is silent.
+        assert normalise_email('ﬁrst.admin@example.ac.za') != normalise_email(
+            'first.admin@example.ac.za'
+        )
+        assert normalise_email('WEIẞ@example.ac.za') != normalise_email('weiss@example.ac.za')
 
     def test_should_return_empty_string_for_a_non_string(self) -> None:
         assert normalise_email(12345) == ''
