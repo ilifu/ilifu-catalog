@@ -205,12 +205,12 @@ queries it unconditionally. There is no repair short of `docker compose down -v`
 migrations are append-only again, and CI runs `makemigrations --check --dry-run` so a model
 change without one fails the build.
 
-**`accounts/0001_initial` was regenerated the same way, for the same reason**, when
-`OIDCIdentity` was added — again *under its existing name*, again safe only because nothing
-has been deployed. Any development database that predates it must be recreated with
-`docker compose down -v`, not migrated; `migrate` will report nothing to do and the
-`accounts_oidcidentity` table will not exist, at which point every login fails on the missing
-relation. This is the last such rewrite.
+`OIDCIdentity` deliberately did **not** repeat that pattern: it arrived as an ordinary
+`accounts/0002_oidcidentity`, so a database that ran the old `accounts/0001_initial` migrates
+cleanly — no recreate needed. (It was briefly a rewrite of `0001` on the branch; the failure
+mode — `migrate` exits 0, `accounts_oidcidentity` never exists, every login 500s while the
+public screens keep working — exits 0 and announces nothing, which is why it was demoted to
+an additive migration. The reasoning is recorded in the migration file itself.)
 
 **Rollback** is `IMAGE_TAG=<previous-sha>` and the same two commands — with the standing
 caveat that this does not un-apply migrations. A release containing a destructive migration
