@@ -809,6 +809,31 @@ class TestApplyPendingSnapshotTaskDirectly:
         assert result == {}
         assert Package.objects.count() == 0
 
+    def test_should_drop_the_apply_when_the_root_was_disabled_after_completion(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Disabling a root halts an apply already queued, not just the upload.
+
+        `/complete` succeeds while the root is enabled, the task queues, and
+        an admin unticks the root before the worker reaches it. Applying
+        anyway would change — and with full-snapshot semantics, remove —
+        contents of a root the admin has just switched off, under a row
+        showing `off`.
+        """
+        scan_root = _scan_root()
+        snapshot_id = snapshots.open_snapshot(_declaration())
+        snapshots.stage_batch(snapshot_id, 0, [_samtools_package()])
+        snapshots.complete_snapshot(snapshot_id, 1)
+        scan_root.enabled = False
+        scan_root.save(update_fields=['enabled'])
+
+        with caplog.at_level('ERROR'):
+            result = apply_pending_snapshot(snapshot_id)
+
+        assert result == {}
+        assert Package.objects.count() == 0
+        assert 'disabled' in caplog.text
+
     def test_should_return_empty_result_and_log_when_a_snapshot_would_wipe_the_root(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:

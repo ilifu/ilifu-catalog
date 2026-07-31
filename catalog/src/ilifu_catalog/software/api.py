@@ -90,7 +90,10 @@ def _require_authorized(auth_token: CollectorToken, declaration: SnapshotOpen) -
     a root believes they have stopped it, and both this repo's docs and the
     deployment contract described disabling as a way to retire one. Checked on
     all three endpoints, so disabling also halts a scan already in flight
-    rather than letting it complete into a root that was just switched off.
+    rather than letting it complete into a root that was just switched off —
+    and re-checked by `tasks.apply_pending_snapshot`, because a snapshot
+    `/complete` accepted can still be sitting in the queue when the admin
+    unticks the root.
 
     Disabling is a pause; deleting is the retirement that cascades away the
     root's versions.

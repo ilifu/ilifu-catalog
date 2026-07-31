@@ -66,10 +66,15 @@ def apply_pending_snapshot(snapshot_id: int) -> dict[str, Any]:
         return {}
 
     declaration = staged.declaration
-    scan_root = ScanRoot.objects.filter(path=declaration.root, kind=declaration.kind).first()
+    # `enabled=True`, matching `api._require_authorized`: disabling a root
+    # must also halt an apply that was already queued when the admin unticked
+    # it, or the root's contents change under a row showing `off`.
+    scan_root = ScanRoot.objects.filter(
+        path=declaration.root, kind=declaration.kind, enabled=True
+    ).first()
     if scan_root is None:
         logger.error(
-            'snapshot %s: scan root %r (%s) no longer exists, dropping',
+            'snapshot %s: scan root %r (%s) no longer exists or is disabled, dropping',
             snapshot_id,
             declaration.root,
             declaration.kind,
