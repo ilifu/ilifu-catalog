@@ -90,6 +90,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import unicodedata
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -223,7 +224,11 @@ def resolve_identity(claims: Mapping[str, Any], *, admin_emails: Collection[str]
     given_name, family_name = _split_names(claims)
     return MappedIdentity(
         subject=subject,
-        username=(claimed_username or subject)[:USERNAME_MAX_LENGTH],
+        # NFKC, matching `UserManager.normalize_username`: Django applies it
+        # on create but not on `update_user`'s plain save, so unless the
+        # username is normalised here the collision pre-check can clear a
+        # candidate the insert then folds onto an existing row.
+        username=unicodedata.normalize('NFKC', claimed_username or subject)[:USERNAME_MAX_LENGTH],
         username_from_claim=bool(claimed_username),
         given_name=given_name[:NAME_MAX_LENGTH],
         family_name=family_name[:NAME_MAX_LENGTH],

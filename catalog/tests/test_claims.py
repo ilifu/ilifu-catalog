@@ -253,6 +253,19 @@ class TestResolveIdentity:
         assert identity.username_from_claim is False
         assert identity.username == claims_with()['sub']
 
+    def test_should_normalise_the_username_to_nfkc_like_djangos_create_user(self) -> None:
+        """The mapper must agree with `UserManager.normalize_username`.
+
+        Django NFKC-normalises on *create* only; the update path saves the
+        username as given. Unless the mapper normalises first, the collision
+        pre-check can clear a candidate that the insert then normalises onto
+        an existing row — a permanent refused login misread as a race — and
+        an update can store a form create would have folded.
+        """
+        identity = resolve_identity(claims_with(preferred_username='ﬁona'), admin_emails=NO_ADMINS)
+
+        assert identity.username == 'fiona'
+
     def test_should_require_admin_emails_as_a_keyword_argument(self) -> None:
         """No default: a caller that forgets must fail loudly, not silently deny."""
         with pytest.raises(TypeError):
