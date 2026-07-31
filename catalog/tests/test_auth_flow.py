@@ -340,6 +340,27 @@ class TestBackendUsernameCollisions:
         assert 'sub-second' in caplog.text
         assert '@' not in caplog.text
 
+    def test_should_not_warn_again_on_a_later_login_of_a_disambiguated_account(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """One collision, one warning — not one per login for ever.
+
+        The disambiguated user's every subsequent login still resolves to a
+        name that differs from the one their claims ask for. That is the
+        already-reported state persisting, not a new event; re-warning on
+        each of them buries the log line that means something under copies
+        that mean nothing, plus an extra query per login.
+        """
+        backend = self._backend()
+        backend.create_user(_claims(sub='sub-first'))
+        disambiguated = backend.create_user(_claims(sub='sub-second'))
+        caplog.clear()  # drop the (correct) warning the create itself logged
+
+        with caplog.at_level(logging.WARNING):
+            backend.update_user(disambiguated, _claims(sub='sub-second'))
+
+        assert caplog.records == []
+
 
 class TestBackendAdminAllowList:
     """Admin comes from configuration, and is re-derived on every login."""
@@ -446,7 +467,9 @@ class TestBackendAtomicity:
         monkeypatch.setattr(
             IlifuOIDCAuthenticationBackend,
             '_available_username',
-            classmethod(lambda cls, identity, *, exclude_pk: 'taken-by-the-winner'),
+            classmethod(
+                lambda cls, identity, *, exclude_pk, current_username=None: 'taken-by-the-winner'
+            ),
         )
 
         with pytest.raises(SuspiciousOperation):

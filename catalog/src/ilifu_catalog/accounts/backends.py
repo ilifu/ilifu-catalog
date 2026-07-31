@@ -181,7 +181,9 @@ class IlifuOIDCAuthenticationBackend(OIDCAuthenticationBackend):  # type: ignore
         try:
             with transaction.atomic():
                 if identity.username_from_claim:
-                    user.username = self._available_username(identity, exclude_pk=user.pk)
+                    user.username = self._available_username(
+                        identity, exclude_pk=user.pk, current_username=user.username
+                    )
                 if identity.given_name:
                     user.first_name = identity.given_name
                 if identity.family_name:
@@ -204,7 +206,9 @@ class IlifuOIDCAuthenticationBackend(OIDCAuthenticationBackend):  # type: ignore
         return resolve_identity(claims, admin_emails=_admin_emails())
 
     @classmethod
-    def _available_username(cls, identity: MappedIdentity, *, exclude_pk: Any) -> str:
+    def _available_username(
+        cls, identity: MappedIdentity, *, exclude_pk: Any, current_username: str | None = None
+    ) -> str:
         """The first of `username_candidates` no *other* user holds.
 
         `iexact` rather than `exact`: Django's unique constraint is
@@ -224,13 +228,21 @@ class IlifuOIDCAuthenticationBackend(OIDCAuthenticationBackend):  # type: ignore
         - On update it is the user's own key, so an unchanged name is
           trivially kept and a case-only change in Keycloak renames in place
           instead of colliding with itself.
+
+        `current_username` is what the caller's user is already called, so a
+        disambiguation is only *warned* about when it produces a name the
+        account does not already hold. Without it, every later login of a
+        disambiguated account re-reported the same collision — one warning
+        per login for the life of the account, plus an incumbent query each
+        time — burying the line that meant something under copies that mean
+        nothing.
         """
         others = get_user_model().objects.all()
         if exclude_pk is not None:
             others = others.exclude(pk=exclude_pk)
         for candidate in username_candidates(identity):
             if not others.filter(username__iexact=candidate).exists():
-                if candidate != identity.username:
+                if candidate != identity.username and candidate != current_username:
                     cls._warn_about_a_taken_username(identity, others)
                 return candidate
         raise SuspiciousOperation(
