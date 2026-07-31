@@ -188,6 +188,42 @@ class TestBackendIdentity:
         assert user.username == 'riya.patel'
         assert user.last_name == 'Naidoo'
 
+    def test_should_keep_the_stored_username_when_the_claim_stops_arriving(self) -> None:
+        """A dropped mapper must not rewrite an established name to the UUID.
+
+        Removing the `preferred_username` mapper from the client — or no
+        longer granting `profile` — does not error; the token just carries
+        fewer claims. Without this guard the next login would silently
+        restore the subject-UUID usernames this branch exists to remove.
+        """
+        backend = self._backend()
+        user = backend.create_user(_claims())
+
+        backend.update_user(user, _claims(preferred_username=None))
+
+        user.refresh_from_db()
+        assert user.username == 'riya'
+
+    def test_should_keep_the_stored_names_when_the_name_claims_stop_arriving(self) -> None:
+        backend = self._backend()
+        user = backend.create_user(_claims())
+
+        backend.update_user(user, _claims(name=None, given_name=None, family_name=None))
+
+        user.refresh_from_db()
+        assert (user.first_name, user.last_name) == ('Riya', 'Patel')
+
+    def test_should_adopt_the_claimed_username_when_the_claim_starts_arriving(self) -> None:
+        """The inverse direction still updates: a UUID-named account heals."""
+        backend = self._backend()
+        user = backend.create_user(_claims(preferred_username=None))
+        assert user.username == 'sub-riya'
+
+        backend.update_user(user, _claims())
+
+        user.refresh_from_db()
+        assert user.username == 'riya'
+
     def test_should_keep_the_same_account_across_a_rename(self) -> None:
         """A rename must not orphan anything the user owns."""
         backend = self._backend()

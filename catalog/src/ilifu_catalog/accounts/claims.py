@@ -125,10 +125,18 @@ class MappedIdentity:
     Deliberately carries no `email` field — see the module docstring. The
     three string fields map onto stock `auth.User` columns: `username`,
     `first_name` and `last_name`, each already truncated to fit.
+
+    `username_from_claim` records whether `username` was supplied by the
+    `preferred_username` claim or invented from the subject. The fallback is
+    right on create — an account needs *some* name — but an update must not
+    replay it: a realm that stops mapping the claim does not error, it just
+    sends fewer claims, and overwriting on that evidence would rewrite an
+    established username to the raw UUID with nothing detecting it.
     """
 
     subject: str
     username: str
+    username_from_claim: bool
     given_name: str
     family_name: str
     is_admin: bool
@@ -207,10 +215,12 @@ def resolve_identity(claims: Mapping[str, Any], *, admin_emails: Collection[str]
     exists to prevent. A caller that forgets gets a `TypeError`.
     """
     subject = subject_from_claims(claims)
+    claimed_username = _as_text(claims.get('preferred_username'))
     given_name, family_name = _split_names(claims)
     return MappedIdentity(
         subject=subject,
-        username=(_as_text(claims.get('preferred_username')) or subject)[:USERNAME_MAX_LENGTH],
+        username=(claimed_username or subject)[:USERNAME_MAX_LENGTH],
+        username_from_claim=bool(claimed_username),
         given_name=given_name[:NAME_MAX_LENGTH],
         family_name=family_name[:NAME_MAX_LENGTH],
         is_admin=is_admin_email(claims, admin_emails),

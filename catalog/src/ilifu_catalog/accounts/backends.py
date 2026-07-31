@@ -160,6 +160,16 @@ class IlifuOIDCAuthenticationBackend(OIDCAuthenticationBackend):  # type: ignore
         stores the primary key, and `get_session_auth_hash()` derives from the
         password — so a rename does not orphan a request or sign anyone out.
 
+        A refresh only happens on positive evidence, though. An absent claim
+        is not a rename: a realm that stops mapping `preferred_username` or
+        stops granting `profile` does not error, it just sends fewer claims —
+        and acting on that would rewrite an established username to the raw
+        subject UUID and blank both names, silently, on the next login. So an
+        invented username (`username_from_claim` is `False`) keeps the stored
+        one, and each name field is only overwritten when its claim arrived
+        non-empty. The cost is that a name genuinely *cleared* in Keycloak
+        outlives the clearing here; a rename still propagates.
+
         The `IntegrityError` guard mirrors `create_user`'s, for the same
         reason and with the same shape. `_available_username` checks and then
         saves, so a name freed by a third person's rename can be found free by
@@ -170,9 +180,12 @@ class IlifuOIDCAuthenticationBackend(OIDCAuthenticationBackend):  # type: ignore
         identity = self._identity(claims)
         try:
             with transaction.atomic():
-                user.username = self._available_username(identity, exclude_pk=user.pk)
-                user.first_name = identity.given_name
-                user.last_name = identity.family_name
+                if identity.username_from_claim:
+                    user.username = self._available_username(identity, exclude_pk=user.pk)
+                if identity.given_name:
+                    user.first_name = identity.given_name
+                if identity.family_name:
+                    user.last_name = identity.family_name
                 user.save(update_fields=['username', 'first_name', 'last_name'])
                 self._sync_admin_group(user, identity.is_admin)
         except IntegrityError as error:

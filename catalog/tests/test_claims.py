@@ -219,10 +219,31 @@ class TestResolveIdentity:
         assert identity == MappedIdentity(
             subject='82786d79-6f1c-4ade-b28f-a5931a160985',
             username='riya',
+            username_from_claim=True,
             given_name='Riya',
             family_name='Patel',
             is_admin=True,
         )
+
+    def test_should_record_whether_the_username_came_from_a_claim(self) -> None:
+        """`update_user` needs to know a username was invented, not claimed.
+
+        The subject fallback is right on create — an account needs *some*
+        name — but replaying it on update would rewrite an established
+        username to the raw UUID the moment the `preferred_username` mapper
+        is dropped or `profile` stops being granted.
+        """
+        from_claim = resolve_identity(REALM_CLAIMS, admin_emails=NO_ADMINS)
+        invented = resolve_identity(claims_with(preferred_username=None), admin_emails=NO_ADMINS)
+
+        assert from_claim.username_from_claim is True
+        assert invented.username_from_claim is False
+
+    def test_should_treat_a_whitespace_username_claim_as_absent(self) -> None:
+        identity = resolve_identity(claims_with(preferred_username='   '), admin_emails=NO_ADMINS)
+
+        assert identity.username_from_claim is False
+        assert identity.username == claims_with()['sub']
 
     def test_should_require_admin_emails_as_a_keyword_argument(self) -> None:
         """No default: a caller that forgets must fail loudly, not silently deny."""
@@ -421,6 +442,7 @@ class TestUsernameCandidates:
         collided = MappedIdentity(
             subject=identity.subject,
             username=last_resort,
+            username_from_claim=identity.username_from_claim,
             given_name=identity.given_name,
             family_name=identity.family_name,
             is_admin=identity.is_admin,
