@@ -83,8 +83,16 @@ jobs:
       DJANGO_DEBUG: '0'
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
       DATABASE_URL: postgresql://ilifu:ilifu@localhost:5432/ilifu_catalog
-      REDIS_URL: redis://localhost:6379/0
-      CELERY_BROKER_URL: redis://localhost:6379/1
+      # These two must agree with settings/test.py's explicit values. The
+      # Django side ignores the environment (test settings pass kwargs, which
+      # beat env vars in pydantic-settings) — but Celery reads
+      # CELERY_BROKER_URL from the *environment* directly, ahead of what
+      # config_from_object supplies, so a mismatch here makes
+      # `app.conf.broker_url` and `settings.CELERY_BROKER_URL` disagree and
+      # test_celery fails. Found exactly that way when the suite's databases
+      # moved to 3-5 to stop its FLUSHDB wiping a dev stack's 0-2.
+      REDIS_URL: redis://localhost:6379/3
+      CELERY_BROKER_URL: redis://localhost:6379/4
       SITE_ADDRESS: ':80'
       SUPPORT_EMAIL: support@ilifu.ac.za
     steps:
