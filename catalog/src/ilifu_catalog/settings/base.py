@@ -108,6 +108,26 @@ class Settings(BaseSettings):
     oidc_op_user_endpoint: str = 'http://localhost:8000/dev-oidc/userinfo'
     oidc_op_jwks_endpoint: str = 'http://localhost:8000/dev-oidc/jwks'
 
+    # mozilla-django-oidc defaults its scopes to 'openid email', and every
+    # claim this app builds an identity from — preferred_username, name,
+    # given_name, family_name — is supplied by Keycloak's `profile` client
+    # scope. The ilifu realm has `profile` as a *default* client scope, so
+    # those claims currently arrive whatever we ask for; asking explicitly is
+    # what stops a realm change from silently turning every username into a
+    # UUID. `devauth` cannot catch that regression, because its /userinfo
+    # returns the whole fixture claim set regardless of scope.
+    #
+    # `email` stays: the admin allow-list decision needs it, and it is why
+    # `accounts.backends` must keep overriding `verify_claims` (mozilla's own
+    # refuses a login with no email whenever `email` is in scope, and a user
+    # without one should still be able to sign in as a non-admin).
+    #
+    # A typed field rather than a literal in the Django dict, so a realm
+    # that cannot grant `profile` — which answers `invalid_scope` to every
+    # authorize request, failing all logins — can be worked around in the
+    # environment while Keycloak is fixed, instead of by patching code.
+    oidc_rp_scopes: str = 'openid email profile'
+
     # The entire authorisation configuration: whoever's verified email address
     # appears here gets the `ilifu-software-admin` group at their next login,
     # and whoever stops appearing loses it. The realm sends no group or role
@@ -323,20 +343,9 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'OIDC_RP_CLIENT_ID': settings.oidc_rp_client_id,
         'OIDC_RP_CLIENT_SECRET': settings.oidc_rp_client_secret,
         'OIDC_RP_SIGN_ALGO': 'RS256',
-        # mozilla-django-oidc defaults this to 'openid email', and every claim
-        # this app builds an identity from — preferred_username, name,
-        # given_name, family_name — is supplied by Keycloak's `profile` client
-        # scope. The ilifu realm has `profile` as a *default* client scope, so
-        # those claims currently arrive whatever we ask for; asking explicitly
-        # is what stops a realm change from silently turning every username
-        # into a UUID. `devauth` cannot catch that regression, because its
-        # /userinfo returns the whole fixture claim set regardless of scope.
-        #
-        # `email` stays: the admin allow-list decision needs it, and it is why
-        # `accounts.backends` must keep overriding `verify_claims` (mozilla's
-        # own refuses a login with no email whenever `email` is in scope, and a
-        # user without one should still be able to sign in as a non-admin).
-        'OIDC_RP_SCOPES': 'openid email profile',
+        # Why `profile` is asked for, and why `email` must stay: see the
+        # `oidc_rp_scopes` field on `Settings`.
+        'OIDC_RP_SCOPES': settings.oidc_rp_scopes,
         'OIDC_OP_AUTHORIZATION_ENDPOINT': settings.oidc_op_authorization_endpoint,
         'OIDC_OP_TOKEN_ENDPOINT': settings.oidc_op_token_endpoint,
         'OIDC_OP_USER_ENDPOINT': settings.oidc_op_user_endpoint,

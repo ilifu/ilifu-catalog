@@ -212,6 +212,19 @@ def test_should_request_the_profile_scope_so_the_username_claims_arrive() -> Non
     assert set(scopes) == {'openid', 'email', 'profile'}
 
 
+def test_should_read_the_scopes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A typed field, not a literal — the project rule for every config value.
+
+    The practical case: a realm that cannot grant `profile` answers
+    `invalid_scope` to every authorize request, failing all logins. An
+    environment override lets a deployment degrade to `openid email` while
+    Keycloak is fixed, instead of patching code to recover.
+    """
+    monkeypatch.setenv('OIDC_RP_SCOPES', 'openid email')
+
+    assert django_settings_from(Settings())['OIDC_RP_SCOPES'] == 'openid email'
+
+
 @pytest.mark.parametrize('setting_name', ['OIDC_STORE_ACCESS_TOKEN', 'OIDC_STORE_ID_TOKEN'])
 def test_should_not_store_oidc_tokens_in_the_session(setting_name: str) -> None:
     """Storing either token would put the email claim back into the database.
