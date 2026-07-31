@@ -83,6 +83,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Final
 from urllib.parse import urlencode
 
@@ -329,7 +330,7 @@ def admin_scan_root_create(request: HttpRequest) -> HttpResponse:
     error = _validate_kind(kind) or _validate_path(request.POST.get('path', ''))
     if not error:
         ScanRoot.objects.create(
-            path=request.POST.get('path', '').strip(),
+            path=_normalise_path(request.POST.get('path', '')),
             kind=kind,
             # A root nobody has scanned yet is queued, not healthy: healthy
             # is a claim about a scan that has happened, and `ingest.py` is
@@ -355,7 +356,7 @@ def admin_scan_root_update(request: HttpRequest, root_id: int) -> HttpResponse:
     path = request.POST.get('path', '')
     error = _validate_path(path, exclude_id=root.pk)
     if not error:
-        root.path = path.strip()
+        root.path = _normalise_path(path)
         root.enabled = request.POST.get('enabled', '') != ''
         root.save(update_fields=['path', 'enabled'])
     return _respond(request, _TEMPLATE_ROOTS, _roots_context(error=error), error=error)
@@ -677,6 +678,25 @@ def _validate_kind(kind: str) -> str:
     return ''
 
 
+def _normalise_path(raw_path: str) -> str:
+    """The path as the collector will send it, or `''` for blank input.
+
+    The collector uploads `str(pathlib.Path(--root))`, and ingest authorises
+    by string equality — so the stored path must be the *normalised* form or
+    the two can disagree by a trailing slash. `/data/modules/` registered
+    here against `--root /data/modules/` on the node would 403 every upload,
+    with a message that deliberately refuses to name the mismatch (it must
+    not confirm which roots exist to an out-of-scope token), beside a row
+    that looks correct. `PurePosixPath` applies exactly `Path`'s rules:
+    trailing and doubled separators and `.` components collapse, and nothing
+    touches the filesystem.
+    """
+    path = raw_path.strip()
+    if not path:
+        return ''
+    return str(PurePosixPath(path))
+
+
 def _validate_path(raw_path: str, *, exclude_id: int | None = None) -> str:
     """Reject anything the collector could not be pointed at, in words.
 
@@ -684,7 +704,7 @@ def _validate_path(raw_path: str, *, exclude_id: int | None = None) -> str:
     own working directory on a cluster node, so a relative path here would
     silently mean a different directory there — or nothing at all.
     """
-    path = raw_path.strip()
+    path = _normalise_path(raw_path)
     if not path:
         return 'A scan root needs a path.'
     if not path.startswith('/'):

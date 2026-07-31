@@ -430,6 +430,67 @@ def test_should_create_a_container_root_when_the_container_form_is_used(client: 
     assert ScanRoot.objects.get(path='/cbio/images').kind == SoftwareKind.CONTAINER
 
 
+def test_should_store_the_path_as_the_collector_sends_it_when_it_has_a_trailing_slash(
+    client: Client,
+) -> None:
+    """`/data/modules/` and `--root /data/modules/` must not disagree.
+
+    The collector sends `str(pathlib.Path(root))`, which normalises the
+    trailing slash away; ingest matches on string equality, and the 403 it
+    answers deliberately refuses to explain itself to a token. Stored
+    unnormalised, a root registered with a trailing slash is permanently
+    un-uploadable and looks correct on the screen.
+    """
+    client.post(
+        ROOT_CREATE_URL,
+        {'path': '/cbio/soft/modules/', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.get().path == '/cbio/soft/modules'
+
+
+def test_should_normalise_the_path_the_way_pathlib_does_when_adding_a_root(
+    client: Client,
+) -> None:
+    """Doubled and trailing separators collapse exactly as `str(Path)` does."""
+    client.post(
+        ROOT_CREATE_URL,
+        {'path': '/cbio//soft/./modules//', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.get().path == '/cbio/soft/modules'
+
+
+def test_should_treat_a_trailing_slash_variant_as_a_duplicate_when_adding_a_root(
+    client: Client,
+) -> None:
+    _root('/idia/software/modules')
+
+    response = client.post(
+        ROOT_CREATE_URL,
+        {'path': '/idia/software/modules/', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.count() == 1
+    assert 'already' in response.content.decode()
+
+
+def test_should_normalise_a_trailing_slash_when_editing_a_roots_path(client: Client) -> None:
+    root = _root('/idia/software/modules')
+
+    client.post(
+        f'/admin/scan/roots/{root.pk}',
+        {'path': '/idia/software/modules2/', 'enabled': 'on'},
+        **HTMX_HEADERS,
+    )
+
+    root.refresh_from_db()
+    assert root.path == '/idia/software/modules2'
+
+
 def test_should_refuse_a_relative_path_when_adding_a_root(client: Client) -> None:
     response = client.post(
         ROOT_CREATE_URL, {'path': 'relative/modules', 'kind': SoftwareKind.MODULE}, **HTMX_HEADERS
