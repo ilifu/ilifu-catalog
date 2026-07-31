@@ -156,7 +156,9 @@ def _chunked(
 #: Hosts allowed to be reached over plaintext HTTP. The development stack is
 #: Caddy on :80 and never leaves the machine, so requiring TLS there would
 #: mean the documented `docker compose up` loop could not be exercised.
-_PLAINTEXT_ALLOWED_HOSTS = frozenset({'localhost', '127.0.0.1', '::1', '[::1]'})
+#: `'::1'` is the de-bracketed form `urlsplit(...).hostname` returns for
+#: `http://[::1]` — a bracketed entry here would never match anything.
+_PLAINTEXT_ALLOWED_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
 
 
 def require_a_safe_base_url(base_url: str) -> None:
@@ -175,15 +177,29 @@ def require_a_safe_base_url(base_url: str) -> None:
     the seam the test suite and any embedding code use, and someone supplying
     a transport has already made this decision themselves.
     """
-    parsed = urlsplit(base_url)
-    if parsed.scheme == 'https':
-        return
-    if parsed.scheme == 'http' and parsed.hostname in _PLAINTEXT_ALLOWED_HOSTS:
-        return
+    try:
+        # `urlsplit` itself raises `ValueError` on some inputs (an unclosed
+        # IPv6 bracket, a netloc failing its NFKC safety check), and this
+        # module promises every failure leaves it as a `SnapshotUploadError`
+        # — `cli.py`'s pre-scan check catches nothing else.
+        parsed = urlsplit(base_url)
+        hostname = parsed.hostname
+    except ValueError as error:
+        raise SnapshotUploadError(
+            f'refusing to upload to {base_url!r}: not a parseable URL ({error})'
+        ) from error
+    # The hostname check must come before the scheme tests: `https://` and
+    # `https:///api` carry the safe scheme and no host at all, and httpx
+    # would only refuse them after the whole cluster had been scanned.
+    if hostname:
+        if parsed.scheme == 'https':
+            return
+        if parsed.scheme == 'http' and hostname in _PLAINTEXT_ALLOWED_HOSTS:
+            return
     raise SnapshotUploadError(
-        f'refusing to upload to {base_url!r}: --api-base-url must be https, '
-        f'or http to localhost for development. Sending it in the clear would '
-        f'expose the collector token and the whole snapshot.'
+        f'refusing to upload to {base_url!r}: --api-base-url must be https '
+        f'to a named host, or http to localhost for development. Sending it '
+        f'in the clear would expose the collector token and the whole snapshot.'
     )
 
 

@@ -446,6 +446,53 @@ class TestTransportRefusesUnsafeConfiguration:
         SnapshotClient('http://localhost:8000', token='secret-token').close()
         SnapshotClient('http://127.0.0.1', token='secret-token').close()
 
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'http://localhost:8000',
+            'http://127.0.0.1',
+            'http://[::1]:8000',
+            'https://catalog.example.test',
+        ],
+    )
+    def test_should_accept_each_form_the_docs_and_dev_stack_use(self, url: str) -> None:
+        SnapshotClient(url, token='secret-token').close()
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            # Near-miss hostnames: every one of these is a remote host that a
+            # substring or prefix match on "localhost" would wave through with
+            # the bearer token attached.
+            'http://localhost.evil.example',
+            'http://127.0.0.1.evil.example',
+            'http://localhost@evil.example/',
+            # No host at all: httpx would refuse these later, after the scan.
+            'https://',
+            'https:///api',
+        ],
+    )
+    def test_should_refuse_a_near_miss_or_hostless_url(self, url: str) -> None:
+        with pytest.raises(SnapshotUploadError, match='refusing to upload'):
+            SnapshotClient(url, token='secret-token')
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            # `urlsplit` itself raises `ValueError` on these — an unclosed
+            # IPv6 bracket, and a netloc failing the NFKC safety check. The
+            # guard must turn that into its own one-sentence refusal, not let
+            # a `urllib.parse` traceback through (`cli.py` catches only
+            # `SnapshotUploadError`, and `client.py` promises every failure
+            # leaves the module as one).
+            'https://[2001:db8::1:8000',
+            'https://exa℀mple.com',
+        ],
+    )
+    def test_should_refuse_a_url_urlsplit_cannot_parse(self, url: str) -> None:
+        with pytest.raises(SnapshotUploadError, match='refusing to upload'):
+            SnapshotClient(url, token='secret-token')
+
     def test_should_not_second_guess_an_injected_client(self) -> None:
         """A caller passing its own transport has already made the decision.
 
