@@ -80,10 +80,13 @@ that lacks it silently tests the renderer only against a fake.
 
 **Two coverage gates, both enforced in CI.** 95% project-wide, plus a second pass requiring
 **100%** on `ingest.py`, `manpages.py`, `search.py`, `categories.py`, `claims.py`,
-`modules.py`, `containers.py`, `middleware.py`, `lmod.py` and `libraries.py`. Reaching that
-with assertion-free tests defeats the purpose; the gate exists to make those modules
-trustworthy — they are the ones whose bugs are silent, losing most of a scan without
-erroring.
+`backends.py`, `permissions.py`, `modules.py`, `containers.py`, `middleware.py`, `lmod.py`,
+`libraries.py`, `walking.py`, `client.py` and `cli.py` (the last two are the collector's
+transport — the code that carries the bearer token). Reaching that with assertion-free tests
+defeats the purpose; the gate exists to make those modules trustworthy — they are the ones
+whose bugs are silent, losing most of a scan without erroring, or quietly granting or
+refusing access. The authoritative list is `domain_module_names` in
+`.github/workflows/ci.yml`; keep this paragraph in sync with it.
 
 Watch for coverage that depends on the *user* running the suite. The recipe below runs as
 root in a container, where a `chmod(0o000)` fixture proves nothing and its test skips — so

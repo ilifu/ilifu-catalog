@@ -143,12 +143,16 @@ jobs:
             search.py
             categories.py
             claims.py
+            backends.py
+            permissions.py
             modules.py
             containers.py
             middleware.py
             lmod.py
             libraries.py
             walking.py
+            client.py
+            cli.py
           )
 
           found_files=()
