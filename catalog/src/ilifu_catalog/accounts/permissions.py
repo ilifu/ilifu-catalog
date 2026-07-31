@@ -2,16 +2,22 @@
 
 Two gates, both built on this app's own decision of who counts as an admin
 — `auth.Group` membership named `ilifu-software-admin`, synced onto the user
-by `accounts.backends.IlifuOIDCAuthenticationBackend` on every login — never
-on Django's own `is_staff`/`is_superuser`, which are reserved for the
-built-in `/admin/` site and would otherwise conflate two different notions
-of "admin" that happen to share a name:
+by `accounts.backends.IlifuOIDCAuthenticationBackend` on every login from the
+configured `ILIFU_ADMIN_EMAILS` allow-list — never on Django's own
+`is_staff`/`is_superuser`, which are reserved for the built-in `/admin/` site
+and would otherwise conflate two different notions of "admin" that happen to
+share a name:
 
 - `login_required` / `LoginRequiredMixin` (Django's own, re-exported here so
   every screen's gate comes from one import) for the catalog and request
   screens — any signed-in user.
 - `admin_required` / `AdminRequiredMixin` for the M6 admin screen — signed
   in *and* carrying the `ilifu-software-admin` group.
+
+`ADMIN_GROUP_NAME` lives here rather than in `accounts.claims`, where it used
+to sit. It names a Django `auth.Group`, and since admin membership is decided
+from an email allow-list rather than a group claim, it has nothing to do with
+claims at all. This module is the one that gates on it.
 """
 
 from __future__ import annotations
@@ -28,7 +34,12 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+#: The `auth.Group` whose membership grants access to the admin screen. Written
+#: by `accounts.backends` at login time from `settings.ILIFU_ADMIN_EMAILS`, and
+#: read by the two gates below. Persisting the *result* of the allow-list check
+#: rather than the address it was checked against is what lets this app gate on
+#: admin without storing anyone's email.
+ADMIN_GROUP_NAME: Final[str] = 'ilifu-software-admin'
 
 _ViewFunc = Callable[..., HttpResponse]
 

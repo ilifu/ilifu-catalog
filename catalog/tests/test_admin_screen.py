@@ -36,7 +36,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
 from ilifu_catalog.software import views_admin
 from ilifu_catalog.software.models import (
@@ -367,7 +367,13 @@ def test_should_render_the_screen_when_the_user_carries_the_admin_group(
     body = response.content.decode()
     assert 'Scan configuration' in body
     assert 'admin only' in body
-    assert 'keycloak group: ilifu-software-admin' in body
+    # A deliberate departure from the handoff spec, which pins the copy
+    # "keycloak group: <name>" in this slot. Admin no longer comes from a
+    # Keycloak group — the realm sends no group claim — so that sentence would
+    # be a lie told on the one screen whose readers act on it. See the README's
+    # list of documented deviations.
+    assert 'admin allow-list: ILIFU_ADMIN_EMAILS' in body
+    assert 'keycloak group' not in body
 
 
 # --------------------------------------------------------------------------
@@ -385,6 +391,24 @@ def test_should_list_module_and_container_roots_in_separate_tables(
     assert '/idia/software/modules' in body
     assert '412 modulefiles' in body
     assert '96 .sif' in body
+
+
+def test_should_explain_that_registering_a_root_authorises_rather_than_scans(
+    client: Client, seeded: ScanRoot
+) -> None:
+    """The corrected copy is the deliverable, so it gets a test of its own.
+
+    The old explanations described the scan itself beside a `/path/to/...`
+    text box, which read as "type a path here and it will be scanned" — and
+    made unticking `enabled` look like a way to stop a scan. The rewritten
+    copy must say what a row actually does: authorise a collector upload
+    whose `--root` matches, and start nothing.
+    """
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'starts no scan' in body
+    assert 'must match its path exactly' in body
+    assert body.count('--root &lt;path&gt;') >= 2  # one per table, module and container
 
 
 def test_should_dash_the_count_when_a_root_has_never_been_scanned(client: Client) -> None:
@@ -422,6 +446,67 @@ def test_should_create_a_container_root_when_the_container_form_is_used(client: 
     )
 
     assert ScanRoot.objects.get(path='/cbio/images').kind == SoftwareKind.CONTAINER
+
+
+def test_should_store_the_path_as_the_collector_sends_it_when_it_has_a_trailing_slash(
+    client: Client,
+) -> None:
+    """`/data/modules/` and `--root /data/modules/` must not disagree.
+
+    The collector sends `str(pathlib.Path(root))`, which normalises the
+    trailing slash away; ingest matches on string equality, and the 403 it
+    answers deliberately refuses to explain itself to a token. Stored
+    unnormalised, a root registered with a trailing slash is permanently
+    un-uploadable and looks correct on the screen.
+    """
+    client.post(
+        ROOT_CREATE_URL,
+        {'path': '/cbio/soft/modules/', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.get().path == '/cbio/soft/modules'
+
+
+def test_should_normalise_the_path_the_way_pathlib_does_when_adding_a_root(
+    client: Client,
+) -> None:
+    """Doubled and trailing separators collapse exactly as `str(Path)` does."""
+    client.post(
+        ROOT_CREATE_URL,
+        {'path': '/cbio//soft/./modules//', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.get().path == '/cbio/soft/modules'
+
+
+def test_should_treat_a_trailing_slash_variant_as_a_duplicate_when_adding_a_root(
+    client: Client,
+) -> None:
+    _root('/idia/software/modules')
+
+    response = client.post(
+        ROOT_CREATE_URL,
+        {'path': '/idia/software/modules/', 'kind': SoftwareKind.MODULE},
+        **HTMX_HEADERS,
+    )
+
+    assert ScanRoot.objects.count() == 1
+    assert 'already' in response.content.decode()
+
+
+def test_should_normalise_a_trailing_slash_when_editing_a_roots_path(client: Client) -> None:
+    root = _root('/idia/software/modules')
+
+    client.post(
+        f'/admin/scan/roots/{root.pk}',
+        {'path': '/idia/software/modules2/', 'enabled': 'on'},
+        **HTMX_HEADERS,
+    )
+
+    root.refresh_from_db()
+    assert root.path == '/idia/software/modules2'
 
 
 def test_should_refuse_a_relative_path_when_adding_a_root(client: Client) -> None:

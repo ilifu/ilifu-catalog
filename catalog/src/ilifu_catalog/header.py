@@ -24,6 +24,34 @@ from ilifu_catalog.accounts.permissions import admin_nav_links
 from ilifu_catalog.theming import theme_choices, theme_for_request
 
 
+def header_display_name(request: HttpRequest) -> str:
+    """What to call the signed-in user in the header.
+
+    Their name, from Keycloak's `given_name`/`family_name`, falling back to the
+    username. Two reasons it is not simply the username:
+
+    - the realm's `preferred_username` is a bare first name (`jeremy`), which
+      is strictly less informative than `Jeremy Smith`;
+    - Keycloak permits email-shaped usernames, and on a realm that used them
+      the header would print the one thing this application deliberately never
+      stores — see `accounts.claims`.
+
+    The fallback matters for a break-glass `createsuperuser` account, which has
+    no name claims at all and would otherwise render a blank space where a
+    person's name belongs.
+
+    The `is_authenticated` check is not decoration: `AnonymousUser` implements
+    `get_username` but *not* `get_full_name`, so this function would raise for
+    an anonymous request. Every current call site sits behind a login gate,
+    but `views_public.software_route` dispatches on authentication state, so
+    an anonymous caller is one refactor away.
+    """
+    user = request.user
+    if not user.is_authenticated:
+        return ''
+    return user.get_full_name() or user.get_username()
+
+
 def signed_in_header_context(request: HttpRequest) -> dict[str, object]:
     """The account menu's context for `partials/app_header.html`.
 

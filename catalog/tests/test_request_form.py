@@ -315,6 +315,47 @@ def test_should_email_support_when_a_request_is_submitted(client: Client) -> Non
     assert sent.to == [str(settings.SUPPORT_EMAIL)]
 
 
+def test_should_name_the_requester_by_username_in_the_notification(client: Client) -> None:
+    """It used to name them by `str(user)`, which was the OIDC subject UUID."""
+    client.post(REQUEST_URL, _valid_payload())
+
+    assert 'n.mokoena' in mail.outbox[0].body
+
+
+def test_should_tell_support_where_to_find_the_requester(client: Client) -> None:
+    """Support cannot reply to the requester: the app stores no address.
+
+    Saying so in the mail is the difference between an unanswered request and
+    one somebody knows how to chase.
+    """
+    client.post(REQUEST_URL, _valid_payload())
+
+    assert 'Keycloak' in mail.outbox[0].body
+
+
+def test_should_not_promise_the_requester_an_email(client: Client, user: User) -> None:
+    """The app has never been able to email a user, and now never will be.
+
+    A note on a user-facing screen saying otherwise is a promise the system
+    cannot keep, so the status card points at itself instead.
+    """
+    SoftwareRequest.objects.create(
+        user=user,
+        name='bwa-meth',
+        version='0.2.7',
+        source_url='https://github.com/example/bwa-meth',
+        licence=RequestLicence.MIT,
+        delivery_pref=DeliveryPreference.MODULE,
+        justification='Needed for a methylation pipeline.',
+        status=RequestStatus.BUILDING,
+    )
+
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'Build in progress' in body
+    assert 'emailed' not in body
+
+
 def test_should_keep_the_request_row_when_the_notification_email_fails_to_send(
     client: Client, user: User
 ) -> None:

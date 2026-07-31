@@ -14,8 +14,9 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run pre-commit run --all-files       # what CI's lint job runs — the authority
 
-# Collector (runs on a cluster login node, never in the container — it needs
-# lmod for module roots and apptainer for container roots)
+# Collector (runs on a cluster node with the software trees mounted — usually
+# a login node, never in the container — and needs lmod for module roots and
+# apptainer for container roots)
 uv run ilifu-collector scan  --root <path> --kind module --api-base-url <url> --token <tok>
 uv run ilifu-collector watch --root <path> --kind module --api-base-url <url> --token <tok>
                                         # `watch` = debounced rescan on filesystem change;
@@ -24,6 +25,12 @@ uv run ilifu-collector watch --root <path> --kind module --api-base-url <url> --
 docker compose up -d                    # full stack on :80
 docker compose exec -T web python manage.py migrate
 docker compose exec -T web python manage.py recategorise
+docker compose exec -T web python manage.py revoke_software_admins
+                                        # step 3 of revoking an admin, after editing
+                                        # ILIFU_ADMIN_EMAILS and redeploying. Empties the
+                                        # admin group, deletes every session AND clears the
+                                        # cache — `cached_db` reads the cache first, so
+                                        # deleting session rows alone signs nobody out
 
 # Issue a collector token — there is no management command; the plaintext is
 # returned once by `issue()` and never persisted (only its SHA-256 is stored)
@@ -74,10 +81,13 @@ that lacks it silently tests the renderer only against a fake.
 
 **Two coverage gates, both enforced in CI.** 95% project-wide, plus a second pass requiring
 **100%** on `ingest.py`, `manpages.py`, `search.py`, `categories.py`, `claims.py`,
-`modules.py`, `containers.py`, `middleware.py`, `lmod.py` and `libraries.py`. Reaching that
-with assertion-free tests defeats the purpose; the gate exists to make those modules
-trustworthy — they are the ones whose bugs are silent, losing most of a scan without
-erroring.
+`backends.py`, `permissions.py`, `modules.py`, `containers.py`, `middleware.py`, `lmod.py`,
+`libraries.py`, `walking.py`, `client.py` and `cli.py` (the last two are the collector's
+transport — the code that carries the bearer token). Reaching that with assertion-free tests
+defeats the purpose; the gate exists to make those modules trustworthy — they are the ones
+whose bugs are silent, losing most of a scan without erroring, or quietly granting or
+refusing access. The authoritative list is `domain_module_names` in
+`.github/workflows/ci.yml`; keep this paragraph in sync with it.
 
 Watch for coverage that depends on the *user* running the suite. The recipe below runs as
 root in a container, where a `chmod(0o000)` fixture proves nothing and its test skips — so
@@ -166,14 +176,36 @@ which is the difference between reading the code and arguing with it.
   self-hosted `.woff2` too; nothing loads from Google Fonts.
 - **Celery + Redis**, not django-q. `beat` runs one job: the nightly public-list cache
   regeneration at 02:00. Ingest applies are the other task.
-- **mozilla-django-oidc against Keycloak**, admin gated on `ilifu-software-admin` in either
-  claim shape (`groups` or `realm_access.roles` — `accounts.claims` reads both). Locally,
-  `ilifu_catalog.devauth` is a fake in-process issuer mounted only when `DEBUG`, with two
-  fixture users (plain and admin). `settings.prod` hardcodes `DEBUG = False` and drops every
-  OIDC default, so production cannot boot pointed at the fake issuer.
+- **mozilla-django-oidc against Keycloak.** Any user the realm authenticates can sign in and
+  gets an account on first login. **Admin is an email allow-list in this app, not a Keycloak
+  group** — `ILIFU_ADMIN_EMAILS`, compared against the `email` claim at each login, with the
+  *result* written into the `ilifu-software-admin` `auth.Group` that `accounts.permissions`
+  gates on. The realm sends no `groups` or `realm_access` claim at all, which is why the
+  earlier group-matching code could never have granted anyone anything. Locally,
+  `ilifu_catalog.devauth` is a fake in-process issuer mounted only when `DEBUG`, with three
+  fixture users (plain, admin, and an unverified one carrying the admin's address).
+  `settings.prod` hardcodes `DEBUG = False` and drops every OIDC default, so production cannot
+  boot pointed at the fake issuer.
+- **The app stores no email address, anywhere.** Not on the user (stock `auth.User` keeps its
+  `email` column; nothing writes it), not a hash, not a log line —
+  `MappedIdentity` has no `email` field, so the backend cannot persist one by accident, and
+  `describe_user_by_claims` is overridden because mozilla's default logs the address. Three
+  consequences that look like bugs until you know: the admin badge names the env var instead
+  of listing admins, support's request notification says "look the username up in Keycloak",
+  and revoking an admin needs `manage.py revoke_software_admins` (membership is re-derived at
+  *login*, and `cached_db` sessions read the cache before the table, so the command clears
+  both). Two rules in `accounts/claims.py`: `email_verified` must be boolean `True`, and
+  matching is exact after case/whitespace normalisation — no domain wildcards.
+- **Identity is the OIDC `sub`, in `accounts.OIDCIdentity`; `User.username` is Keycloak's
+  `preferred_username`.** They used to be the same field, so usernames were UUIDs and the
+  header, the admin request queue and the support email all showed one. Match on
+  `oidc_identity__subject`, never on username or email — both are reassignable. A collision
+  with an existing username resolves by appending a hash of the subject, deterministically, and
+  never by renaming the incumbent (which is how a break-glass `createsuperuser` account stays
+  unreachable from OIDC). `OIDC_RP_SCOPES` must keep `profile`, or none of those claims arrive.
 - **The watcher runs on the cluster, not the server.** The handoff imagined a server-side
-  watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on the
-  login node instead, debouncing and pushing. This is why "rescan all" in the admin screen
+  watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on a
+  cluster node instead, debouncing and pushing. This is why "rescan all" in the admin screen
   records an intention rather than triggering anything (README gap 4).
 - **Settings are a pydantic-settings model** (`settings/base.py::Settings`), not scattered
   `os.environ` reads. Adding a config variable means adding a typed field there.
@@ -210,8 +242,12 @@ which is the difference between reading the code and arguing with it.
 - **An ingest that reports zero packages for a populated root is refused, not applied**
   (`ingest._refuse_a_total_wipe`). Full-snapshot semantics make absence mean removal, but
   "the admin removed everything" and "the collector found nothing" arrive as the same empty
-  list — and every other check passes for both. To retire a root, delete or disable it on
-  the admin screen, which cascades.
+  list — and every other check passes for both. To retire a root, **delete** it on the admin
+  screen, which cascades away its versions. Disabling is the softer option and only stops
+  further ingest: `api._require_authorized` filters on `enabled=True`, so a disabled root
+  answers 403 on all three endpoints — including mid-upload — while keeping what it already
+  has. (Until recently `enabled` was read by nothing but the rescan flagger, so disabling a
+  root stopped nothing at all.)
 - **Selection cascades**: choosing a package resets version to newest, man page to the first
   available, and tab to `man pages`. Choosing a version resets the selected man page (man
   inventory is per version). Two documented exceptions, both a result row keeping its own

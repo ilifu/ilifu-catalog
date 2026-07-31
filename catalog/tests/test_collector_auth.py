@@ -222,3 +222,109 @@ class TestIngestEndpointAuthBoundary:
         )
         assert response.status_code == 200
         assert response.json()['snapshot_id'] >= 1
+
+
+class TestDisabledRootRefusesIngest:
+    """Unticking `enabled` on the admin screen must actually stop the root.
+
+    It did not. `ScanRoot.enabled` was written by the admin screen and read by
+    exactly one query — the one that flags roots for rescan — so a disabled
+    root went on accepting and applying snapshots indefinitely. An admin who
+    disables a root to stop it believes they have stopped it, which makes this
+    an authorisation gap rather than a cosmetic one, and the documentation
+    said so too: "to retire a root, delete or disable it on the admin screen".
+
+    The refusal is a 403 and shares its wording with an out-of-scope root, on
+    the reasoning already recorded in `_require_authorized`: the remedy is the
+    same (ask an admin), and distinguishing the cases would tell an
+    unauthorised token which roots exist.
+    """
+
+    @pytest.fixture
+    def api_client(self) -> Client:
+        return Client()
+
+    def _open(self, api_client: Client, raw_token: str) -> int:
+        response = api_client.post(
+            SNAPSHOTS_URL,
+            data=_open_payload(),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {raw_token}',
+        )
+        assert response.status_code == 200
+        return int(response.json()['snapshot_id'])
+
+    def test_should_refuse_to_open_a_snapshot_for_a_disabled_root(self, api_client: Client) -> None:
+        scan_root = _scan_root()
+        scan_root.enabled = False
+        scan_root.save(update_fields=['enabled'])
+        _token, raw_token = _issue_token(scan_root=scan_root)
+
+        response = api_client.post(
+            SNAPSHOTS_URL,
+            data=_open_payload(),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {raw_token}',
+        )
+
+        assert response.status_code == 403
+
+    def test_should_refuse_a_batch_for_a_root_disabled_mid_upload(self, api_client: Client) -> None:
+        """Disabling takes effect immediately, not at the next snapshot.
+
+        All three endpoints re-check, so a scan already in flight stops rather
+        than completing into a root an admin has just switched off.
+        """
+        scan_root = _scan_root()
+        _token, raw_token = _issue_token(scan_root=scan_root)
+        snapshot_id = self._open(api_client, raw_token)
+
+        scan_root.enabled = False
+        scan_root.save(update_fields=['enabled'])
+
+        response = api_client.post(
+            f'{SNAPSHOTS_URL}/{snapshot_id}/packages',
+            data={'batch_index': 0, 'packages': [], 'blobs': {}},
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {raw_token}',
+        )
+
+        assert response.status_code == 403
+
+    def test_should_refuse_to_complete_a_snapshot_for_a_disabled_root(
+        self, api_client: Client
+    ) -> None:
+        scan_root = _scan_root()
+        _token, raw_token = _issue_token(scan_root=scan_root)
+        snapshot_id = self._open(api_client, raw_token)
+
+        scan_root.enabled = False
+        scan_root.save(update_fields=['enabled'])
+
+        response = api_client.post(
+            f'{SNAPSHOTS_URL}/{snapshot_id}/complete',
+            data={'package_count': 0},
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {raw_token}',
+        )
+
+        assert response.status_code == 403
+
+    def test_should_accept_again_once_the_root_is_re_enabled(self, api_client: Client) -> None:
+        """Disabling is a pause, not a retirement — that is what delete is for."""
+        scan_root = _scan_root()
+        scan_root.enabled = False
+        scan_root.save(update_fields=['enabled'])
+        _token, raw_token = _issue_token(scan_root=scan_root)
+
+        scan_root.enabled = True
+        scan_root.save(update_fields=['enabled'])
+
+        response = api_client.post(
+            SNAPSHOTS_URL,
+            data=_open_payload(),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {raw_token}',
+        )
+
+        assert response.status_code == 200

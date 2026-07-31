@@ -17,7 +17,7 @@ from django.contrib.auth.models import Group, User
 from django.test import Client
 from django.urls import reverse
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.theming import DEFAULT_THEME
 
 pytestmark = pytest.mark.django_db
@@ -216,6 +216,91 @@ class TestWordmark:
 
         assert 'app-header__wordmark-brand">ilifu<' in body
         assert 'app-header__wordmark-product">software<' in body
+
+
+class TestHeaderIdentity:
+    """What the header calls the signed-in person.
+
+    Not their username: Keycloak's `preferred_username` is a bare first name
+    on the ilifu realm (`jeremy`), which is both less informative than their
+    name and — on a realm that used email-shaped usernames — would print the
+    one thing this application deliberately never stores onto every page.
+    """
+
+    @pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)
+    def test_should_show_the_full_name_on_every_signed_in_screen(
+        self, client: Client, user: User, url: str
+    ) -> None:
+        user.first_name = 'Nomsa'
+        user.last_name = 'Mokoena'
+        user.save(update_fields=['first_name', 'last_name'])
+
+        body = _squashed(client.get(url).content.decode())
+
+        assert '<span class="app-header__username">Nomsa Mokoena</span>' in body
+
+    def test_should_fall_back_to_the_username_when_no_name_is_stored(self, client: Client) -> None:
+        """A break-glass `createsuperuser` account has no name claims at all."""
+        body = _squashed(client.get('/').content.decode())
+
+        assert '<span class="app-header__username">n.mokoena</span>' in body
+
+    @pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)
+    def test_should_not_render_a_stored_address_even_if_one_somehow_exists(
+        self, client: Client, user: User, url: str
+    ) -> None:
+        """The regression guard, driven from the direction a regression comes from.
+
+        Nothing in the app writes `User.email` any more, so this fills it by
+        hand — the state a reintroduced `email=` argument in
+        `accounts.backends`, or `OIDC_STORE_ID_TOKEN`, would produce — and
+        asserts the header still does not put it on the page. Asserting merely
+        that the markup contains no `@` would be both weaker and wrong: Alpine
+        directives are spelled `@click`.
+        """
+        user.email = 'leaked@example.ac.za'
+        user.save(update_fields=['email'])
+
+        body = client.get(url).content.decode()
+
+        assert 'leaked@example.ac.za' not in body
+
+    def test_should_return_an_empty_name_for_an_anonymous_user(self) -> None:
+        """Unreachable today — every call site sits behind a login gate — but
+        `views_public.software_route` dispatches on authentication state, so
+        an anonymous request is one refactor away, and `AnonymousUser` has no
+        `get_full_name` to crash on.
+        """
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory
+
+        from ilifu_catalog.header import header_display_name
+
+        request = RequestFactory().get('/')
+        request.user = AnonymousUser()
+
+        assert header_display_name(request) == ''
+
+    @pytest.mark.parametrize(
+        ('display', 'expected'),
+        [
+            ('Nomsa Mokoena', 'nm'),
+            ('n.mokoena', 'nm'),
+            ('n_mokoena', 'nm'),
+            ('n-mokoena', 'nm'),
+            # A bare first name is what the ilifu realm actually sends, and it
+            # used to yield a single character in a two-character avatar.
+            ('jeremy', 'je'),
+            ('Jan van der Merwe', 'jv'),
+            ('x', 'x'),
+        ],
+    )
+    def test_should_take_two_initials_from_any_shape_of_name(
+        self, display: str, expected: str
+    ) -> None:
+        from ilifu_catalog.software.views_catalog import _initials
+
+        assert _initials(display) == expected
 
 
 class TestAdminLink:

@@ -1,5 +1,13 @@
 # Deploying the ilifu Software Catalog
 
+**What you are deploying:** a small Django website where ilifu users browse and search the
+software installed on the cluster — modules and containers, their versions, the commands
+they provide, and their man pages. It runs as six Docker containers on a single host (the
+web app, a background worker and scheduler, Postgres, Redis, and Caddy in front doing TLS),
+and users sign in with their existing ilifu credentials via Keycloak. The catalogue's data
+does not come from the web host at all: a separate scanner runs on a cluster node with the
+software trees mounted, and pushes what it finds to the site over HTTPS.
+
 This repository builds and publishes an image. It does **not** deploy — that is owned by a
 separate repository running Ansible. This file is the contract between the two, written for
 someone holding the Ansible repo who has never read this codebase.
@@ -96,12 +104,57 @@ quietly running on a shared placeholder.
 | `OIDC_OP_TOKEN_ENDPOINT` | back-channel — fetched by the app server |
 | `OIDC_OP_USER_ENDPOINT` | back-channel |
 | `OIDC_OP_JWKS_ENDPOINT` | back-channel |
+| `ILIFU_ADMIN_EMAILS` | comma-separated email addresses; parsed as a plain string like the hosts list. **Nobody can reach the admin screen without this**, which is why it has no default in production |
 
 Against real Keycloak all four endpoints are externally reachable and the front/back-channel
 distinction disappears; it only matters against the in-process development issuer.
 
-Admin access is gated on the claim `ilifu-software-admin`, read from **either** `groups` or
-`realm_access.roles` — configure whichever your realm already populates.
+### Admin access, and how to revoke it
+
+Admin is **not** a Keycloak group. The ilifu realm sends no `groups` claim and no
+`realm_access` claim, so there is nothing on the SSO side to configure and nothing for SSO
+ops to maintain. Instead, `ILIFU_ADMIN_EMAILS` lists the addresses that get admin, the app
+compares the `email` claim against it at each login, and writes the *result* into the
+`ilifu-software-admin` Django group.
+
+Three consequences the playbook and its operators need to know:
+
+1. **The app stores no email address at all** — not on the user, not hashed, not in a log
+   line. Only the group membership persists. So the catalogue cannot tell you who its admins
+   *ought* to be without a login to read claims from, and there is no reconciliation job.
+2. **An address only grants admin if the claim carries `email_verified: true`.** If the realm
+   permits self-service email changes, an unverified match would be a self-promotion route,
+   so it is refused and logged (by subject, never by address). If admins are unexpectedly
+   locked out, check that the realm populates that claim.
+3. **The realm must grant this client the `profile` client scope.** The app asks for it
+   (`OIDC_RP_SCOPES` defaults to `openid email profile`) and reads `preferred_username`,
+   `name`, `given_name` and `family_name` from it. A client the realm *cannot* grant
+   `profile` answers `invalid_scope` to every authorize request — all logins fail — in
+   which case `OIDC_RP_SCOPES=openid email` in the `.env` degrades gracefully (users keep
+   working, names fall back) while Keycloak is fixed.
+
+**Revoking an admin takes three steps, and the third is not optional:**
+
+```
+1. remove the address from ILIFU_ADMIN_EMAILS
+2. redeploy, so all three app containers read the new value
+3. docker compose exec -T web python manage.py revoke_software_admins
+```
+
+Step 3 exists because membership is only re-derived at *login*: without it, the removed
+admin's existing session keeps working for up to `SESSION_COOKIE_AGE` — Django's default is
+two weeks. The command empties the group (everyone still listed earns it back at their next
+sign-in), deletes every session row **and** clears the default cache. That last part is the
+trap: `SESSION_ENGINE` is `cached_db`, which reads the cache before the database and trusts
+it, so deleting session rows by hand signs nobody out. Use the command rather than SQL.
+
+### One realm-configuration dependency worth recording
+
+Users are matched on the OIDC `sub`, stored in `accounts.OIDCIdentity`. OIDC only guarantees
+`sub` is stable for a given issuer **and client**, so switching the realm to pairwise subject
+identifiers, or pointing the deployment at a different `OIDC_RP_CLIENT_ID`, invalidates every
+row at once. The symptom is not an error: every user silently gets a brand-new account with
+an empty request history.
 
 ### Required in practice, but with a working default
 
@@ -162,6 +215,13 @@ queries it unconditionally. There is no repair short of `docker compose down -v`
 migrations are append-only again, and CI runs `makemigrations --check --dry-run` so a model
 change without one fails the build.
 
+`OIDCIdentity` deliberately did **not** repeat that pattern: it arrived as an ordinary
+`accounts/0002_oidcidentity`, so a database that ran the old `accounts/0001_initial` migrates
+cleanly — no recreate needed. (It was briefly a rewrite of `0001` on the branch; the failure
+mode — `migrate` exits 0, `accounts_oidcidentity` never exists, every login 500s while the
+public screens keep working — exits 0 and announces nothing, which is why it was demoted to
+an additive migration. The reasoning is recorded in the migration file itself.)
+
 **Rollback** is `IMAGE_TAG=<previous-sha>` and the same two commands — with the standing
 caveat that this does not un-apply migrations. A release containing a destructive migration
 is not rollback-safe by image tag alone; check `catalog/src/ilifu_catalog/software/
@@ -174,8 +234,11 @@ done by hand. **None of these has a management command** — that is a known gap
 under "Open" in the README, not an omission here. `README.md` §"First run" has the full
 walkthrough; the shape is:
 
-1. **Sign in** at `/` via OIDC. The first sign-in creates the Django user; admin
-   screens additionally require the `ilifu-software-admin` claim.
+1. **Sign in** at `/` via OIDC. The first sign-in creates the Django user — any user the
+   realm authenticates gets an account, with no group membership required. Admin screens
+   additionally require that the person's verified email address appears in
+   `ILIFU_ADMIN_EMAILS`, so make sure at least one real address is listed *before* this step
+   or nobody can complete step 2.
 2. **Register the scan roots** — one `ScanRoot` row per `(path, kind)` the collector will
    upload, via `/admin/scan`. Ingest rejects any snapshot whose
    `(root, kind)` has no row, so this must come first.
@@ -193,15 +256,18 @@ walkthrough; the shape is:
    A token is scoped: ingest rejects a snapshot whose `(root, kind)` is not among its
    `allowed_roots`, on all three endpoints.
 
-## 7. The collector is not deployed by this playbook
+## 7. Deploying the collector — a separate job, on the cluster
 
-The scanner runs **on an ilifu cluster login node**, not on the Docker host. A container
-cannot see cluster storage, which is the whole reason the system is split in two — and why
-"rescan all" in the admin screen records an intention rather than triggering anything.
+The scanner runs **inside the cluster**, not on the Docker host: on any node that mounts
+the module and container trees being scanned — a login node is the usual choice, but
+nothing requires one. A container on the web host cannot see cluster storage, which is the
+whole reason the system is split in two — and why "rescan all" in the admin screen records
+an intention rather than triggering anything: it flags roots QUEUED, and the collector's
+next run is what answers the flag.
 
-Deploying it is a separate job with different prerequisites:
+Prerequisites on the chosen node:
 
-- a Python 3.13 environment with `uv`, and this repo's `collector` package installed;
+- a Python 3.13 environment with `uv`, and this repo's collector package installed;
 - read access to the module and container trees being scanned;
 - **lmod, for module roots.** The scanner reads modulefiles through `module show` rather
   than parsing Lua itself, so it needs `LMOD_CMD` and `LMOD_DIR` in its environment (a
@@ -212,15 +278,134 @@ Deploying it is a separate job with different prerequisites:
 - `apptainer` on `PATH` for container roots;
 - `$ILIFU_COLLECTOR_TOKEN` set to the plaintext from §6.3, and network reach to the site.
 
+### Installing it
+
+There is no published wheel; install from a checkout of this repository, pinned to the
+same SHA the web stack was deployed from:
+
 ```bash
-uv run ilifu-collector scan  --root /software/modules/common --kind module \
+git clone https://github.com/ilifu/ilifu-catalog /opt/ilifu-catalog
+cd /opt/ilifu-catalog && git checkout <git-sha>
+uv sync --frozen --package ilifu-catalog-collector
+```
+
+`--package ilifu-catalog-collector` installs the collector and its dependencies only — no
+Django, no Postgres driver — from the workspace lockfile. Keep the flag on `uv run` too: a
+bare `uv run` re-syncs the environment against the workspace root instead, quietly
+installing the rest of the workspace at what would otherwise be service start time.
+
+```bash
+uv run --package ilifu-catalog-collector ilifu-collector scan \
+    --root /software/modules/common --kind module \
     --api-base-url https://catalog.ilifu.ac.za
-uv run ilifu-collector watch --root /software/modules/common --kind module \
+uv run --package ilifu-catalog-collector ilifu-collector watch \
+    --root /software/modules/common --kind module \
     --api-base-url https://catalog.ilifu.ac.za
 ```
 
-`watch` is a debounced rescan on filesystem change; run it under systemd if you want it
-supervised.
+### Running it under systemd
+
+Two modes, which compose:
+
+- **`scan` under a timer** — a periodic full scan. This is the recommended baseline: it is
+  stateless, a failure is a visibly failed unit, and it is what eventually answers the
+  admin screen's "rescan all" flag.
+- **`watch` as a long-running service** — a debounced rescan on filesystem change, for
+  freshness between timer runs. Its loop deliberately swallows rescan errors (a transient
+  upload failure must not kill the watcher), so treat it as an *addition* to the timer,
+  not a replacement — the nightly scan is the backstop that guarantees convergence.
+
+Run **one service (and timer) per `(root, kind)`**; the Ansible role should template these
+from its list of roots. Both modes read the same environment file, which is where the two
+things a systemd unit does not inherit from a login shell must live: the token, and lmod's
+location.
+
+```ini
+# /etc/ilifu-collector/env — mode 0600, owned by the service user.
+# The token is the plaintext from §6.3; it is a bearer credential, hence 0600.
+ILIFU_COLLECTOR_TOKEN=<token>
+# systemd units do not source lmod's profile init; point these at the same
+# paths a login shell exports (echo $LMOD_CMD / $LMOD_DIR to find them).
+LMOD_CMD=/usr/share/lmod/lmod/libexec/lmod
+LMOD_DIR=/usr/share/lmod/lmod/libexec
+```
+
+```ini
+# /etc/systemd/system/ilifu-collector-scan-modules.service
+[Unit]
+Description=Scan /software/modules/common and upload to the software catalogue
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Any account with read access to the tree; it needs nothing else.
+User=catalog-collector
+WorkingDirectory=/opt/ilifu-catalog
+EnvironmentFile=/etc/ilifu-collector/env
+ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector scan \
+    --root /software/modules/common --kind module \
+    --api-base-url https://catalog.ilifu.ac.za
+```
+
+```ini
+# /etc/systemd/system/ilifu-collector-scan-modules.timer
+[Unit]
+Description=Nightly catalogue scan of /software/modules/common
+
+[Timer]
+# Before 02:00: Celery beat regenerates the anonymous public list at 02:00,
+# so a scan that lands first is reflected in that night's regeneration.
+OnCalendar=*-*-* 01:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+The optional watcher is the same unit minus the timer, with supervision:
+
+```ini
+# /etc/systemd/system/ilifu-collector-watch-modules.service
+[Unit]
+Description=Watch /software/modules/common and rescan the catalogue on change
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=catalog-collector
+WorkingDirectory=/opt/ilifu-catalog
+EnvironmentFile=/etc/ilifu-collector/env
+ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector watch \
+    --root /software/modules/common --kind module \
+    --api-base-url https://catalog.ilifu.ac.za
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**`--api-base-url` must be `https://`** (or `http://localhost` for the development stack).
+The collector refuses anything else before it scans, because the request carries the bearer
+token and an entire cluster's catalogue. It also refuses a redirect rather than following
+one: `follow_redirects` is off so the `Authorization` header cannot be replayed to a
+redirect target, and a server answering 3xx used to read as success — which meant an
+`http://` URL against a site that redirects to `https://` uploaded nothing at all and only
+surfaced later as a package-count mismatch at `/complete`. Point it at the final URL.
+
+**Registering a scan root does not cause a scan.** The two are separate halves and there is
+no channel from the server to the collector: `--root` on the command line decides what is
+read, and the `ScanRoot` row plus the token's `allowed_roots` decide what the server will
+accept. The two paths must name the same directory: both sides normalise the same way (the
+collector sends `str(Path(--root))` and the admin screen stores the same folding), so a
+trailing slash cannot cause a mismatch — but a *symlinked* root is still a live trap (lmod
+reports the resolved target, every module is filtered out, and the collector uploads an
+empty snapshot that `ingest._refuse_a_total_wipe` then declines to apply). A root must also
+be **enabled**: disabling one on the admin screen makes all three ingest endpoints answer
+403 and drops any accepted-but-not-yet-applied snapshot, which is the supported way to
+pause a root without deleting the software it already carries.
 
 **Sizing note.** An upload is a full snapshot per root, chunked, staged in Redis with a TTL
 until the apply runs. Man page sources dominate it — a real module root carries tens of MB

@@ -108,6 +108,42 @@ class Settings(BaseSettings):
     oidc_op_user_endpoint: str = 'http://localhost:8000/dev-oidc/userinfo'
     oidc_op_jwks_endpoint: str = 'http://localhost:8000/dev-oidc/jwks'
 
+    # mozilla-django-oidc defaults its scopes to 'openid email', and every
+    # claim this app builds an identity from — preferred_username, name,
+    # given_name, family_name — is supplied by Keycloak's `profile` client
+    # scope. The ilifu realm has `profile` as a *default* client scope, so
+    # those claims currently arrive whatever we ask for; asking explicitly is
+    # what stops a realm change from silently turning every username into a
+    # UUID. `devauth` cannot catch that regression, because its /userinfo
+    # returns the whole fixture claim set regardless of scope.
+    #
+    # `email` stays: the admin allow-list decision needs it, and it is why
+    # `accounts.backends` must keep overriding `verify_claims` (mozilla's own
+    # refuses a login with no email whenever `email` is in scope, and a user
+    # without one should still be able to sign in as a non-admin).
+    #
+    # A typed field rather than a literal in the Django dict, so a realm
+    # that cannot grant `profile` — which answers `invalid_scope` to every
+    # authorize request, failing all logins — can be worked around in the
+    # environment while Keycloak is fixed, instead of by patching code.
+    oidc_rp_scopes: str = 'openid email profile'
+
+    # The entire authorisation configuration: whoever's verified email address
+    # appears here gets the `ilifu-software-admin` group at their next login,
+    # and whoever stops appearing loses it. The realm sends no group or role
+    # claim of any kind, so there is nothing on the Keycloak side to read.
+    #
+    # A comma-separated string rather than list[str], for the reason spelled
+    # out at `django_allowed_hosts` above; `admin_emails` does the splitting.
+    #
+    # The default is `devauth`'s admin fixture's address, so a fresh clone has
+    # a working admin the same way every other default here makes the stack run
+    # unconfigured. It is a literal rather than an import because settings must
+    # not import an application module (see the INGEST_CACHE_ALIAS note below);
+    # `test_settings.py` asserts the two agree. `ProductionSettings` removes the
+    # default, so a real deployment states its admins or refuses to boot.
+    ilifu_admin_emails: str = 'werner.groenewald@example.ac.za'
+
     @field_validator('django_allowed_hosts')
     @classmethod
     def _reject_empty_host_list(cls, value: str) -> str:
@@ -115,10 +151,44 @@ class Settings(BaseSettings):
             raise ValueError('DJANGO_ALLOWED_HOSTS must name at least one host')
         return value
 
+    @field_validator('ilifu_admin_emails')
+    @classmethod
+    def _reject_an_unusable_admin_list(cls, value: str) -> str:
+        """Refuse a list that names nobody, or an entry that cannot be an address.
+
+        Both failures are otherwise silent and identical from the outside —
+        "I configured myself as an admin and the admin screen still refuses
+        me" — and indistinguishable from a stale deploy or the wrong realm.
+        The `@` check is deliberately the weakest possible one: it catches the
+        typo that matters (a name, a username, a truncated address) without
+        pretending to validate addresses, which would risk rejecting a real
+        one and locking out a real admin.
+        """
+        entries = [entry.strip() for entry in value.split(',') if entry.strip()]
+        if not entries:
+            raise ValueError('ILIFU_ADMIN_EMAILS must name at least one email address')
+        for entry in entries:
+            if '@' not in entry:
+                raise ValueError(
+                    f'ILIFU_ADMIN_EMAILS entry {entry!r} is not an email address, '
+                    f'so it can never match a claim'
+                )
+        return value
+
     @property
     def allowed_hosts(self) -> list[str]:
         """`DJANGO_ALLOWED_HOSTS` split into the list Django's ALLOWED_HOSTS expects."""
         return [host.strip() for host in self.django_allowed_hosts.split(',') if host.strip()]
+
+    @property
+    def admin_emails(self) -> list[str]:
+        """`ILIFU_ADMIN_EMAILS` split into the list the auth backend compares against.
+
+        Not normalised here: `accounts.claims.normalise_email` owns that, and
+        applies the same rule to both sides of the comparison. Splitting in two
+        places is how the two sides drift apart.
+        """
+        return [entry.strip() for entry in self.ilifu_admin_emails.split(',') if entry.strip()]
 
 
 def _parse_database_url(database_url: str) -> dict[str, str]:
@@ -273,10 +343,17 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'OIDC_RP_CLIENT_ID': settings.oidc_rp_client_id,
         'OIDC_RP_CLIENT_SECRET': settings.oidc_rp_client_secret,
         'OIDC_RP_SIGN_ALGO': 'RS256',
+        # Why `profile` is asked for, and why `email` must stay: see the
+        # `oidc_rp_scopes` field on `Settings`.
+        'OIDC_RP_SCOPES': settings.oidc_rp_scopes,
         'OIDC_OP_AUTHORIZATION_ENDPOINT': settings.oidc_op_authorization_endpoint,
         'OIDC_OP_TOKEN_ENDPOINT': settings.oidc_op_token_endpoint,
         'OIDC_OP_USER_ENDPOINT': settings.oidc_op_user_endpoint,
         'OIDC_OP_JWKS_ENDPOINT': settings.oidc_op_jwks_endpoint,
+        # Read by `accounts.backends` at login time and never persisted. See
+        # `accounts.claims` for the matching rule and the `email_verified`
+        # requirement.
+        'ILIFU_ADMIN_EMAILS': settings.admin_emails,
         'CELERY_BROKER_URL': settings.celery_broker_url,
         'CELERY_RESULT_BACKEND': settings.redis_url,
         'CELERY_ACCEPT_CONTENT': ['json'],

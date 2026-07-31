@@ -200,7 +200,23 @@ class CategoryRule(models.Model):
 
 
 class ScanRoot(models.Model):
-    """A filesystem root the collector scans: a module tree or a container directory."""
+    """A filesystem root the collector scans: a module tree or a container directory.
+
+    A row's existence is an *authorisation*, not a scan trigger: the collector
+    is told its path with `--root` on its own command line and pushes, and
+    `api._require_authorized` accepts the upload only if a matching enabled
+    row exists in the token's `allowed_roots`. `path` is stored normalised the
+    way `str(pathlib.Path)` normalises (`views_admin._normalise_path`), so the
+    equality that authorisation depends on cannot be broken by a trailing
+    slash.
+
+    `enabled` is a pause, checked wherever ingest can act: all three API
+    endpoints (so unticking it halts an upload in flight) and the apply task
+    (so it also halts a snapshot accepted moments before the untick). A
+    disabled root keeps everything it has and answers the same 403 as a root
+    that does not exist. Deleting the row is the retirement that cascades away
+    its versions.
+    """
 
     path = models.CharField(max_length=500, unique=True)
     kind = models.CharField(max_length=10, choices=SoftwareKind.choices)

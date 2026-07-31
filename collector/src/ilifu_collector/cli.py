@@ -22,7 +22,12 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from ilifu_collector import __version__
-from ilifu_collector.client import DEFAULT_BATCH_SIZE, SnapshotClient
+from ilifu_collector.client import (
+    DEFAULT_BATCH_SIZE,
+    SnapshotClient,
+    SnapshotUploadError,
+    require_a_safe_base_url,
+)
 from ilifu_collector.containers import scan_container_root
 from ilifu_collector.lmod import (
     LmodNotAvailableError,
@@ -49,6 +54,25 @@ def _validate_kind(kind: str) -> SnapshotKind:
     if kind not in _VALID_KINDS:
         raise typer.BadParameter(f'kind must be one of {_VALID_KINDS}, got {kind!r}')
     return cast(SnapshotKind, kind)
+
+
+def _validate_api_base_url(api_base_url: str) -> str:
+    """Reject an unusable `--api-base-url` before anything is scanned.
+
+    `SnapshotClient` refuses a plaintext URL on its own, but it is constructed
+    *after* the scan finishes — so without this the operator waits out a full
+    scan of the cluster, minutes of `module show` and man-page walking, only
+    to be told the URL was wrong from the start. Checked here alongside
+    `--kind`, both arguments answered in the same second.
+
+    Reported as `BadParameter` so it reads as the argument mistake it is,
+    rather than as a traceback out of the upload.
+    """
+    try:
+        require_a_safe_base_url(api_base_url)
+    except SnapshotUploadError as error:
+        raise typer.BadParameter(str(error)) from error
+    return api_base_url
 
 
 def _scan_root(
@@ -112,6 +136,7 @@ def scan(
 ) -> None:
     """Scan `root` once and upload the result."""
     snapshot_kind = _validate_kind(kind)
+    _validate_api_base_url(api_base_url)
     try:
         acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
     except LmodNotAvailableError as error:
@@ -204,6 +229,7 @@ def watch(
 ) -> None:
     """Watch `root` for changes and rescan (debounced) whenever it settles."""
     snapshot_kind = _validate_kind(kind)
+    _validate_api_base_url(api_base_url)
     # Checked up front, the same way `scan` does, so running the watcher on a
     # machine without lmod fails immediately with a sentence rather than at
     # the first filesystem event with a traceback — by which time it is a

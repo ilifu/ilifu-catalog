@@ -37,6 +37,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from typing import Final
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -152,6 +153,56 @@ def _chunked(
         yield batch_index, packages[start : start + batch_size]
 
 
+#: Hosts allowed to be reached over plaintext HTTP. The development stack is
+#: Caddy on :80 and never leaves the machine, so requiring TLS there would
+#: mean the documented `docker compose up` loop could not be exercised.
+#: `'::1'` is the de-bracketed form `urlsplit(...).hostname` returns for
+#: `http://[::1]` — a bracketed entry here would never match anything.
+_PLAINTEXT_ALLOWED_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
+
+
+def require_a_safe_base_url(base_url: str) -> None:
+    """Refuse a base URL that would put the token and the snapshot in the clear.
+
+    `--api-base-url` used to be taken as an opaque string, so `http://…`
+    transmitted the bearer token and an entire cluster's catalogue
+    unencrypted with nothing anywhere saying so. The deployment docs use
+    `https://`; nothing enforced it.
+
+    A missing scheme is refused for the same reason rather than guessed at:
+    httpx would treat `catalog.example.ac.za` as a relative URL and produce a
+    failure that names neither the scheme nor the cause.
+
+    Skipped entirely when the caller injects its own `httpx.Client` — that is
+    the seam the test suite and any embedding code use, and someone supplying
+    a transport has already made this decision themselves.
+    """
+    try:
+        # `urlsplit` itself raises `ValueError` on some inputs (an unclosed
+        # IPv6 bracket, a netloc failing its NFKC safety check), and this
+        # module promises every failure leaves it as a `SnapshotUploadError`
+        # — `cli.py`'s pre-scan check catches nothing else.
+        parsed = urlsplit(base_url)
+        hostname = parsed.hostname
+    except ValueError as error:
+        raise SnapshotUploadError(
+            f'refusing to upload to {base_url!r}: not a parseable URL ({error})'
+        ) from error
+    # The hostname check must come before the scheme tests: `https://` and
+    # `https:///api` carry the safe scheme and no host at all, and httpx
+    # would only refuse them after the whole cluster had been scanned.
+    if hostname:
+        if parsed.scheme == 'https':
+            return
+        if parsed.scheme == 'http' and hostname in _PLAINTEXT_ALLOWED_HOSTS:
+            return
+    raise SnapshotUploadError(
+        f'refusing to upload to {base_url!r}: --api-base-url must be https '
+        f'to a named host, or http to localhost for development. Sending it '
+        f'in the clear would expose the collector token and the whole snapshot.'
+    )
+
+
 class SnapshotClient:
     """Uploads one full snapshot to the ingest API, chunked into package batches."""
 
@@ -170,6 +221,8 @@ class SnapshotClient:
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
         self._sleep = sleep
+        if client is None:
+            require_a_safe_base_url(base_url)
         self._client = client or httpx.Client(
             base_url=base_url, headers={'Authorization': f'Bearer {token}'}
         )
@@ -228,6 +281,27 @@ class SnapshotClient:
                 if response.status_code == _CONTRACT_REJECTED_STATUS:
                     raise SnapshotUploadError(
                         f'{url} rejected the request contract (422): {response.text}'
+                    )
+                if response.is_redirect:
+                    # `httpx.Response.is_error` covers 4xx and 5xx only, so a
+                    # 3xx used to fall through both branches below and return
+                    # as success. `_post_batch` discards its response, so an
+                    # `http://` base URL against a server that redirects to
+                    # `https://` uploaded *nothing* for every batch and first
+                    # surfaced at `/complete` as a package-count mismatch —
+                    # a message naming neither redirects nor the scheme.
+                    #
+                    # Not followed, and not retried: this client deliberately
+                    # leaves `follow_redirects` off so the Authorization
+                    # header cannot be replayed to a redirect target, and a
+                    # redirect is a settled answer about configuration rather
+                    # than a transient failure.
+                    raise SnapshotUploadError(
+                        f'{url} answered with a redirect to '
+                        f'{response.headers.get("location", "an unnamed location")!r} '
+                        f'({response.status_code}). Redirects are not followed, so the '
+                        f'upload would silently do nothing; point --api-base-url at the '
+                        f'final URL instead.'
                     )
                 if response.status_code < httpx.codes.INTERNAL_SERVER_ERROR:
                     if response.is_error:

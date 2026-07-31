@@ -420,3 +420,114 @@ class TestSnapshotClient:
         owning_client.close()
 
         assert underlying.is_closed
+
+
+class TestTransportRefusesUnsafeConfiguration:
+    """Two failures a misconfigured `--api-base-url` produces, both quiet.
+
+    The collector sends a bearer token and the whole catalogue of a cluster.
+    Over `http://` both go in cleartext, and nothing said so.
+    """
+
+    def test_should_refuse_a_plaintext_base_url(self) -> None:
+        with pytest.raises(SnapshotUploadError, match='https'):
+            SnapshotClient('http://catalog.example.test', token='secret-token')
+
+    def test_should_name_the_offending_url_when_it_refuses(self) -> None:
+        with pytest.raises(SnapshotUploadError, match='catalog.example.test'):
+            SnapshotClient('http://catalog.example.test', token='secret-token')
+
+    def test_should_refuse_a_base_url_with_no_scheme_at_all(self) -> None:
+        with pytest.raises(SnapshotUploadError, match='https'):
+            SnapshotClient('catalog.example.test', token='secret-token')
+
+    def test_should_allow_plaintext_to_localhost_for_development(self) -> None:
+        """The dev stack is Caddy on :80, and it never leaves the machine."""
+        SnapshotClient('http://localhost:8000', token='secret-token').close()
+        SnapshotClient('http://127.0.0.1', token='secret-token').close()
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'http://localhost:8000',
+            'http://127.0.0.1',
+            'http://[::1]:8000',
+            'https://catalog.example.test',
+        ],
+    )
+    def test_should_accept_each_form_the_docs_and_dev_stack_use(self, url: str) -> None:
+        SnapshotClient(url, token='secret-token').close()
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            # Near-miss hostnames: every one of these is a remote host that a
+            # substring or prefix match on "localhost" would wave through with
+            # the bearer token attached.
+            'http://localhost.evil.example',
+            'http://127.0.0.1.evil.example',
+            'http://localhost@evil.example/',
+            # No host at all: httpx would refuse these later, after the scan.
+            'https://',
+            'https:///api',
+        ],
+    )
+    def test_should_refuse_a_near_miss_or_hostless_url(self, url: str) -> None:
+        with pytest.raises(SnapshotUploadError, match='refusing to upload'):
+            SnapshotClient(url, token='secret-token')
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            # `urlsplit` itself raises `ValueError` on these — an unclosed
+            # IPv6 bracket, and a netloc failing the NFKC safety check. The
+            # guard must turn that into its own one-sentence refusal, not let
+            # a `urllib.parse` traceback through (`cli.py` catches only
+            # `SnapshotUploadError`, and `client.py` promises every failure
+            # leaves the module as one).
+            'https://[2001:db8::1:8000',
+            'https://exa℀mple.com',
+        ],
+    )
+    def test_should_refuse_a_url_urlsplit_cannot_parse(self, url: str) -> None:
+        with pytest.raises(SnapshotUploadError, match='refusing to upload'):
+            SnapshotClient(url, token='secret-token')
+
+    def test_should_not_second_guess_an_injected_client(self) -> None:
+        """A caller passing its own transport has already made the decision.
+
+        This is the seam the whole test suite uses, so refusing here would
+        make the guard untestable rather than safe.
+        """
+        SnapshotClient('http://anything', token='t', client=httpx.Client()).close()
+
+    @respx.mock
+    def test_should_treat_a_redirect_as_a_failure_rather_than_success(
+        self, client: SnapshotClient
+    ) -> None:
+        """The bug this closes is silent data loss, not a rejected upload.
+
+        `response.is_error` is false for 3xx, so a redirect used to fall
+        through as success. `_post_batch` discards its response, so an
+        `http://` base URL against a server that 301s to `https://` uploaded
+        *nothing* for every batch and only surfaced at `/complete`, as a
+        package-count mismatch that names neither redirects nor the scheme.
+        """
+        respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(301, headers={'Location': f'{BASE_URL}/elsewhere'})
+        )
+
+        with pytest.raises(SnapshotUploadError, match='redirect'):
+            client.upload(_snapshot_open(), [])
+
+    @respx.mock
+    def test_should_not_retry_a_redirect(self, client: SnapshotClient) -> None:
+        """A redirect is a configuration answer, not a blip."""
+        route = respx.post(f'{BASE_URL}/api/ingest/snapshots').mock(
+            return_value=httpx.Response(308, headers={'Location': f'{BASE_URL}/elsewhere'})
+        )
+
+        with pytest.raises(SnapshotUploadError):
+            client.upload(_snapshot_open(), [])
+
+        assert route.call_count == 1

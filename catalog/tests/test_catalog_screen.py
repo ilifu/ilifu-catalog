@@ -26,7 +26,7 @@ from django.test import Client, RequestFactory
 from django.urls import reverse
 from django.utils import timezone
 
-from ilifu_catalog.accounts.claims import ADMIN_GROUP_NAME
+from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.software import categories, views_catalog
 from ilifu_catalog.software.models import (
     Binary,

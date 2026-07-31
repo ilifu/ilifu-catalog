@@ -63,6 +63,7 @@ version pill clicked mid-keystroke still keeps what the user has typed.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import urlencode
@@ -82,7 +83,7 @@ from ilifu_catalog.accounts.permissions import (
     login_required,
     request_user_is_software_admin,
 )
-from ilifu_catalog.header import signed_in_header_context
+from ilifu_catalog.header import header_display_name, signed_in_header_context
 from ilifu_catalog.software import categories, detail_panels
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.models import (
@@ -562,7 +563,7 @@ def _detail_context(request: HttpRequest, state: CatalogState) -> dict[str, obje
 
 def _header_context(request: HttpRequest) -> dict[str, object]:
     """Context for the shared `partials/app_header.html`."""
-    username = request.user.get_username()
+    display_name = header_display_name(request)
     return {
         'header_stats': _index_stats(),
         'header_nav_links': [
@@ -570,7 +571,10 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
             {'label': 'docs', 'url': DOCS_URL},
             {'label': 'support', 'url': f'mailto:{_support_email()}'},
         ],
-        'header_user': {'initials': _initials(username), 'username': username},
+        'header_user': {
+            'initials': _initials(display_name),
+            'username': display_name,
+        },
         **signed_in_header_context(request),
     }
 
@@ -590,10 +594,20 @@ def _support_email() -> str:
     return str(settings.SUPPORT_EMAIL)  # type: ignore[misc]
 
 
-def _initials(username: str) -> str:
-    """`n.mokoena` -> `nm`; the design's 10px avatar holds two characters."""
-    parts = [part for part in username.replace('_', '.').replace('-', '.').split('.') if part]
-    return ''.join(part[0] for part in parts[:2]).lower() or username[:2].lower()
+def _initials(display_name: str) -> str:
+    """`Nomsa Mokoena` and `n.mokoena` -> `nm`; the 10px avatar holds two characters.
+
+    Whitespace counts as a separator alongside `.`, `_` and `-`, because the
+    header now shows a person's name rather than their username. And a
+    single-part name falls back to its first *two* characters rather than one:
+    the ilifu realm's `preferred_username` is a bare first name (`jeremy`),
+    which otherwise half-fills an avatar sized for two.
+    """
+    separated = re.sub(r'[._\-\s]+', ' ', display_name)
+    parts = [part for part in separated.split(' ') if part]
+    if len(parts) > 1:
+        return ''.join(part[0] for part in parts[:2]).lower()
+    return (parts[0][:2] if parts else display_name[:2]).lower()
 
 
 def _index_stats() -> str:

@@ -14,11 +14,21 @@ settings = Settings(
     django_debug=False,
     django_allowed_hosts='testserver,localhost',
     database_url='postgresql://ilifu:ilifu@localhost:5432/ilifu_catalog_test',
-    redis_url='redis://localhost:6379/0',
-    celery_broker_url='redis://localhost:6379/1',
-    ingest_redis_url='redis://localhost:6379/2',
+    # Logical databases 3–5, deliberately clear of the 0–2 that `.env.example`
+    # gives the dev stack. The suite flushes its caches freely — the revoke
+    # command's test proves a real FLUSHDB — and several fixtures clear the
+    # ingest alias, so sharing numbers with a running dev stack would wipe a
+    # developer's caches mid-run.
+    redis_url='redis://localhost:6379/3',
+    celery_broker_url='redis://localhost:6379/4',
+    ingest_redis_url='redis://localhost:6379/5',
     site_address=':80',
     support_email='support@ilifu.ac.za',
+    # Matches `devauth.fixtures.ADMIN_USER.email`, so the devauth round-trip
+    # test in `test_auth_flow.py` still proves that signing in as the admin
+    # fixture actually earns the `ilifu-software-admin` group. Tests that need
+    # a different allow-list use `override_settings(ILIFU_ADMIN_EMAILS=[...])`.
+    ilifu_admin_emails='werner.groenewald@example.ac.za',
 )
 
 globals().update(django_settings_from(settings))

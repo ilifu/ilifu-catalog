@@ -76,10 +76,12 @@ command, so the whole loop is written out here.
 
 **1. Sign in.** Open <http://localhost/> — anonymously that is the public list — and
 press *Sign in*. In development the OIDC provider is `ilifu_catalog.devauth`, a fake
-in-process issuer that offers two fixture identities: a plain researcher, and one in
-`ilifu-software-admin`. Pick the admin. (devauth is mounted only when `DEBUG` is on, and
-`settings.prod` hardcodes `DEBUG = False`, so it cannot exist in production. Against real
-Keycloak this step is an ordinary redirect and the fixture picker never appears.)
+in-process issuer offering three fixture identities: a plain researcher, an admin (whose
+address is the development default of `ILIFU_ADMIN_EMAILS`), and a third carrying that same
+address *unverified*, which is refused admin — the self-promotion guard, reproducible by
+hand. Pick the admin. (devauth is mounted only when `DEBUG` is on, and `settings.prod`
+hardcodes `DEBUG = False`, so it cannot exist in production. Against real Keycloak this step
+is an ordinary redirect and the fixture picker never appears.)
 
 **2. Register a scan root** at <http://localhost/admin/scan> — the path the
 collector will scan, and whether it holds lmod modules or `.sif` images. Nothing can be
@@ -100,8 +102,8 @@ The scoping is enforced on all three ingest endpoints, not just the first — a 
 write into, or complete, a snapshot for a root it does not own, even if it learns that
 snapshot's id. A token scoped to nothing can ingest nothing.
 
-**4. Scan.** On a cluster login node — not in the container, which cannot see cluster
-storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
+**4. Scan.** On a cluster node that mounts the trees being scanned (usually a login node)
+— not in the container, which cannot see cluster storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
 `lmod` on `PATH`): the collector reads modulefiles through `module show` rather than parsing
 Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`.
 
@@ -168,7 +170,7 @@ is then only ever tested against a fake.
 
 A [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) with three
 members. The split is load-bearing, not cosmetic — it is what keeps Django off the cluster
-login node.
+node the collector runs on.
 
 ```
 contracts/    shared Pydantic snapshot schema — the only code both sides import
@@ -189,8 +191,10 @@ software/     the domain. models, the ingest API (api.py) and its staging
               (snapshots.py), the diff engine (ingest.py), search, category
               rules, the man renderer, Celery tasks, and one view module per
               screen (views_catalog / views_public / views_admin / views_manpage)
-accounts/     OIDC backend and claim mapping (claims.py — the admin gate),
-              UserProfile (theme)
+accounts/     OIDC backend and claim mapping (claims.py — the admin *decision*;
+              the two gates that enforce it live in permissions.py),
+              OIDCIdentity (the subject a login is matched on), UserProfile
+              (theme), and the revoke_software_admins command
 requests_app/ the software request form and its licence gating
 devauth/      fake in-process OIDC issuer. DEBUG-only, twice guarded, never prod
 settings/     base.py holds the typed Settings model; dev/prod/test build on it
@@ -208,8 +212,8 @@ for the annotated list.
 
 Every variable has a development default, which is why the stack runs on a fresh clone.
 **Production removes the defaults that must not be shared** — `ProductionSettings` makes the
-secret key, the allowed hosts and all six OIDC fields required, so a deployment that omits
-one fails to boot rather than quietly running on a placeholder.
+secret key, the allowed hosts, all six OIDC fields and the admin allow-list required, so a
+deployment that omits one fails to boot rather than quietly running on a placeholder.
 
 | Variable | Purpose | Required in prod |
 |---|---|---|
@@ -231,12 +235,45 @@ one fails to boot rather than quietly running on a placeholder.
 | `OIDC_OP_TOKEN_ENDPOINT` | back-channel: fetched by the app server | **yes** |
 | `OIDC_OP_USER_ENDPOINT` | back-channel | **yes** |
 | `OIDC_OP_JWKS_ENDPOINT` | back-channel | **yes** |
+| `ILIFU_ADMIN_EMAILS` | comma-separated addresses that get the admin screen. The whole authorisation configuration — nothing in Keycloak grants it | **yes** |
 | `IMAGE_REGISTRY` / `IMAGE_TAG` | deploy host only — which image `compose.prod.yaml` pulls. CI exports both | no |
 
 The front-channel/back-channel split matters only against the development issuer, where the
 two sides see different origins (the browser reaches Caddy on `:80`; the app server reaches
 itself on `localhost:8000`). Against real Keycloak all four URLs are externally reachable
 and the distinction disappears.
+
+### Who can sign in, and who is an admin
+
+**Anyone the realm authenticates can sign in**, and gets a Django user on first login. No
+group membership is required or checked.
+
+**Admins are configured in this application, not in Keycloak.** The ilifu realm sends no
+`groups` claim and no `realm_access` claim, so there is nothing there to read;
+`ILIFU_ADMIN_EMAILS` lists the addresses instead. At each login the app compares the `email`
+claim against that list and writes the *result* into the `ilifu-software-admin` Django group,
+which is what the two gates in `accounts/permissions.py` check.
+
+**The app stores no email address.** The claim decides the group and is then dropped —
+nothing on the user (stock `auth.User` keeps its `email` column; nothing writes it), no
+hash, no log line. That is why the admin screen names the environment variable
+rather than listing its contents, why support's request notification tells them to look the
+requester up in Keycloak, and why revoking an admin is a procedure rather than an edit:
+
+```bash
+# 1. remove the address from ILIFU_ADMIN_EMAILS, then redeploy, then:
+docker compose exec -T web python manage.py revoke_software_admins
+```
+
+Membership is only re-derived at *login*, so without that command a removed admin keeps
+`/admin/scan` until their session expires — two weeks by default. The command empties the
+group, deletes every session and clears the session cache (all three are needed: `cached_db`
+sessions read the cache first, so deleting the rows alone signs nobody out).
+
+Two rules the allow-list follows, both in `accounts/claims.py`: an address grants admin only
+if the claim arrives with `email_verified: true` — otherwise a realm permitting self-service
+email changes would be a self-promotion route — and matching is exact after case- and
+whitespace-normalisation, so `@ilifu.ac.za` grants nobody anything.
 
 `compose.prod.yaml` pins `settings.prod` per service, so a stale `.env` cannot boot the
 production stack in debug mode.
@@ -329,8 +366,7 @@ to get wrong when working from them.
 
 ### Deviations from the specification, flagged for sign-off
 
-Two, both in the catalog screen and both marked with a `NOTE:` at the code that implements
-them:
+Three, each marked with a `NOTE:` at the code that implements it:
 
 1. **Five tabs where the spec gives four** (`views_catalog.TABS`). `libraries` was added
    because a library search hit needs somewhere addressable to land.
@@ -341,3 +377,10 @@ them:
    the package's own domain so the change shows immediately. The reasoning is that the admin
    who notices an `Uncategorised` package is the one browsing the catalogue, and sending them
    to another screen to retype its name is where triage stops happening.
+3. **The admin screen's title-row badge reads `admin allow-list: ILIFU_ADMIN_EMAILS`**
+   (`views_admin.ADMIN_ALLOW_LIST_VAR`) where the spec pins `keycloak group: <name>`. Admin no
+   longer comes from a Keycloak group — the realm sends no group claim at all — so the spec's
+   copy would be false on the one screen whose readers act on it, and would send an operator
+   asking about their own access to the wrong system. The badge names the variable rather than
+   its contents, because listing the addresses would put the one thing this application
+   deliberately never stores onto a rendered page.

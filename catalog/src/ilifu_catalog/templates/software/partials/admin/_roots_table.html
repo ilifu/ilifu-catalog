@@ -3,7 +3,10 @@
   `_roots_section.html` with different context. Parameters:
 
     label        -- section label ("Module roots" / "Container roots").
-    explanation  -- the dim line beside it, describing how that kind is scanned.
+    explanation  -- the dim line beside it, describing what registering a path
+                    of that kind does. Not how it is scanned: registering
+                    authorises an upload, it does not cause one. See the NOTE
+                    in `_roots_section.html`.
     rows         -- iterable of `views_admin.RootRow`.
     kind         -- `SoftwareKind` value posted by the add form.
     placeholder  -- the add field's placeholder path.
