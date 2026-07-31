@@ -19,9 +19,12 @@
   as "type a path here and it will be scanned" — and made unticking `enabled`
   look like a way to stop a scan rather than a way to refuse an upload.
 
-  The path must match the collector's `--root` character for character;
-  neither side normalises. See `lmod.py`'s symlink warning for what a
-  near-miss costs.
+  The path must match the collector's `--root` character for character.
+  Both sides normalise the same way — the collector sends `str(Path(...))`
+  and `views_admin._normalise_path` applies the identical folding on the way
+  in — so a trailing slash cannot cause a silent mismatch, but a genuinely
+  different path (a symlinked alias, say) still can. See `lmod.py`'s symlink
+  warning for what a near-miss costs.
 
   `oob` — include with `oob=True` to have htmx swap this section out of band
   as part of another response.

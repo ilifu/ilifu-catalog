@@ -631,6 +631,11 @@ def test_should_run_a_full_devauth_login_and_sync_the_admin_group(
     assert landing.status_code == 200
 
     user = get_user_model().objects.get(oidc_identity__subject=ADMIN_USER.key)
+    # The 200 above is necessary but not sufficient: `/` serves the public
+    # list to anonymous visitors and mozilla's `failure_url` defaults to `/`
+    # too, so a failed login lands on the same page with the same status.
+    # Only the session proves login_success() ran for this user.
+    assert client.session['_auth_user_id'] == str(user.pk)
     assert user.username == ADMIN_USER.username
     assert user.get_full_name() == ADMIN_USER.name
     # The address that decided the group was never written down.
@@ -663,6 +668,7 @@ def test_should_not_grant_admin_after_a_full_devauth_login_as_the_plain_user(
         client.get(authorize_submit.url)
 
     user = get_user_model().objects.get(oidc_identity__subject=PLAIN_USER.key)
+    assert client.session['_auth_user_id'] == str(user.pk)
     assert user_is_software_admin(user) is False
 
 
@@ -699,4 +705,7 @@ def test_should_refuse_admin_after_a_full_devauth_login_with_an_unverified_addre
         client.get(authorize_submit.url)
 
     user = get_user_model().objects.get(oidc_identity__subject=UNVERIFIED_ADMIN_USER.key)
+    # "A working session" is half the docstring's promise: without this, the
+    # test would pass identically if the login were refused outright.
+    assert client.session['_auth_user_id'] == str(user.pk)
     assert user_is_software_admin(user) is False

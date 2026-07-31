@@ -140,11 +140,24 @@ class TestScanCommand:
         the scan has finished — so without this check the operator waits out a
         full pass over the cluster before being told the URL was wrong from
         the start. `scanned` proves nothing was read.
+
+        The watch-path stubs are what make the test able to fail: without
+        them, deleting the URL check still exits non-zero on any machine
+        without lmod (`find_lmod` raises first) with `scanned` trivially
+        empty — and *hangs* on a cluster node, where the observer loop is
+        real. Stubbed, a deleted check runs to a clean exit 0, so both
+        assertions actually pin the refusal; the message check pins that it
+        was the URL that was refused, not something upstream of it.
         """
         scanned = []
         monkeypatch.setattr(
             'ilifu_collector.cli.run_scan',
             lambda *args, **kwargs: scanned.append(args) or SnapshotAccepted(snapshot_id=1),
+        )
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
+        monkeypatch.setattr('ilifu_collector.cli.Observer', lambda: Mock())
+        monkeypatch.setattr(
+            'ilifu_collector.cli._watch_loop', lambda handler, poll_interval, sleep: None
         )
 
         invocation = runner.invoke(
@@ -164,6 +177,7 @@ class TestScanCommand:
 
         assert invocation.exit_code != 0
         assert scanned == []
+        assert 'https' in invocation.output
 
     def test_should_allow_a_plaintext_api_base_url_pointing_at_localhost(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

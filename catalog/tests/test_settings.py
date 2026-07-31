@@ -286,10 +286,17 @@ class TestAdminEmailAllowList:
         with pytest.raises(ValueError, match='not-an-address'):
             Settings()
 
-    def test_should_expose_the_allow_list_to_django(self) -> None:
+    def test_should_expose_the_allow_list_to_django(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # `delenv`: a bare `Settings()` reads the ambient environment, so an
+        # exported ILIFU_ADMIN_EMAILS in the developer's shell would otherwise
+        # decide what this test constructs.
+        monkeypatch.delenv('ILIFU_ADMIN_EMAILS', raising=False)
+
         assert django_settings_from(Settings())['ILIFU_ADMIN_EMAILS'] == Settings().admin_emails
 
-    def test_should_default_to_the_devauth_admin_fixture(self) -> None:
+    def test_should_default_to_the_devauth_admin_fixture(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """So a fresh clone has a working admin without editing anything.
 
         `settings.base` cannot import `devauth` to derive this — see the
@@ -298,6 +305,8 @@ class TestAdminEmailAllowList:
         what keeps the two in agreement.
         """
         from ilifu_catalog.devauth.fixtures import ADMIN_USER
+
+        monkeypatch.delenv('ILIFU_ADMIN_EMAILS', raising=False)
 
         assert Settings().admin_emails == [ADMIN_USER.email]
 

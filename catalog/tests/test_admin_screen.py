@@ -393,6 +393,24 @@ def test_should_list_module_and_container_roots_in_separate_tables(
     assert '96 .sif' in body
 
 
+def test_should_explain_that_registering_a_root_authorises_rather_than_scans(
+    client: Client, seeded: ScanRoot
+) -> None:
+    """The corrected copy is the deliverable, so it gets a test of its own.
+
+    The old explanations described the scan itself beside a `/path/to/...`
+    text box, which read as "type a path here and it will be scanned" — and
+    made unticking `enabled` look like a way to stop a scan. The rewritten
+    copy must say what a row actually does: authorise a collector upload
+    whose `--root` matches, and start nothing.
+    """
+    body = client.get(SCAN_URL).content.decode()
+
+    assert 'starts no scan' in body
+    assert 'must match its path exactly' in body
+    assert body.count('--root &lt;path&gt;') >= 2  # one per table, module and container
+
+
 def test_should_dash_the_count_when_a_root_has_never_been_scanned(client: Client) -> None:
     """`item_count` is 0 until a snapshot lands; "0 modulefiles" would lie."""
     _root('/users/shared/modules', status=ScanRootStatus.UNREADABLE, last_scanned=None)

@@ -106,7 +106,9 @@ def test_should_report_what_it_did(admin: User) -> None:
     output = _run()
 
     assert 'an.admin' not in output, 'an operator log should not need to name people'
-    assert '1' in output
+    # The full phrase, not a bare '1' — that used to pass on
+    # "revoked 0 admin(s), ended 11 session(s)".
+    assert 'revoked 1 admin(s)' in output
 
 
 def test_should_succeed_when_there_are_no_admins_at_all() -> None:
@@ -118,4 +120,4 @@ def test_should_succeed_when_there_are_no_admins_at_all() -> None:
     """
     output = _run()
 
-    assert '0' in output
+    assert 'revoked 0 admin(s)' in output
