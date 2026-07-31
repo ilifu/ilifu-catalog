@@ -39,8 +39,17 @@ def header_display_name(request: HttpRequest) -> str:
     The fallback matters for a break-glass `createsuperuser` account, which has
     no name claims at all and would otherwise render a blank space where a
     person's name belongs.
+
+    The `is_authenticated` check is not decoration: `AnonymousUser` implements
+    `get_username` but *not* `get_full_name`, so this function would raise for
+    an anonymous request. Every current call site sits behind a login gate,
+    but `views_public.software_route` dispatches on authentication state, so
+    an anonymous caller is one refactor away.
     """
-    return request.user.get_full_name() or request.user.get_username()  # type: ignore[union-attr]
+    user = request.user
+    if not user.is_authenticated:
+        return ''
+    return user.get_full_name() or user.get_username()
 
 
 def signed_in_header_context(request: HttpRequest) -> dict[str, object]:

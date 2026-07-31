@@ -265,6 +265,22 @@ class TestHeaderIdentity:
 
         assert 'leaked@example.ac.za' not in body
 
+    def test_should_return_an_empty_name_for_an_anonymous_user(self) -> None:
+        """Unreachable today — every call site sits behind a login gate — but
+        `views_public.software_route` dispatches on authentication state, so
+        an anonymous request is one refactor away, and `AnonymousUser` has no
+        `get_full_name` to crash on.
+        """
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory
+
+        from ilifu_catalog.header import header_display_name
+
+        request = RequestFactory().get('/')
+        request.user = AnonymousUser()
+
+        assert header_display_name(request) == ''
+
     @pytest.mark.parametrize(
         ('display', 'expected'),
         [
