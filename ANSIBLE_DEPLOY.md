@@ -1,5 +1,13 @@
 # Deploying the ilifu Software Catalog
 
+**What you are deploying:** a small Django website where ilifu users browse and search the
+software installed on the cluster — modules and containers, their versions, the commands
+they provide, and their man pages. It runs as six Docker containers on a single host (the
+web app, a background worker and scheduler, Postgres, Redis, and Caddy in front doing TLS),
+and users sign in with their existing ilifu credentials via Keycloak. The catalogue's data
+does not come from the web host at all: a separate scanner runs on a cluster login node and
+pushes what it finds to the site over HTTPS.
+
 This repository builds and publishes an image. It does **not** deploy — that is owned by a
 separate repository running Ansible. This file is the contract between the two, written for
 someone holding the Ansible repo who has never read this codebase.
@@ -118,10 +126,12 @@ Three consequences the playbook and its operators need to know:
    permits self-service email changes, an unverified match would be a self-promotion route,
    so it is refused and logged (by subject, never by address). If admins are unexpectedly
    locked out, check that the realm populates that claim.
-3. **The realm must grant this client the `profile` client scope.** The app reads
-   `preferred_username`, `name`, `given_name` and `family_name` from it. Without them every
-   user's stored username silently becomes their subject UUID — no error, just UUIDs in the
-   page header and the admin request queue.
+3. **The realm must grant this client the `profile` client scope.** The app asks for it
+   (`OIDC_RP_SCOPES` defaults to `openid email profile`) and reads `preferred_username`,
+   `name`, `given_name` and `family_name` from it. A client the realm *cannot* grant
+   `profile` answers `invalid_scope` to every authorize request — all logins fail — in
+   which case `OIDC_RP_SCOPES=openid email` in the `.env` degrades gracefully (users keep
+   working, names fall back) while Keycloak is fixed.
 
 **Revoking an admin takes three steps, and the third is not optional:**
 
@@ -286,12 +296,14 @@ surfaced later as a package-count mismatch at `/complete`. Point it at the final
 **Registering a scan root does not cause a scan.** The two are separate halves and there is
 no channel from the server to the collector: `--root` on the command line decides what is
 read, and the `ScanRoot` row plus the token's `allowed_roots` decide what the server will
-accept. The two paths must match character for character — neither side normalises, so a
-symlinked root is a live trap (lmod reports the resolved target, every module is filtered
-out, and the collector uploads an empty snapshot that `ingest._refuse_a_total_wipe` then
-declines to apply). A root must also be **enabled**: disabling one on the admin screen makes
-all three ingest endpoints answer 403, which is the supported way to pause a root without
-deleting the software it already carries.
+accept. The two paths must name the same directory: both sides normalise the same way (the
+collector sends `str(Path(--root))` and the admin screen stores the same folding), so a
+trailing slash cannot cause a mismatch — but a *symlinked* root is still a live trap (lmod
+reports the resolved target, every module is filtered out, and the collector uploads an
+empty snapshot that `ingest._refuse_a_total_wipe` then declines to apply). A root must also
+be **enabled**: disabling one on the admin screen makes all three ingest endpoints answer
+403 and drops any accepted-but-not-yet-applied snapshot, which is the supported way to
+pause a root without deleting the software it already carries.
 
 **Sizing note.** An upload is a full snapshot per root, chunked, staged in Redis with a TTL
 until the apply runs. Man page sources dominate it — a real module root carries tens of MB
