@@ -44,7 +44,6 @@ import logging
 from dataclasses import dataclass
 from typing import Final, cast
 
-from django.conf import settings
 from django.contrib.auth.models import User
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
@@ -55,6 +54,7 @@ from ilifu_catalog.accounts.permissions import login_required
 from ilifu_catalog.header import header_display_name, signed_in_header_context
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
+from ilifu_catalog.support import support_email
 from ilifu_catalog.theming import theme_for_request
 
 from .forms import SoftwareRequestForm
@@ -175,15 +175,6 @@ def _save_and_notify(request: HttpRequest, form: SoftwareRequestForm) -> Softwar
     return software_request
 
 
-def _support_email() -> str:
-    """`settings.SUPPORT_EMAIL`. See `views_catalog._support_email`'s docstring
-
-    for why the `type: ignore` is narrowed to one accessor rather than
-    repeated at every call site — the same reasoning applies here.
-    """
-    return str(settings.SUPPORT_EMAIL)  # type: ignore[misc]
-
-
 def _name_check_context(candidate_name: str) -> dict[str, object]:
     """Context for `partials/_request_name_check.html`, built once for both call sites."""
     query = candidate_name.strip()
@@ -249,7 +240,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'docs', 'url': DOCS_URL},
-            {'label': 'support', 'url': f'mailto:{_support_email()}'},
+            {'label': 'support', 'url': f'mailto:{support_email()}'},
         ],
         'header_user': {
             'initials': _initials(display_name),
@@ -263,7 +254,7 @@ def _context(request: HttpRequest, form: SoftwareRequestForm, name_query: str) -
     return {
         'theme': theme_for_request(request),
         'form': form,
-        'support_email': _support_email(),
+        'support_email': support_email(),
         'oss_confirmed_initial': _oss_confirmed_initial(form),
         'your_requests': _sidebar_requests(request),
         **_name_check_context(name_query),

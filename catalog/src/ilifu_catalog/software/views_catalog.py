@@ -69,7 +69,6 @@ from datetime import datetime
 from typing import Final, cast
 from urllib.parse import urlencode
 
-from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -101,6 +100,7 @@ from ilifu_catalog.software.models import (
     Version,
     version_sort_key,
 )
+from ilifu_catalog.support import support_email
 from ilifu_catalog.theming import theme_for_request
 
 #: URL name of the shared root route, mounted by the M2 public list
@@ -571,7 +571,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         'header_nav_links': [
             {'label': 'request software', 'url': reverse(REQUEST_FORM_ROUTE)},
             {'label': 'docs', 'url': DOCS_URL},
-            {'label': 'support', 'url': f'mailto:{_support_email()}'},
+            {'label': 'support', 'url': f'mailto:{support_email()}'},
         ],
         'header_user': {
             'initials': _initials(display_name),
@@ -579,21 +579,6 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         },
         **signed_in_header_context(request),
     }
-
-
-def _support_email() -> str:
-    """`settings.SUPPORT_EMAIL`, read through `getattr` for django-stubs' sake.
-
-    django-stubs types `django.conf.settings` against Django's own
-    `global_settings`, and this project's settings modules build their
-    namespace with `globals().update(django_settings_from(...))` — nothing
-    static for the plugin to read — so any project-defined setting is an
-    error however real it is. `SUPPORT_EMAIL` is set on every environment
-    (`settings/base.py`, from the environment variable of the same name).
-    The ignore is narrowed to this one accessor rather than repeated at each
-    call site.
-    """
-    return str(settings.SUPPORT_EMAIL)  # type: ignore[misc]
 
 
 def _initials(display_name: str) -> str:

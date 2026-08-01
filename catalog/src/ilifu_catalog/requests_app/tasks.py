@@ -21,11 +21,11 @@ from __future__ import annotations
 
 import logging
 
-from django.conf import settings
 from django.core.mail import send_mail
 from django.utils import timezone
 
 from ilifu_catalog.celery import app
+from ilifu_catalog.support import support_email
 
 from .models import SoftwareRequest
 
@@ -84,7 +84,7 @@ def notify_support_of_request(self, request_id: int) -> None:  # type: ignore[no
                 f'the catalogue stores no email addresses.'
             ),
             from_email=None,
-            recipient_list=[str(settings.SUPPORT_EMAIL)],  # type: ignore[misc]
+            recipient_list=[support_email()],
             fail_silently=False,
         )
     except Exception as exc:
