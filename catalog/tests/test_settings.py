@@ -26,11 +26,11 @@ def test_should_split_allowed_hosts_when_read_as_a_comma_separated_env_var(
 def test_should_ignore_surrounding_whitespace_when_splitting_allowed_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv('DJANGO_ALLOWED_HOSTS', ' catalog.ilifu.ac.za , www.ilifu.ac.za ')
+    monkeypatch.setenv('DJANGO_ALLOWED_HOSTS', ' catalogue.ilifu.ac.za , www.ilifu.ac.za ')
 
     settings = Settings()
 
-    assert settings.allowed_hosts == ['catalog.ilifu.ac.za', 'www.ilifu.ac.za']
+    assert settings.allowed_hosts == ['catalogue.ilifu.ac.za', 'www.ilifu.ac.za']
 
 
 def test_should_reject_the_configuration_when_allowed_hosts_names_no_host(

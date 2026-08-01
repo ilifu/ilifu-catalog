@@ -4,8 +4,8 @@
 #
 # {$SITE_ADDRESS} is ":80" in development (compose.yaml), which makes Caddy
 # listen on plain HTTP on localhost with no certificate. In production
-# (compose.prod.yaml) it is set to the real hostname, e.g.
-# "catalog.ilifu.ac.za", which switches Caddy into its normal mode of
+# (compose.prod.yaml) it is set to the real hostname,
+# "catalogue.ilifu.ac.za", which switches Caddy into its normal mode of
 # obtaining and renewing a TLS certificate automatically for that name.
 {$SITE_ADDRESS} {
 	encode gzip zstd

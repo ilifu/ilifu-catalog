@@ -8,6 +8,9 @@ and users sign in with their existing ilifu credentials via Keycloak. The catalo
 does not come from the web host at all: a separate scanner runs on a cluster node with the
 software trees mounted, and pushes what it finds to the site over HTTPS.
 
+The live instance is at **https://catalogue.ilifu.ac.za** (note the spelling — the host is
+`catalogue`, with the "ue").
+
 This repository builds and publishes an image. It does **not** deploy — that is owned by a
 separate repository running Ansible. This file is the contract between the two, written for
 someone holding the Ansible repo who has never read this codebase.
@@ -163,7 +166,7 @@ The defaults point at the Compose service names and are correct for the standard
 set them explicitly anyway, so the file states the deployment rather than relying on it.
 
 `SITE_ADDRESS` is the one to get right: Caddy reads it as its site address. `:80` serves
-plain HTTP; a bare hostname (`catalog.ilifu.ac.za`) switches Caddy into obtaining and
+plain HTTP; a bare hostname (`catalogue.ilifu.ac.za`) switches Caddy into obtaining and
 renewing a certificate for that name automatically.
 
 ### Not `Settings` fields — easy to miss
@@ -206,14 +209,15 @@ healthy instead.
 
 **Before the first production deploy, the migrations were collapsed** to one generated
 initial per app. `0001_initial` and `0004_search_vectors` were rewritten *under their
-existing names* rather than superseded via `replaces`, which is safe only because nothing
-has been deployed. On any database that already ran the old set — a dev or staging box that
-predates this — `migrate` reports "No migrations to apply" and exits 0 while `software_library`
-is never created, and the catalog screen then 500s on every keystroke because `search.py`
-queries it unconditionally. There is no repair short of `docker compose down -v` and a fresh
-`pgdata`. This applies once, to environments predating the first release; from here the
-migrations are append-only again, and CI runs `makemigrations --check --dry-run` so a model
-change without one fails the build.
+existing names* rather than superseded via `replaces` — safe at the time only because
+nothing had yet been deployed, and the production database at catalogue.ilifu.ac.za was
+built fresh from the collapsed set, so it is unaffected. The trap remains only for a dev or
+staging box that already ran the pre-collapse set: there, `migrate` reports "No migrations
+to apply" and exits 0 while `software_library` is never created, and the catalog screen then
+500s on every keystroke because `search.py` queries it unconditionally. There is no repair
+short of `docker compose down -v` and a fresh `pgdata`. This applied once, to environments
+predating the first release; the migrations are append-only again, and CI runs
+`makemigrations --check --dry-run` so a model change without one fails the build.
 
 `OIDCIdentity` deliberately did **not** repeat that pattern: it arrived as an ordinary
 `accounts/0002_oidcidentity`, so a database that ran the old `accounts/0001_initial` migrates
@@ -230,7 +234,8 @@ migrations/` before promising otherwise.
 ## 6. First run
 
 A freshly deployed stack is empty and has no way to ingest anything until three things are
-done by hand. **None of these has a management command** — that is a known gap, recorded
+done by hand. (The live instance has already been through this — the section matters again
+only for a rebuild from an empty `pgdata`.) **None of these has a management command** — that is a known gap, recorded
 under "Open" in the README, not an omission here. `README.md` §"First run" has the full
 walkthrough; the shape is:
 
@@ -297,10 +302,10 @@ installing the rest of the workspace at what would otherwise be service start ti
 ```bash
 uv run --package ilifu-catalog-collector ilifu-collector scan \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 uv run --package ilifu-catalog-collector ilifu-collector watch \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 ```
 
 ### Running it under systemd
@@ -345,7 +350,7 @@ WorkingDirectory=/opt/ilifu-catalog
 EnvironmentFile=/etc/ilifu-collector/env
 ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector scan \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 ```
 
 ```ini
@@ -379,7 +384,7 @@ WorkingDirectory=/opt/ilifu-catalog
 EnvironmentFile=/etc/ilifu-collector/env
 ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector watch \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 Restart=on-failure
 RestartSec=30
 

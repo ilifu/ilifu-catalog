@@ -1,7 +1,7 @@
 # ilifu Software Catalog
 
 A web catalogue of the software available on the [ilifu](https://www.ilifu.ac.za/) HPC
-cluster.
+cluster. Live at **<https://catalogue.ilifu.ac.za>**.
 
 Software reaches ilifu users two ways — **Lua modules** (lmod) and **Singularity/Apptainer
 containers** — and this application makes both searchable: which packages exist, which
@@ -111,9 +111,9 @@ Lua itself, and says so plainly if it cannot find it. Container roots need `appt
 uv tool install ./collector
 export ILIFU_COLLECTOR_TOKEN=<the token from step 3>
 ilifu-collector scan --root /software/modules --kind module \
-  --api-base-url https://catalog.ilifu.ac.za
+  --api-base-url https://catalogue.ilifu.ac.za
 ilifu-collector watch --root /software/modules --kind module \
-  --api-base-url https://catalog.ilifu.ac.za    # debounced rescan on change
+  --api-base-url https://catalogue.ilifu.ac.za    # debounced rescan on change
 ```
 
 `--api-base-url` is the **site root**, not the API prefix — the client appends
