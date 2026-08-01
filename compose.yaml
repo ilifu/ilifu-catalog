@@ -110,17 +110,27 @@ services:
     # application cache, sessions and staged ingest snapshots, and a snapshot
     # in flight is much larger than everything else combined — so unbounded is
     # not a stable resting state, it is an OOM waiting for the first full
-    # scan. `allkeys-lru` is safe here specifically because nothing on this
-    # instance is the sole record of anything: sessions are `cached_db` (see
-    # settings/base.py) and a discarded staged snapshot is reported at ERROR
-    # and re-uploaded by the next scan.
+    # scan.
+    #
+    # `volatile-lru`, not `allkeys-lru`: this instance also carries the
+    # Celery broker (db 1), whose queue keys have no TTL and *are* the sole
+    # record of enqueued work — under `allkeys-lru`, memory pressure from a
+    # staged snapshot could silently evict a queued ingest apply. Everything
+    # that is safe to lose carries a TTL and so stays evictable: the cache
+    # half of `cached_db` sessions, the nightly public-list HTML, and the
+    # staged snapshot batches themselves (the actual bulk, so pressure
+    # relief is preserved). The residual risk is the inverse: if un-TTL'd
+    # keys alone ever exceeded maxmemory, writes would error rather than
+    # evict — remote, since broker entries are small and transient, and an
+    # explicit error beats silently lost work. REDIS_MAXMEMORY is the
+    # per-host relief valve.
     command:
       [
         "redis-server",
         "--maxmemory",
         "${REDIS_MAXMEMORY:-1gb}",
         "--maxmemory-policy",
-        "allkeys-lru",
+        "volatile-lru",
       ]
     # No `env_file:` — see the note on the `db` service above.
     healthcheck:

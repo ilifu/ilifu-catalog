@@ -178,7 +178,7 @@ settings model and a typo produces no validation error.
 |---|---|---|
 | `DJANGO_SETTINGS_MODULE` | Django | The **image bakes in `settings.dev`**. `compose.prod.yaml` pins `settings.prod` per service via `environment:`, which wins over `env_file:` — so a stale `.env` cannot boot production in debug. Do not try to set this from `.env`; it will be ignored, which is the point. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | the `db` container | Applied **only on first boot of an empty `pgdata` volume**. Changing them later silently does nothing. **Nothing checks they agree with `DATABASE_URL`** — if they disagree, the app cannot connect and the error is a bare authentication failure. |
-| `REDIS_MAXMEMORY` | the `redis` container | Default `1gb`, `allkeys-lru`. Must hold a full staged snapshot *alongside* the cache; see §7. |
+| `REDIS_MAXMEMORY` | the `redis` container | Default `1gb`, `volatile-lru` (TTL'd keys evict under pressure; the Celery broker's un-TTL'd queue keys never do). Must hold a full staged snapshot *alongside* the cache; see §7. |
 | `DATA_UPLOAD_MAX_MEMORY_SIZE` | Django | Not in the list above only because it *has* a default (64 MB). Django's own default is 2.5 MB, which one ingest batch exceeds several times over. Lower it and scans start failing on the largest packages, with a 4xx the collector will not retry. |
 | `IMAGE_REGISTRY`, `IMAGE_TAG` | `compose.prod.yaml` | What gets pulled. Defaults are `ghcr.io/ilifu` and `latest` — override `IMAGE_TAG` with the SHA. |
 
