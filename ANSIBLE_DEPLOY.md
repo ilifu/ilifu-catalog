@@ -108,6 +108,8 @@ quietly running on a shared placeholder.
 | `OIDC_OP_USER_ENDPOINT` | back-channel |
 | `OIDC_OP_JWKS_ENDPOINT` | back-channel |
 | `ILIFU_ADMIN_EMAILS` | comma-separated email addresses; parsed as a plain string like the hosts list. **Nobody can reach the admin screen without this**, which is why it has no default in production |
+| `EMAIL_HOST` | SMTP relay for the software-request notification (e.g. `smtp-relay.gmail.com`); port/TLS/credentials have working defaults for that relay's IP-allowlist mode |
+| `DEFAULT_FROM_EMAIL` | the notification's From address — relays reject Django's `webmaster@localhost` fallback, so a deployment must state a real one |
 
 Against real Keycloak all four endpoints are externally reachable and the front/back-channel
 distinction disappears; it only matters against the in-process development issuer.

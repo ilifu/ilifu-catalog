@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from celery.schedules import (
     crontab,  # type: ignore[import-untyped]  # celery ships no py.typed marker
 )
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # catalog/src/ilifu_catalog/settings/base.py -> catalog/
@@ -83,6 +83,31 @@ class Settings(BaseSettings):
     ingest_redis_url: str = 'redis://redis:6379/2'
     site_address: str = ':80'
     support_email: str = 'support@ilifu.ac.za'
+    # The SMTP relay for the one email this application sends: the
+    # software-request notification to SUPPORT_EMAIL (`requests_app.tasks`).
+    # Port/TLS defaults match smtp-relay.gmail.com's 587+STARTTLS mode, so a
+    # 465-implicit-SSL relay is two env vars, not a release; the credential
+    # pair defaults empty because a relay in IP-allowlist mode needs none.
+    # The empty host is honest in dev and test — their backends (console,
+    # locmem) never open a socket — while `ProductionSettings` strips the
+    # defaults from `email_host` and `default_from_email`: prod.py selects
+    # the real SMTP backend, under which Django's own fallbacks mean
+    # unauthenticated localhost:25 as webmaster@localhost — a combination no
+    # relay accepts and no container can serve, failing in a Celery worker
+    # where nobody is watching.
+    email_host: str = ''
+    email_port: int = 587
+    email_use_tls: bool = True
+    email_use_ssl: bool = False
+    email_host_user: str = ''
+    email_host_password: str = ''
+    default_from_email: str = 'webmaster@localhost'
+    # Django's SMTP backend sets NO socket timeout of its own, so a hung
+    # relay would hold the sending thread for as long as the OS keeps the
+    # socket alive — and after the move to `requests_app.tasks` that thread
+    # is the single-core host's one prefork Celery worker, which also applies
+    # ingest snapshots. Same reasoning as `_REDIS_SOCKET_OPTIONS` below.
+    email_timeout: int = 10
     # Django's own default is 2.5 MB, which a real ingest batch exceeds many
     # times over: a batch carries whole man pages as raw roff, and `openmpi`
     # alone ships ~16 MB across its four installed versions. Above the limit
@@ -194,6 +219,23 @@ class Settings(BaseSettings):
                 )
         return value
 
+    @model_validator(mode='after')
+    def _reject_tls_and_ssl_together(self) -> 'Settings':
+        """Refuse the TLS/SSL pair Django itself refuses — but at boot.
+
+        Django's SMTP backend raises exactly this complaint at *send* time,
+        which after the move to a Celery task is post-response in a worker
+        where nobody is watching. Boot-time refusal states the problem at the
+        only moment anyone is.
+        """
+        if self.email_use_tls and self.email_use_ssl:
+            raise ValueError(
+                'EMAIL_USE_TLS and EMAIL_USE_SSL are mutually exclusive: '
+                'STARTTLS upgrades a plain connection (587), implicit SSL '
+                'opens an encrypted one (465) — pick the one the relay speaks'
+            )
+        return self
+
     @property
     def allowed_hosts(self) -> list[str]:
         """`DJANGO_ALLOWED_HOSTS` split into the list Django's ALLOWED_HOSTS expects."""
@@ -259,6 +301,14 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'DEBUG': settings.django_debug,
         'ALLOWED_HOSTS': settings.allowed_hosts,
         'SUPPORT_EMAIL': settings.support_email,
+        'EMAIL_HOST': settings.email_host,
+        'EMAIL_PORT': settings.email_port,
+        'EMAIL_USE_TLS': settings.email_use_tls,
+        'EMAIL_USE_SSL': settings.email_use_ssl,
+        'EMAIL_HOST_USER': settings.email_host_user,
+        'EMAIL_HOST_PASSWORD': settings.email_host_password,
+        'EMAIL_TIMEOUT': settings.email_timeout,
+        'DEFAULT_FROM_EMAIL': settings.default_from_email,
         'SITE_ADDRESS': settings.site_address,
         'DATA_UPLOAD_MAX_MEMORY_SIZE': settings.data_upload_max_memory_size,
         'ROOT_URLCONF': 'ilifu_catalog.urls',

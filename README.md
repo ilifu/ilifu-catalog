@@ -212,8 +212,9 @@ for the annotated list.
 
 Every variable has a development default, which is why the stack runs on a fresh clone.
 **Production removes the defaults that must not be shared** — `ProductionSettings` makes the
-secret key, the allowed hosts, all six OIDC fields and the admin allow-list required, so a
-deployment that omits one fails to boot rather than quietly running on a placeholder.
+secret key, the allowed hosts, all six OIDC fields, the admin allow-list and the mail relay
+pair (`EMAIL_HOST`, `DEFAULT_FROM_EMAIL`) required, so a deployment that omits one fails to
+boot rather than quietly running on a placeholder.
 
 | Variable | Purpose | Required in prod |
 |---|---|---|
@@ -231,7 +232,12 @@ deployment that omits one fails to boot rather than quietly running on a placeho
 | `REDIS_MAXMEMORY` | ceiling for the Redis container; sized to hold a full staged snapshot alongside the cache | no |
 | `DATA_UPLOAD_MAX_MEMORY_SIZE` | largest request body Django will read. Django's 2.5 MB default is far below one ingest batch — see `.env.example` | no |
 | `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod | yes |
-| `SUPPORT_EMAIL` | shown to users; receives software requests | no |
+| `SUPPORT_EMAIL` | shown to users, and the **sole recipient** of the software-request notification email | no |
+| `EMAIL_HOST` | SMTP relay for the request notification | **yes** |
+| `EMAIL_PORT` / `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | relay port and encryption mode; defaults are 587 + STARTTLS | no |
+| `EMAIL_HOST_USER` / `_PASSWORD` | relay credentials; empty for a relay in IP-allowlist mode | no |
+| `DEFAULT_FROM_EMAIL` | the notification's From address — relays reject Django's `webmaster@localhost` fallback | **yes** |
+| `EMAIL_TIMEOUT` | seconds before a hung SMTP send is abandoned; Django's own backend would wait forever | no |
 | `OIDC_RP_CLIENT_ID` / `_SECRET` | Keycloak client credentials | **yes** |
 | `OIDC_OP_AUTHORIZATION_ENDPOINT` | front-channel: the browser is redirected here | **yes** |
 | `OIDC_OP_TOKEN_ENDPOINT` | back-channel: fetched by the app server | **yes** |
