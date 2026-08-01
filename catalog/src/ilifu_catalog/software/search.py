@@ -262,6 +262,13 @@ def check_name_exists(
         return ()
     lowered_name = normalized_name.lower()
 
+    # TODO: two full-table `TrigramSimilarity` scans (packages, then
+    # binaries) per keystroke of `/request/name-check` — `similarity(a, b)`
+    # as an annotation cannot use the trigram index the way the `%` operator
+    # can, so each query is a sequential scan plus sort. Debounced
+    # client-side and small today; if either table grows, pre-filter with
+    # the index-served `name__trigram_similar` lookup and rank only the
+    # survivors.
     package_matches = (
         Package.objects.annotate(similarity=TrigramSimilarity(Lower('name'), lowered_name))
         .filter(similarity__gte=similarity_threshold)
@@ -340,6 +347,12 @@ def _name_or_full_text_match(tsquery: SearchQuery, query_text: str) -> Q:
     full-text match, which still covers blurbs and man page text (fields
     `name__icontains` never looks at).
     """
+    # TODO: on Postgres `icontains` compiles to `UPPER(name) LIKE UPPER(%s)`,
+    # which neither the trigram GIN nor the FTS GIN can serve — so every
+    # keystroke pays a sequential scan of packages (and of binaries, which
+    # match names the same way). Cheap at today's ~1400 rows; when it stops
+    # being cheap, emit `ILIKE` (pg_trgm's `gin_trgm_ops` serves that) rather
+    # than dropping the substring promise.
     return Q(search_vector=tsquery) | Q(name__icontains=query_text)
 
 
