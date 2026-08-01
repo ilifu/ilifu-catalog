@@ -1138,6 +1138,46 @@ def test_should_serve_the_header_stats_from_cache_within_the_ttl(
     assert second == first
 
 
+class _BrokenCache:
+    """A cache whose backend is unreachable, as django.core.cache sees it."""
+
+    def get_or_set(self, *args: Any, **kwargs: Any) -> None:
+        raise ConnectionError('redis is away')
+
+
+def test_should_fall_back_to_live_stats_when_the_cache_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Before the stats line was cached, the only Redis touch on an authed
+    # render was the session read, which Django deliberately lets fail soft
+    # (`cached_db` swallows cache errors). The cache here is an optimisation,
+    # never a dependency: a Redis outage must cost the counts' round-trip,
+    # not the page.
+    make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
+    monkeypatch.setattr(views_catalog, 'cache', _BrokenCache())
+
+    assert '1 package · 1 binary' in views_catalog._index_stats()
+
+
+def test_should_cap_the_header_stats_staleness_at_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # "60 s of staleness is invisible" is the whole justification for the
+    # cache having no invalidation hook in ingest; this pins the entry's
+    # lifetime so the TTL cannot silently grow past what that argument covers.
+    recorded: dict[str, Any] = {}
+
+    class _RecordingCache:
+        def get_or_set(self, key: str, default: Any, timeout: Any = None) -> Any:
+            recorded['timeout'] = timeout
+            return default()
+
+    monkeypatch.setattr(views_catalog, 'cache', _RecordingCache())
+    views_catalog._index_stats()
+
+    assert recorded['timeout'] == 60
+
+
 def test_should_recompute_the_header_stats_when_the_cache_is_empty(
     client: Client,
 ) -> None:

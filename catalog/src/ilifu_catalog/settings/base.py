@@ -16,7 +16,7 @@ environment's configuration reproducible from its own module alone.
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlparse
 
 from celery.schedules import (
@@ -240,6 +240,17 @@ class JsonLogFormatter(logging.Formatter):
         return json.dumps(payload)
 
 
+# Django's RedisCache sets no socket timeouts, so a Redis TCP stall blocks
+# the calling thread until the OS gives up — minutes, and gunicorn's
+# --timeout (correctly) never fires under gthread because the heartbeat is
+# per-process. Bounding every socket operation turns a Redis outage into a
+# fast failure the caller can absorb (sessions already fail soft; the header
+# stats fall back to live counts) instead of a thread-by-thread pile-up of
+# the whole worker pool. Two seconds is generous for the same-host hop and
+# covers the multi-megabyte values ingest staging writes.
+_REDIS_SOCKET_OPTIONS: Final = {'socket_connect_timeout': 2, 'socket_timeout': 2}
+
+
 def django_settings_from(settings: Settings) -> dict[str, Any]:
     """Build the Django settings shared by every environment from `settings`."""
     return {
@@ -324,6 +335,7 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             'default': {
                 'BACKEND': 'django.core.cache.backends.redis.RedisCache',
                 'LOCATION': settings.redis_url,
+                'OPTIONS': dict(_REDIS_SOCKET_OPTIONS),
             },
             # Must stay equal to `software.snapshots.INGEST_CACHE_ALIAS`,
             # spelled as a literal rather than imported: a settings module
@@ -334,6 +346,7 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             'ingest': {
                 'BACKEND': 'django.core.cache.backends.redis.RedisCache',
                 'LOCATION': settings.ingest_redis_url,
+                'OPTIONS': dict(_REDIS_SOCKET_OPTIONS),
             },
         },
         # NOTE: `cached_db`, not `cache`. Sessions were pure-cache, which made

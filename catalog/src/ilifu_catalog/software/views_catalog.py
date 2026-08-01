@@ -625,14 +625,23 @@ def _index_stats() -> str:
     there is deliberately no invalidation hook in ingest: the TTL
     self-corrects and keeps the two decoupled.
     """
-    # get_or_set is typed `Any | None`; the None arm needs `default=None`,
-    # which a callable default can never produce.
-    return cast(
-        str,
-        cache.get_or_set(
-            INDEX_STATS_CACHE_KEY, _compute_index_stats, timeout=INDEX_STATS_CACHE_TIMEOUT_SECONDS
-        ),
-    )
+    try:
+        # get_or_set is typed `Any | None`, but a callable default can never
+        # produce the None arm, hence the cast.
+        return cast(
+            str,
+            cache.get_or_set(
+                INDEX_STATS_CACHE_KEY,
+                _compute_index_stats,
+                timeout=INDEX_STATS_CACHE_TIMEOUT_SECONDS,
+            ),
+        )
+    except Exception:
+        # The cache is an optimisation, never a dependency. The only other
+        # Redis touch on an authed render is the session read, which Django
+        # deliberately lets fail soft (`cached_db` swallows cache errors) —
+        # a Redis outage must cost this line its round-trip, not the page.
+        return _compute_index_stats()
 
 
 def _compute_index_stats() -> str:

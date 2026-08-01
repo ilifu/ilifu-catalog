@@ -117,6 +117,31 @@ def test_should_read_the_connection_max_age_when_set_as_an_env_var(
     assert django_settings_from(Settings())['DATABASES']['default']['CONN_MAX_AGE'] == 0
 
 
+def test_should_read_the_health_check_flag_when_set_as_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('DB_CONN_HEALTH_CHECKS', '0')
+
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_HEALTH_CHECKS'] is False
+
+
+def test_should_bound_every_redis_socket_operation_with_a_timeout() -> None:
+    """Both caches must carry socket timeouts, because gunicorn cannot help.
+
+    Django's RedisCache sets no socket timeout, so a Redis TCP stall blocks
+    the calling thread until the OS gives up — minutes — and under gthread
+    `--timeout` only watches the per-process heartbeat, so it (correctly)
+    never fires. Without these, one Redis stall can absorb the whole worker
+    pool, thread by thread.
+    """
+    django_settings = django_settings_from(Settings())
+
+    for alias in ('default', INGEST_CACHE_ALIAS):
+        options = django_settings['CACHES'][alias]['OPTIONS']
+        assert options['socket_connect_timeout'] == 2, alias
+        assert options['socket_timeout'] == 2, alias
+
+
 def test_should_reject_the_configuration_when_the_database_url_is_not_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
