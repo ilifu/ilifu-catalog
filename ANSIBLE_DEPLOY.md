@@ -110,6 +110,7 @@ quietly running on a shared placeholder.
 | `ILIFU_ADMIN_EMAILS` | comma-separated email addresses; parsed as a plain string like the hosts list. **Nobody can reach the admin screen without this**, which is why it has no default in production |
 | `EMAIL_HOST` | SMTP relay for the software-request notification (e.g. `smtp-relay.gmail.com`); port/TLS/credentials have working defaults for that relay's IP-allowlist mode |
 | `DEFAULT_FROM_EMAIL` | the notification's From address — relays reject Django's `webmaster@localhost` fallback, so a deployment must state a real one |
+| `EMAIL_USE_SSL` | only for an implicit-SSL relay (usually port 465) — and then set **both** `EMAIL_USE_SSL=1` *and* `EMAIL_USE_TLS=0`. TLS defaults on for the 587+STARTTLS mode, and the pair together is refused **at boot**: setting only `EMAIL_USE_SSL=1` takes the whole site down, not just email |
 
 Against real Keycloak all four endpoints are externally reachable and the front/back-channel
 distinction disappears; it only matters against the in-process development issuer.

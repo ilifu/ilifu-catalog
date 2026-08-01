@@ -351,7 +351,13 @@ rather than overlooked.
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next
    scan re-uploads — but closing it properly means staging somewhere durable.
-10. **`docker compose up` needs a `.env` despite the settings defaults.**
+10. **A permanently failed support notification has no resend control.** The admin queue's
+   `!` marker says the notification never went out, but the only way to act on it is a
+   shell (`notify_support_of_request.delay(pk)`); a resend control on the triage form
+   would close the loop the marker opens. Deliberately deferred: the marker itself was the
+   fix for a silent failure, and a control that re-emails support belongs with a broader
+   decision about what else triage should be able to trigger.
+11. **`docker compose up` needs a `.env` despite the settings defaults.**
    `settings/base.py` defaults every variable so the stack runs on a fresh clone, but
    `docker/entrypoint.sh` reads `os.environ['DATABASE_URL']` directly, with no default, so
    without a `.env` the web container loops on `postgres not ready yet ('DATABASE_URL')`

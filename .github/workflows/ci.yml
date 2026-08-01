@@ -161,6 +161,12 @@ jobs:
             walking.py
             client.py
             cli.py
+            # Matches BOTH tasks.py files (find matches by basename): the
+            # ingest apply and the support notification. Same silent-failure
+            # profile as the rest of this list — a bug in either loses work
+            # (a snapshot, a notification) without erroring where anyone
+            # looks.
+            tasks.py
           )
 
           found_files=()
