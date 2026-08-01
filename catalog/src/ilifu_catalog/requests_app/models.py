@@ -93,6 +93,14 @@ class SoftwareRequest(models.Model):
     )
     admin_note = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
+    # When `requests_app.tasks.notify_support_of_request` got its email out
+    # to SUPPORT_EMAIL. A nullable timestamp, not a state machine: NULL means
+    # "support has not been told" whether the send is still pending or has
+    # been given up on — retries are Celery's business, not the schema's —
+    # and the admin queue's marker only asks that binary question. Stamped
+    # via a queryset `.update()`, never instance `.save()`, so the task
+    # cannot clobber a concurrent admin triage with a stale row.
+    support_notified_at = models.DateTimeField(null=True, blank=True, default=None)
     # Nullable and `SET_NULL`, not `CASCADE`: a `SoftwareRequest` is the
     # record that someone asked, and that record must survive even if the
     # package it was eventually fulfilled by is later removed from the
