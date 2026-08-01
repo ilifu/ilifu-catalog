@@ -444,6 +444,24 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         # requirement.
         'ILIFU_ADMIN_EMAILS': settings.admin_emails,
         'CELERY_BROKER_URL': settings.celery_broker_url,
+        # The same bounds as the cache aliases below, for the same reason —
+        # kombu sets no socket timeouts of its own, so a *hung* (rather than
+        # refused) broker would hold the publishing thread for as long as the
+        # OS keeps the socket alive. The one publisher on the request cycle is
+        # the request form's guarded enqueue (`requests_app.views`): its guard
+        # only helps if the publish returns. Safe for the worker's idle BRPOP
+        # wait, which happens in kombu's epoll hub, not in a socket read —
+        # the read is only issued once the socket is already readable.
+        'CELERY_BROKER_TRANSPORT_OPTIONS': dict(_REDIS_SOCKET_OPTIONS),
+        # One quick publish retry rather than kombu's default three: the
+        # request-form caller is a human whose row is already saved, and every
+        # retry multiplies the connect timeout above into their response time.
+        'CELERY_TASK_PUBLISH_RETRY_POLICY': {
+            'max_retries': 1,
+            'interval_start': 0,
+            'interval_step': 0.5,
+            'interval_max': 0.5,
+        },
         'CELERY_RESULT_BACKEND': settings.redis_url,
         'CELERY_ACCEPT_CONTENT': ['json'],
         'CELERY_TASK_SERIALIZER': 'json',
