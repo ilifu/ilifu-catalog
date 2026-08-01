@@ -49,7 +49,6 @@ from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlencode
 
-from django.conf import settings
 from django.urls import reverse
 from django.utils.timesince import timesince
 
@@ -61,6 +60,7 @@ from ilifu_catalog.software.models import (
     SoftwareKind,
     Version,
 )
+from ilifu_catalog.support import support_email
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle broken at runtime
     from ilifu_catalog.software.views_catalog import Link
@@ -651,15 +651,8 @@ def _provenance_panel(package: Package, version: Version) -> ProvenancePanel:
 
 
 def _report_url(package: Package, version: Version) -> str:
-    """A prefilled mail to support, so "report a problem" actually reports one.
-
-    # NOTE: `settings.SUPPORT_EMAIL` is read through `str(...)` with a
-    # narrowed ignore for the same django-stubs reason `views_catalog
-    # ._support_email` documents at length — the settings namespace is built
-    # dynamically, so the plugin cannot see any project-defined setting.
-    """
-    support_email = str(settings.SUPPORT_EMAIL)  # type: ignore[misc]
+    """A prefilled mail to support, so "report a problem" actually reports one."""
     subject = urlencode(
         {'subject': f'Software catalogue correction: {package.name}/{version.version}'}
     )
-    return f'mailto:{support_email}?{subject}'
+    return f'mailto:{support_email()}?{subject}'

@@ -24,6 +24,20 @@ settings = Settings(
     ingest_redis_url='redis://localhost:6379/5',
     site_address=':80',
     support_email='support@ilifu.ac.za',
+    # The locmem backend below never opens a socket, so these are inert — but
+    # they are still passed explicitly to keep this module's own contract
+    # ("every value explicit, so the ambient environment cannot leak in").
+    # The TLS/SSL pair is the one that bites: an exported EMAIL_USE_TLS=1
+    # EMAIL_USE_SSL=1 would otherwise fail the whole suite at settings import,
+    # in the boot-time validator that pair exists to trip in production.
+    email_host='',
+    email_port=587,
+    email_use_tls=True,
+    email_use_ssl=False,
+    email_host_user='',
+    email_host_password='',
+    email_timeout=10,
+    default_from_email='webmaster@localhost',
     # Matches `devauth.fixtures.ADMIN_USER.email`, so the devauth round-trip
     # test in `test_auth_flow.py` still proves that signing in as the admin
     # fixture actually earns the `ilifu-software-admin` group. Tests that need

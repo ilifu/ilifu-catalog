@@ -36,6 +36,15 @@ class ProductionSettings(Settings):
     oidc_op_user_endpoint: str
     oidc_op_jwks_endpoint: str
     ilifu_admin_emails: str
+    # Required for the same reason as the allow-list: their base defaults
+    # (empty host → localhost:25, webmaster@localhost) can only produce a
+    # deployment whose request notifications die in a Celery worker with
+    # nothing anywhere saying why — this module hardcodes the real SMTP
+    # backend below. Port, TLS mode and credentials keep their defaults
+    # (587+STARTTLS, no auth), which are real for smtp-relay.gmail.com in
+    # IP-allowlist mode.
+    email_host: str
+    default_from_email: str
 
 
 settings = ProductionSettings()

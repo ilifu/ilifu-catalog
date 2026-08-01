@@ -29,11 +29,11 @@ services:
     # them alongside Django's own structured JSON logging.
     #
     # --threads switches to the gthread worker: 4×4 = 16 concurrent requests
-    # instead of 4, so one slow database round-trip (or the request form's
-    # synchronous send_mail) occupies a thread rather than a quarter of the
-    # site — and static files, served in-process by WhiteNoise, stop queuing
-    # behind slow dynamic requests. Workers stay at 4 rather than scaling
-    # with CPUs: threads deliver the concurrency without multiplying memory.
+    # instead of 4, so one slow database round-trip occupies a thread rather
+    # than a quarter of the site — and static files, served in-process by
+    # WhiteNoise, stop queuing behind slow dynamic requests. Workers stay at
+    # 4 rather than scaling with CPUs: threads deliver the concurrency
+    # without multiplying memory.
     #
     # --worker-tmp-dir puts gunicorn's worker heartbeat file in RAM. Its
     # default is a disk-backed tmp dir, and the arbiter treats a heartbeat

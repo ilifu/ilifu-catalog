@@ -6,6 +6,16 @@
   new / accepted / building / installed / declined and records the
   `admin_note` the requester sees on their own sidebar. Saving swaps this
   whole card, so the badge, the count and the note can never drift apart.
+
+  The `!` marker is where a failed notification email surfaces
+  (`requests_app.tasks` leaves `support_notified_at` NULL when the relay
+  never answered or the broker was down). A glyph rather than the phrase:
+  the row's package name is its only shrinkable element, and a worded
+  badge ellipsized it on exactly the rows needing attention — the wording
+  lives in the glyph's title/aria-label instead. It is --warn rather than
+  --err deliberately: a just-submitted row is legitimately un-notified for
+  the seconds before the worker runs, so the marker also shows transiently
+  on healthy rows — "needs a look", not "broken".
 {% endcomment %}
 <div id="admin-queue" class="admin-card">
   <div class="admin-card__head">
@@ -18,6 +28,12 @@
         <span class="admin-badge admin-badge--{{ row.badge_token }}">{{ row.status }}</span>
         <span class="admin-queue__name">{{ row.name }} {{ row.version }}</span>
         <span class="admin-queue__who">{{ row.requester }}</span>
+        {% if not row.support_notified %}
+          <span class="admin-badge admin-badge--warn"
+                role="img"
+                title="support not notified"
+                aria-label="support not notified">!</span>
+        {% endif %}
       </button>
       <form class="admin-queue__triage"
             x-show="open"

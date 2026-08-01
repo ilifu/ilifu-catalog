@@ -40,12 +40,11 @@ rather than trusting the one-line filter by inspection.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Final, cast
 
-from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.mail import send_mail
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -55,10 +54,14 @@ from ilifu_catalog.accounts.permissions import login_required
 from ilifu_catalog.header import header_display_name, signed_in_header_context
 from ilifu_catalog.software import search as search_layer
 from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
+from ilifu_catalog.support import support_email
 from ilifu_catalog.theming import theme_for_request
 
 from .forms import SoftwareRequestForm
 from .models import RequestStatus, SoftwareRequest
+from .tasks import notify_support_of_request
+
+logger = logging.getLogger(__name__)
 
 #: Query parameter `views_catalog`'s empty state prefills this screen with.
 #: See the module docstring's "Prefilling from the catalog's empty state".
@@ -140,66 +143,36 @@ def request_name_check(request: HttpRequest) -> HttpResponse:
 
 
 def _save_and_notify(request: HttpRequest, form: SoftwareRequestForm) -> SoftwareRequest:
-    """Persist the request, then best-effort email support about it.
+    """Persist the request, then hand the support notification to Celery.
 
-    Order matters: the row is saved *first*. A failed send below must never
-    lose the request — the row is the record of truth, per the milestone
-    brief — so `_notify_support` runs strictly after `save()` rather than
-    inside a transaction it could roll back, and any exception it raises
-    propagates as a 500 on an already-persisted request rather than
-    discarding the ask silently.
+    Order matters: the row is saved *first*, and it is the record of truth —
+    the notification (`requests_app.tasks.notify_support_of_request`) is
+    best-effort delivery of the news, off the request cycle. The enqueue is
+    guarded, unlike the ingest API's bare `.delay()`: there the caller is a
+    retrying collector, here it is a human whose contract is "your request
+    was saved". A dead broker therefore logs and falls through to the same
+    redirect, and the un-sent notification surfaces where support already
+    looks — the admin queue's "support not notified" marker, which reads
+    `SoftwareRequest.support_notified_at`.
     """
     software_request = form.save(commit=False)
     software_request.user = cast(User, request.user)
     software_request.save()
-    _notify_support(software_request)
+    # NOTE: a bare `.delay()`, not `transaction.on_commit`, which depends on
+    # this view running in autocommit — true today (nothing sets
+    # ATOMIC_REQUESTS and no `atomic()` wraps this). If that ever changes,
+    # the worker can dequeue before the commit lands, and the task's
+    # missing-row branch returns *without retrying* — the notification would
+    # be lost silently. `on_commit` isn't used now because it would move the
+    # enqueue past this try/except, dismantling the guarded-enqueue contract
+    # the docstring above describes.
+    try:
+        notify_support_of_request.delay(software_request.pk)
+    except Exception:
+        logger.exception(
+            'could not enqueue the support notification for request %s', software_request.pk
+        )
     return software_request
-
-
-def _notify_support(software_request: SoftwareRequest) -> None:
-    """Tell support a request landed, and how to reach the person who made it.
-
-    The requester is named by `get_username()` — Keycloak's
-    `preferred_username` — explicitly rather than by interpolating the user
-    object and relying on `User.__str__` to be the same thing. It has silently
-    been the OIDC subject UUID until now, which is what this email said.
-
-    There is deliberately no reply-to address: this application stores none
-    (see `accounts.claims`), so the last line says where to look the username
-    up instead of implying support can just hit reply.
-
-    # TODO: synchronous SMTP in the request thread — a slow or unreachable
-    # relay holds a worker thread for the full SMTP timeout on every submit.
-    # Moving it to a Celery task also moves the failure after the response,
-    # which costs the deliberate 500-on-an-already-saved-row contract in
-    # `_save_and_notify` — choose a new answer there (e.g. surface failed
-    # notifications on the admin queue) as part of the same change.
-    """
-    username = software_request.user.get_username()
-    send_mail(
-        subject=f'[ilifu software] request: {software_request.name} {software_request.version}',
-        message=(
-            f'{username} requested {software_request.name} {software_request.version}.\n\n'
-            f'Source: {software_request.source_url}\n'
-            f'Licence: {software_request.get_licence_display()}\n'
-            f'Delivery preference: {software_request.get_delivery_pref_display()}\n\n'
-            f'{software_request.justification}\n\n'
-            f'To contact the requester, look up the Keycloak user {username!r} — '
-            f'the catalogue stores no email addresses.'
-        ),
-        from_email=None,
-        recipient_list=[_support_email()],
-        fail_silently=False,
-    )
-
-
-def _support_email() -> str:
-    """`settings.SUPPORT_EMAIL`. See `views_catalog._support_email`'s docstring
-
-    for why the `type: ignore` is narrowed to one accessor rather than
-    repeated at every call site — the same reasoning applies here.
-    """
-    return str(settings.SUPPORT_EMAIL)  # type: ignore[misc]
 
 
 def _name_check_context(candidate_name: str) -> dict[str, object]:
@@ -267,7 +240,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'docs', 'url': DOCS_URL},
-            {'label': 'support', 'url': f'mailto:{_support_email()}'},
+            {'label': 'support', 'url': f'mailto:{support_email()}'},
         ],
         'header_user': {
             'initials': _initials(display_name),
@@ -281,7 +254,7 @@ def _context(request: HttpRequest, form: SoftwareRequestForm, name_query: str) -
     return {
         'theme': theme_for_request(request),
         'form': form,
-        'support_email': _support_email(),
+        'support_email': support_email(),
         'oss_confirmed_initial': _oss_confirmed_initial(form),
         'your_requests': _sidebar_requests(request),
         **_name_check_context(name_query),

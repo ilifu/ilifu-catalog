@@ -142,6 +142,52 @@ def test_should_bound_every_redis_socket_operation_with_a_timeout() -> None:
         assert options['socket_timeout'] == 2, alias
 
 
+def test_should_export_smtp_connection_settings_when_configured() -> None:
+    settings = Settings(
+        email_host='smtp-relay.gmail.com',
+        email_port=587,
+        email_use_tls=True,
+        email_host_user='catalogue',
+        email_host_password='a-relay-password',
+        default_from_email='catalogue@ilifu.ac.za',
+    )
+
+    django_settings = django_settings_from(settings)
+
+    assert django_settings['EMAIL_HOST'] == 'smtp-relay.gmail.com'
+    assert django_settings['EMAIL_PORT'] == 587
+    assert django_settings['EMAIL_USE_TLS'] is True
+    assert django_settings['EMAIL_USE_SSL'] is False
+    assert django_settings['EMAIL_HOST_USER'] == 'catalogue'
+    assert django_settings['EMAIL_HOST_PASSWORD'] == 'a-relay-password'
+    assert django_settings['DEFAULT_FROM_EMAIL'] == 'catalogue@ilifu.ac.za'
+
+
+def test_should_bound_every_smtp_send_with_a_socket_timeout_by_default() -> None:
+    """Django's SMTP backend sets no socket timeout of its own, so a hung
+
+    relay would otherwise hold the Celery worker process for as long as the
+    OS keeps the socket alive — on the single-core production host that is
+    the same process that applies ingest snapshots.
+    """
+    assert django_settings_from(Settings())['EMAIL_TIMEOUT'] == 10
+
+
+def test_should_refuse_tls_and_ssl_together_when_both_are_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Django refuses this pair too — but only at send time, which after the
+
+    move to a Celery task is post-response in a worker where nobody is
+    watching. Refusing at boot states the problem while someone still is.
+    """
+    monkeypatch.setenv('EMAIL_USE_TLS', '1')
+    monkeypatch.setenv('EMAIL_USE_SSL', '1')
+
+    with pytest.raises(ValueError, match='EMAIL_USE_TLS and EMAIL_USE_SSL'):
+        Settings()
+
+
 def test_should_reject_the_configuration_when_the_database_url_is_not_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -170,6 +216,26 @@ def test_should_route_celery_the_cache_and_ingest_staging_to_separate_redis_data
     assert django_settings['CACHES']['default']['LOCATION'] == 'redis://redis:6379/0'
     assert django_settings['CELERY_BROKER_URL'] == 'redis://redis:6379/1'
     assert django_settings['CACHES'][INGEST_CACHE_ALIAS]['LOCATION'] == 'redis://redis:6379/2'
+
+
+def test_should_bound_the_broker_publish_when_the_broker_hangs_rather_than_refuses() -> None:
+    """The request form's enqueue is guarded, but a guard only helps if the
+
+    publish *returns*. A refused connection fails fast on its own; a hung
+    broker (dropped packets, a wedged host) holds the socket for as long as
+    the OS allows, multiplied by kombu's default three publish retries —
+    the same unbounded-wait shape the async send removed from SMTP, back in
+    the request path. Same two-second bounds as the cache aliases, and one
+    quick publish retry rather than three: the caller is a human whose
+    submit already succeeded, not a collector that can wait.
+    """
+    django_settings = django_settings_from(Settings())
+
+    transport_options = django_settings['CELERY_BROKER_TRANSPORT_OPTIONS']
+    assert transport_options['socket_connect_timeout'] == 2
+    assert transport_options['socket_timeout'] == 2
+    retry_policy = django_settings['CELERY_TASK_PUBLISH_RETRY_POLICY']
+    assert retry_policy['max_retries'] == 1
 
 
 def test_should_keep_sessions_readable_when_the_cache_loses_everything() -> None:
@@ -374,11 +440,19 @@ PROD_ENV = {
     'OIDC_OP_USER_ENDPOINT': 'https://sso.example.ac.za/userinfo',
     'OIDC_OP_JWKS_ENDPOINT': 'https://sso.example.ac.za/certs',
     'ILIFU_ADMIN_EMAILS': 'admin@example.ac.za',
+    'EMAIL_HOST': 'smtp-relay.example.ac.za',
+    'DEFAULT_FROM_EMAIL': 'catalogue@example.ac.za',
 }
 
 
-class TestProductionRequiresTheAllowList:
-    """A production deployment must not be able to boot with no admin configured.
+class TestProductionRequiresTheFieldsWithUnusableDefaults:
+    """A production deployment must not be able to boot half-configured.
+
+    The admin allow-list defaults to a devauth fixture user who cannot exist
+    in production; the mail settings default to Django's own
+    `localhost:25` / `webmaster@localhost`, which in the container means every
+    request notification dies in a worker where nobody is watching. Both are
+    the same shape: a default that silently produces a broken deployment.
 
     These import `settings.prod` for real, because the guarantee lives in the
     *absence* of a default on the model — which only bites at instantiation,
@@ -426,6 +500,26 @@ class TestProductionRequiresTheAllowList:
 
         with pytest.raises(ValueError, match='ilifu_admin_emails'):
             self._import_prod(monkeypatch, without_allow_list)
+
+    def test_should_refuse_to_boot_without_an_email_host(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        without_email_host = {
+            name: value for name, value in PROD_ENV.items() if name != 'EMAIL_HOST'
+        }
+
+        with pytest.raises(ValueError, match='email_host'):
+            self._import_prod(monkeypatch, without_email_host)
+
+    def test_should_refuse_to_boot_without_a_from_address(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        without_from_address = {
+            name: value for name, value in PROD_ENV.items() if name != 'DEFAULT_FROM_EMAIL'
+        }
+
+        with pytest.raises(ValueError, match='default_from_email'):
+            self._import_prod(monkeypatch, without_from_address)
 
 
 @pytest.mark.parametrize('setting_name', ['LOGIN_REDIRECT_URL', 'LOGOUT_REDIRECT_URL'])

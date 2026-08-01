@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 def _admin_emails() -> Collection[str]:
     """`settings.ILIFU_ADMIN_EMAILS`, read through `getattr` for django-stubs' sake.
 
-    See `software.views_catalog._support_email`'s docstring for why the ignore
+    See `ilifu_catalog.support.support_email`'s docstring for why the ignore
     is narrowed to a single accessor rather than repeated at every call site:
     django-stubs types `django.conf.settings` against Django's own
     `global_settings`, and this project's settings modules build their
