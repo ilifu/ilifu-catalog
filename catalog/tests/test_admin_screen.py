@@ -887,12 +887,17 @@ def test_should_flag_a_request_when_support_was_never_notified(
 
     went out (relay down past the retry budget, or a dead broker) — the
     admin queue is the one place that failure is designed to surface.
+
+    The marker is a `!` glyph, not the phrase: the queue row lives in a
+    300px sidebar where the package name is the only shrinkable element,
+    so a worded badge ellipsized the name on exactly the rows needing
+    attention. The wording survives as the glyph's title/aria-label.
     """
     _software_request(plain_user)
 
     body = client.get(SCAN_URL).content.decode()
 
-    assert 'support not notified' in body
+    assert 'title="support not notified"' in body
 
 
 def test_should_not_flag_a_request_when_support_was_notified(
