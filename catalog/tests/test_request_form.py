@@ -480,6 +480,46 @@ def test_should_log_and_skip_when_the_request_row_no_longer_exists(
     assert any(record.levelname == 'ERROR' for record in caplog.records)
 
 
+def test_should_backfill_the_notified_stamp_when_migrating_rows_the_old_code_served(
+    user: User,
+) -> None:
+    """Rows that predate `support_notified_at` were notified *synchronously* —
+
+    the old code emailed before the response went out, or 500ed trying — so
+    a NULL stamp on them is an artefact of the column arriving later, not a
+    fact about support. Left NULL, every pre-existing row would wear the
+    admin queue's "support not notified" marker forever, which is how a
+    marker gets trained out of an admin's attention. The backfill stamps
+    them with `created_at`: honest about being an approximation, and
+    visibly older than any real send.
+    """
+    from importlib import import_module
+
+    from django.apps import apps
+    from django.db import connection
+
+    backfill_migration = import_module(
+        'ilifu_catalog.requests_app.migrations.0003_backfill_support_notified_at'
+    )
+
+    legacy = SoftwareRequest.objects.create(
+        user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
+    )
+    already_stamped_at = timezone.now()
+    stamped = SoftwareRequest.objects.create(
+        user=user, name='samtools', version='1.19', source_url='https://example.org'
+    )
+    SoftwareRequest.objects.filter(pk=stamped.pk).update(support_notified_at=already_stamped_at)
+
+    with connection.schema_editor() as schema_editor:
+        backfill_migration.stamp_rows_the_synchronous_code_notified(apps, schema_editor)
+
+    legacy.refresh_from_db()
+    stamped.refresh_from_db()
+    assert legacy.support_notified_at == legacy.created_at
+    assert stamped.support_notified_at == already_stamped_at
+
+
 def test_should_still_save_the_request_when_the_broker_is_down(client: Client, user: User) -> None:
     """Enqueueing is guarded, unlike the ingest API's `.delay()`: there the
 
