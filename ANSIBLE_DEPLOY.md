@@ -8,6 +8,9 @@ and users sign in with their existing ilifu credentials via Keycloak. The catalo
 does not come from the web host at all: a separate scanner runs on a cluster node with the
 software trees mounted, and pushes what it finds to the site over HTTPS.
 
+The live instance is at **https://catalogue.ilifu.ac.za** (note the spelling — the host is
+`catalogue`, with the "ue").
+
 This repository builds and publishes an image. It does **not** deploy — that is owned by a
 separate repository running Ansible. This file is the contract between the two, written for
 someone holding the Ansible repo who has never read this codebase.
@@ -61,7 +64,7 @@ this project's image; three are stock.
 
 | service | image | role |
 |---|---|---|
-| `web` | `ilifu-catalog` | gunicorn, 4 workers, on `:8000`. Serves every screen and `/api/ingest/*`. |
+| `web` | `ilifu-catalog` | gunicorn, 4 workers × 4 threads (gthread), on `:8000`. Serves every screen and `/api/ingest/*`. |
 | `worker` | `ilifu-catalog` | Celery worker. Applies uploaded snapshots off the request cycle. |
 | `beat` | `ilifu-catalog` | Celery beat. **One** scheduled job: regenerate the public list at 02:00. |
 | `db` | `postgres:17-alpine` | Postgres 17. Full-text search plus `pg_trgm`; both are load-bearing. |
@@ -163,8 +166,18 @@ The defaults point at the Compose service names and are correct for the standard
 set them explicitly anyway, so the file states the deployment rather than relying on it.
 
 `SITE_ADDRESS` is the one to get right: Caddy reads it as its site address. `:80` serves
-plain HTTP; a bare hostname (`catalog.ilifu.ac.za`) switches Caddy into obtaining and
+plain HTTP; a bare hostname (`catalogue.ilifu.ac.za`) switches Caddy into obtaining and
 renewing a certificate for that name automatically.
+
+`DB_CONN_MAX_AGE` (default `60`) is how long, in seconds, each thread holds its Postgres
+connection open between requests; `DB_CONN_HEALTH_CHECKS` (default on) pings a held
+connection at request start and replaces it if broken. **`DB_CONN_MAX_AGE=0` is the
+operational escape hatch**: it reverts to a fresh connection per request with a `.env` edit
+and `docker compose up -d web worker beat` — no image change, no deploy. The budget while
+held: one connection per gunicorn thread (4 workers × 4 threads = 16) plus one per Celery
+worker process and one for beat, against Postgres's default `max_connections` of 100 —
+comfortable, but it scales with `--workers`, `--threads` and the host's CPU count (Celery's
+prefork pool defaults to one process per core).
 
 ### Not `Settings` fields — easy to miss
 
@@ -175,7 +188,7 @@ settings model and a typo produces no validation error.
 |---|---|---|
 | `DJANGO_SETTINGS_MODULE` | Django | The **image bakes in `settings.dev`**. `compose.prod.yaml` pins `settings.prod` per service via `environment:`, which wins over `env_file:` — so a stale `.env` cannot boot production in debug. Do not try to set this from `.env`; it will be ignored, which is the point. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | the `db` container | Applied **only on first boot of an empty `pgdata` volume**. Changing them later silently does nothing. **Nothing checks they agree with `DATABASE_URL`** — if they disagree, the app cannot connect and the error is a bare authentication failure. |
-| `REDIS_MAXMEMORY` | the `redis` container | Default `1gb`, `allkeys-lru`. Must hold a full staged snapshot *alongside* the cache; see §7. |
+| `REDIS_MAXMEMORY` | the `redis` container | Default `1gb`, `volatile-lru` (TTL'd keys evict under pressure; the Celery broker's un-TTL'd queue keys never do). Must hold a full staged snapshot *alongside* the cache; see §7. |
 | `DATA_UPLOAD_MAX_MEMORY_SIZE` | Django | Not in the list above only because it *has* a default (64 MB). Django's own default is 2.5 MB, which one ingest batch exceeds several times over. Lower it and scans start failing on the largest packages, with a 4xx the collector will not retry. |
 | `IMAGE_REGISTRY`, `IMAGE_TAG` | `compose.prod.yaml` | What gets pulled. Defaults are `ghcr.io/ilifu` and `latest` — override `IMAGE_TAG` with the SHA. |
 
@@ -206,14 +219,15 @@ healthy instead.
 
 **Before the first production deploy, the migrations were collapsed** to one generated
 initial per app. `0001_initial` and `0004_search_vectors` were rewritten *under their
-existing names* rather than superseded via `replaces`, which is safe only because nothing
-has been deployed. On any database that already ran the old set — a dev or staging box that
-predates this — `migrate` reports "No migrations to apply" and exits 0 while `software_library`
-is never created, and the catalog screen then 500s on every keystroke because `search.py`
-queries it unconditionally. There is no repair short of `docker compose down -v` and a fresh
-`pgdata`. This applies once, to environments predating the first release; from here the
-migrations are append-only again, and CI runs `makemigrations --check --dry-run` so a model
-change without one fails the build.
+existing names* rather than superseded via `replaces` — safe at the time only because
+nothing had yet been deployed, and the production database at catalogue.ilifu.ac.za was
+built fresh from the collapsed set, so it is unaffected. The trap remains only for a dev or
+staging box that already ran the pre-collapse set: there, `migrate` reports "No migrations
+to apply" and exits 0 while `software_library` is never created, and the catalog screen then
+500s on every keystroke because `search.py` queries it unconditionally. There is no repair
+short of `docker compose down -v` and a fresh `pgdata`. This applied once, to environments
+predating the first release; the migrations are append-only again, and CI runs
+`makemigrations --check --dry-run` so a model change without one fails the build.
 
 `OIDCIdentity` deliberately did **not** repeat that pattern: it arrived as an ordinary
 `accounts/0002_oidcidentity`, so a database that ran the old `accounts/0001_initial` migrates
@@ -230,7 +244,8 @@ migrations/` before promising otherwise.
 ## 6. First run
 
 A freshly deployed stack is empty and has no way to ingest anything until three things are
-done by hand. **None of these has a management command** — that is a known gap, recorded
+done by hand. (The live instance has already been through this — the section matters again
+only for a rebuild from an empty `pgdata`.) **None of these has a management command** — that is a known gap, recorded
 under "Open" in the README, not an omission here. `README.md` §"First run" has the full
 walkthrough; the shape is:
 
@@ -297,10 +312,10 @@ installing the rest of the workspace at what would otherwise be service start ti
 ```bash
 uv run --package ilifu-catalog-collector ilifu-collector scan \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 uv run --package ilifu-catalog-collector ilifu-collector watch \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 ```
 
 ### Running it under systemd
@@ -314,6 +329,10 @@ Two modes, which compose:
   freshness between timer runs. Its loop deliberately swallows rescan errors (a transient
   upload failure must not kill the watcher), so treat it as an *addition* to the timer,
   not a replacement — the nightly scan is the backstop that guarantees convergence.
+
+The live deployment runs **the timers only** — no `watch` service is installed on any
+collector node, so the catalogue's freshness cadence is the timer interval and nothing
+faster. The watcher units below remain the documented option for the day that matters.
 
 Run **one service (and timer) per `(root, kind)`**; the Ansible role should template these
 from its list of roots. Both modes read the same environment file, which is where the two
@@ -345,7 +364,7 @@ WorkingDirectory=/opt/ilifu-catalog
 EnvironmentFile=/etc/ilifu-collector/env
 ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector scan \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 ```
 
 ```ini
@@ -379,7 +398,7 @@ WorkingDirectory=/opt/ilifu-catalog
 EnvironmentFile=/etc/ilifu-collector/env
 ExecStart=/usr/local/bin/uv run --package ilifu-catalog-collector ilifu-collector watch \
     --root /software/modules/common --kind module \
-    --api-base-url https://catalog.ilifu.ac.za
+    --api-base-url https://catalogue.ilifu.ac.za
 Restart=on-failure
 RestartSec=30
 
@@ -411,8 +430,12 @@ pause a root without deleting the software it already carries.
 until the apply runs. Man page sources dominate it — a real module root carries tens of MB
 of roff before compression. `REDIS_MAXMEMORY` must therefore hold a whole staged snapshot
 *plus* the cache, and `INGEST_REDIS_URL` deliberately uses its own logical database so a
-cache flush cannot discard an upload in flight. If ingests fail under memory pressure,
-raise `REDIS_MAXMEMORY` before suspecting the collector.
+cache flush cannot discard an upload in flight. Under the `volatile-lru` policy the
+pressure-relief order is: TTL'd keys (staged snapshot batches, cache entries) evict first;
+if un-TTL'd keys alone ever exceed the ceiling, Redis *refuses writes* with
+`OOM command not allowed` rather than evicting queued work. Either symptom — failing
+ingests or OOM errors in the logs — means the same thing: raise `REDIS_MAXMEMORY` before
+suspecting the collector.
 
 ## 8. Health and observability
 

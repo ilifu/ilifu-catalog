@@ -124,7 +124,13 @@ from ilifu_catalog.software.models import (
 # reason `requests_app.views` imports them: three screens of one app must
 # never disagree about how many packages are indexed or how a username
 # abbreviates.
-from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials, is_htmx
+from ilifu_catalog.software.views_catalog import (
+    DOCS_URL,
+    _index_stats,
+    _initials,
+    index_counts,
+    is_htmx,
+)
 from ilifu_catalog.theming import theme_for_request
 
 #: URL name of this screen. Every redirect out of a POST resolves it rather
@@ -900,11 +906,16 @@ def index_size_bytes() -> int | None:
 
 def _index_context() -> dict[str, object]:
     size = index_size_bytes()
+    # The same cached counts the header formats, never a live copy: within
+    # the TTL the card and the header must tell one story about the index —
+    # stale together beats one of them fresh, on the screen an admin reads
+    # to confirm an apply worked.
+    counts = index_counts()
     stats = (
-        IndexStat('packages', f'{Package.objects.count():,}', measured=True),
-        IndexStat('versions', f'{Version.objects.count():,}', measured=True),
-        IndexStat('binaries', f'{Binary.objects.count():,}', measured=True),
-        IndexStat('man pages', f'{ManPage.objects.count():,}', measured=True),
+        IndexStat('packages', f'{counts.packages:,}', measured=True),
+        IndexStat('versions', f'{counts.versions:,}', measured=True),
+        IndexStat('binaries', f'{counts.binaries:,}', measured=True),
+        IndexStat('man pages', f'{counts.man_pages:,}', measured=True),
         IndexStat(
             'index size',
             str(filesizeformat(size)) if size is not None else UNMEASURED,

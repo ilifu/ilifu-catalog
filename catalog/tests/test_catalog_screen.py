@@ -17,10 +17,13 @@ columns (see the 0004 migration).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
 from django.contrib.auth.models import AnonymousUser, Group, User
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import Client, RequestFactory
 from django.urls import reverse
@@ -56,6 +59,20 @@ LEFT_BODY_END_MARKER = '<!--/catalog-left-body-->'
 # --------------------------------------------------------------------------
 # fixtures and builders
 # --------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache() -> Iterator[None]:
+    """Every test starts and ends with a cold cache, in either direction.
+
+    The header stats are cached (see `_index_stats`), and the suite runs
+    against a real Redis that outlives any one test — without this, a count
+    warmed by one test's page render would leak into another test's header
+    assertion, making the module order-dependent.
+    """
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture
@@ -1104,6 +1121,84 @@ def test_should_report_when_nothing_has_been_scanned_yet_in_the_header_stats(
     body = client.get(CATALOG_URL).content.decode()
 
     assert 'never scanned' in body
+
+
+def test_should_serve_the_header_stats_from_cache_within_the_ttl(
+    django_assert_num_queries: Any,
+) -> None:
+    # The stats line reads four unbounded counts plus an aggregate; on every
+    # authed page render of three screens that is a per-request full-table
+    # scan tax. Within the TTL the second call must not touch the database.
+    make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
+    first = views_catalog._index_stats()
+
+    with django_assert_num_queries(0):
+        second = views_catalog._index_stats()
+
+    assert second == first
+
+
+class _BrokenCache:
+    """A cache whose backend is unreachable, as django.core.cache sees it."""
+
+    def get_or_set(self, *args: Any, **kwargs: Any) -> None:
+        raise ConnectionError('redis is away')
+
+
+def test_should_fall_back_to_live_stats_when_the_cache_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Before the stats line was cached, the only Redis touch on an authed
+    # render was the session read, which Django deliberately lets fail soft
+    # (`cached_db` swallows cache errors). The cache here is an optimisation,
+    # never a dependency: a Redis outage must cost the counts' round-trip,
+    # not the page.
+    make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
+    monkeypatch.setattr(views_catalog, 'cache', _BrokenCache())
+
+    assert '1 package · 1 binary' in views_catalog._index_stats()
+
+
+def test_should_cap_the_header_stats_staleness_at_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # "60 s of staleness is invisible" is the whole justification for the
+    # cache having no invalidation hook in ingest; this pins the entry's
+    # lifetime so the TTL cannot silently grow past what that argument covers.
+    recorded: dict[str, Any] = {}
+
+    class _RecordingCache:
+        def get_or_set(self, key: str, default: Any, timeout: Any = None) -> Any:
+            recorded['timeout'] = timeout
+            return default()
+
+    monkeypatch.setattr(views_catalog, 'cache', _RecordingCache())
+    views_catalog._index_stats()
+
+    assert recorded['timeout'] == 60
+
+
+def test_should_recompute_the_header_stats_when_the_cache_is_empty(
+    client: Client,
+) -> None:
+    # Guards against caching forever: once the entry is gone, a changed
+    # package count must show up rather than the stale line being re-served.
+    assert '0 packages' in client.get(CATALOG_URL).content.decode()
+
+    make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
+    cache.delete(views_catalog.INDEX_COUNTS_CACHE_KEY)
+
+    assert '1 package · 1 binary' in client.get(CATALOG_URL).content.decode()
+
+
+def test_should_compute_the_index_counts_with_five_queries_when_cold(
+    django_assert_num_queries: Any,
+) -> None:
+    # The steady-state screen budgets assert what the cache saves; this pins
+    # what the once-a-minute cold render pays, so a query added to the
+    # compute path fails a test instead of hiding behind a warm cache.
+    with django_assert_num_queries(5):
+        views_catalog._compute_index_counts()
 
 
 # --------------------------------------------------------------------------

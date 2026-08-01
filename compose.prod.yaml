@@ -27,6 +27,30 @@ services:
     # gunicorn (declared in catalog/pyproject.toml) serving the WSGI
     # entrypoint. Logs go to stdout/stderr so the container runtime collects
     # them alongside Django's own structured JSON logging.
+    #
+    # --threads switches to the gthread worker: 4×4 = 16 concurrent requests
+    # instead of 4, so one slow database round-trip (or the request form's
+    # synchronous send_mail) occupies a thread rather than a quarter of the
+    # site — and static files, served in-process by WhiteNoise, stop queuing
+    # behind slow dynamic requests. Workers stay at 4 rather than scaling
+    # with CPUs: threads deliver the concurrency without multiplying memory.
+    #
+    # --worker-tmp-dir puts gunicorn's worker heartbeat file in RAM. Its
+    # default is a disk-backed tmp dir, and the arbiter treats a heartbeat
+    # older than --timeout as a dead worker — so on network-backed VM disks,
+    # an IO stall longer than the timeout gets a *healthy* worker SIGKILLed
+    # mid-request, which presents as random slowness and dropped requests.
+    # (Relies on Docker's default /dev/shm — 64 MB, world-writable; if this
+    # service ever gains `read_only: true` or a clamped `shm_size`, gunicorn
+    # fails at startup rather than subtly.)
+    #
+    # --timeout only fires for a truly wedged worker under gthread (the
+    # heartbeat is per-process, not per-request, unlike sync workers where
+    # it kills any request over the limit); 60s gives infrastructure jitter
+    # headroom without hiding real hangs.
+    #
+    # Deliberately no --max-requests: no leak has been observed, and recycle
+    # churn adds its own latency spikes.
     command:
       [
         "gunicorn",
@@ -35,6 +59,12 @@ services:
         "0.0.0.0:8000",
         "--workers",
         "4",
+        "--threads",
+        "4",
+        "--worker-tmp-dir",
+        "/dev/shm",
+        "--timeout",
+        "60",
         "--access-logfile",
         "-",
         "--error-logfile",

@@ -167,6 +167,13 @@ def _notify_support(software_request: SoftwareRequest) -> None:
     There is deliberately no reply-to address: this application stores none
     (see `accounts.claims`), so the last line says where to look the username
     up instead of implying support can just hit reply.
+
+    # TODO: synchronous SMTP in the request thread — a slow or unreachable
+    # relay holds a worker thread for the full SMTP timeout on every submit.
+    # Moving it to a Celery task also moves the failure after the response,
+    # which costs the deliberate 500-on-an-already-saved-row contract in
+    # `_save_and_notify` — choose a new answer there (e.g. surface failed
+    # notifications on the admin queue) as part of the same change.
     """
     username = software_request.user.get_username()
     send_mail(

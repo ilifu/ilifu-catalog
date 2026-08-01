@@ -1,7 +1,7 @@
 # ilifu Software Catalog
 
 A web catalogue of the software available on the [ilifu](https://www.ilifu.ac.za/) HPC
-cluster.
+cluster. Live at **<https://catalogue.ilifu.ac.za>**.
 
 Software reaches ilifu users two ways — **Lua modules** (lmod) and **Singularity/Apptainer
 containers** — and this application makes both searchable: which packages exist, which
@@ -111,9 +111,9 @@ Lua itself, and says so plainly if it cannot find it. Container roots need `appt
 uv tool install ./collector
 export ILIFU_COLLECTOR_TOKEN=<the token from step 3>
 ilifu-collector scan --root /software/modules --kind module \
-  --api-base-url https://catalog.ilifu.ac.za
+  --api-base-url https://catalogue.ilifu.ac.za
 ilifu-collector watch --root /software/modules --kind module \
-  --api-base-url https://catalog.ilifu.ac.za    # debounced rescan on change
+  --api-base-url https://catalogue.ilifu.ac.za    # debounced rescan on change
 ```
 
 `--api-base-url` is the **site root**, not the API prefix — the client appends
@@ -223,6 +223,8 @@ deployment that omits one fails to boot rather than quietly running on a placeho
 | `DJANGO_ALLOWED_HOSTS` | comma-separated hostnames | **yes** |
 | `POSTGRES_USER` / `_PASSWORD` / `_DB` | what the `db` container initialises Postgres with, on first boot of an empty volume only | yes |
 | `DATABASE_URL` | Postgres connection string; nothing checks it agrees with the three above | yes |
+| `DB_CONN_MAX_AGE` | seconds each thread holds its Postgres connection between requests; `0` reverts to a fresh connection per request — the no-deploy escape hatch | no |
+| `DB_CONN_HEALTH_CHECKS` | ping a held connection at request start, replacing it if broken; meaningless when `DB_CONN_MAX_AGE=0` | no |
 | `REDIS_URL` | Django cache and sessions | yes |
 | `CELERY_BROKER_URL` | Celery broker — its own logical Redis database | yes |
 | `INGEST_REDIS_URL` | staged ingest snapshots — a third logical database, so a cache flush cannot discard an upload in flight | yes |

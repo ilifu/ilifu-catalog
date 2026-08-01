@@ -32,6 +32,12 @@ render is recorded in `IngestReport.render_failures` and stored with empty
 `rendered_html`, because one malformed roff source on shared cluster storage
 must not cost the operator an entire root's scan.
 
+# TODO: the single transaction is also the perf ceiling — a full apply holds
+# its row locks and one pooled connection for the entire diff, minutes on a
+# large root, during which vacuum cannot reclaim anything it churns.
+# Accepted at the current cadence (nightly scan timers); revisit — a chunked
+# apply behind a staged swap — before scans become frequent.
+
 # NOTE: `clock` is injected rather than calling `timezone.now()` inline so
 # that `digest_changed_at` — the one timestamp the *server* originates rather
 # than reads out of the payload — can be asserted exactly in tests instead of

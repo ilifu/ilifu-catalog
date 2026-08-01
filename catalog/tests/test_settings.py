@@ -26,11 +26,11 @@ def test_should_split_allowed_hosts_when_read_as_a_comma_separated_env_var(
 def test_should_ignore_surrounding_whitespace_when_splitting_allowed_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv('DJANGO_ALLOWED_HOSTS', ' catalog.ilifu.ac.za , www.ilifu.ac.za ')
+    monkeypatch.setenv('DJANGO_ALLOWED_HOSTS', ' catalogue.ilifu.ac.za , www.ilifu.ac.za ')
 
     settings = Settings()
 
-    assert settings.allowed_hosts == ['catalog.ilifu.ac.za', 'www.ilifu.ac.za']
+    assert settings.allowed_hosts == ['catalogue.ilifu.ac.za', 'www.ilifu.ac.za']
 
 
 def test_should_reject_the_configuration_when_allowed_hosts_names_no_host(
@@ -89,7 +89,57 @@ def test_should_build_the_django_database_entry_when_given_the_compose_database_
         'PASSWORD': 'ilifu',
         'HOST': 'db',
         'PORT': '5432',
+        'CONN_MAX_AGE': 60,
+        'CONN_HEALTH_CHECKS': True,
     }
+
+
+def test_should_hold_database_connections_open_between_requests_by_default() -> None:
+    # CONN_MAX_AGE=0 (Django's default) opens a fresh Postgres connection per
+    # request, so every request pays the TCP+auth handshake — and on a jittery
+    # network a lost SYN turns that into a full second. Holding connections
+    # caps that cost at once per minute per worker thread.
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_MAX_AGE'] == 60
+
+
+def test_should_health_check_held_connections_by_default() -> None:
+    # A held connection can be silently broken (Postgres restart, network
+    # drop). Without health checks the *next request* inherits the corpse and
+    # errors; with them Django pings and replaces it at request start.
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_HEALTH_CHECKS'] is True
+
+
+def test_should_read_the_connection_max_age_when_set_as_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('DB_CONN_MAX_AGE', '0')
+
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_MAX_AGE'] == 0
+
+
+def test_should_read_the_health_check_flag_when_set_as_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('DB_CONN_HEALTH_CHECKS', '0')
+
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_HEALTH_CHECKS'] is False
+
+
+def test_should_bound_every_redis_socket_operation_with_a_timeout() -> None:
+    """Both caches must carry socket timeouts, because gunicorn cannot help.
+
+    Django's RedisCache sets no socket timeout, so a Redis TCP stall blocks
+    the calling thread until the OS gives up — minutes — and under gthread
+    `--timeout` only watches the per-process heartbeat, so it (correctly)
+    never fires. Without these, one Redis stall can absorb the whole worker
+    pool, thread by thread.
+    """
+    django_settings = django_settings_from(Settings())
+
+    for alias in ('default', INGEST_CACHE_ALIAS):
+        options = django_settings['CACHES'][alias]['OPTIONS']
+        assert options['socket_connect_timeout'] == 2, alias
+        assert options['socket_timeout'] == 2, alias
 
 
 def test_should_reject_the_configuration_when_the_database_url_is_not_postgres(
