@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections.abc import Iterator
 
 import pytest
 from django.contrib.auth.models import Group, User
+from django.core.cache import cache
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -107,19 +109,37 @@ POST_ONLY_ADMIN_ROUTES: tuple[str, ...] = tuple(
 
 HTMX_HEADERS = {'HTTP_HX_REQUEST': 'true'}
 
-#: Every query one full render of the screen may issue: the signed-in user,
-#: their group check and their stored theme preference, the header's three
-#: stats queries, the roots, the change-event log, four index counts, the
-#: index size, the request queue and its "N new" count, and the
-#: uncategorised-package count. Deliberately a literal here rather than a
-#: constant the view exports — see
+#: Every query one steady-state full render of the screen may issue: the
+#: signed-in user, their group check and their stored theme preference, the
+#: roots, the change-event log, four index counts, the index size, the
+#: request queue and its "N new" count, and the uncategorised-package
+#: count. The header's stats line is absent from the list — it is cached
+#: (see `views_catalog._index_stats`), so the tests that assert on this
+#: number render once first to warm that cache and the session's cache
+#: entry, and count the *second* render: the steady state every request
+#: but one a minute actually pays. Deliberately a literal here rather than
+#: a constant the view exports — see
 #: `test_should_render_the_screen_within_a_fixed_query_budget`.
-SCREEN_QUERY_BUDGET = 16
+SCREEN_QUERY_BUDGET = 13
 
 
 # --------------------------------------------------------------------------
 # fixtures and builders
 # --------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache() -> Iterator[None]:
+    """Every test starts and ends with a cold cache, in either direction.
+
+    The header stats are cached (see `views_catalog._index_stats`) and the
+    suite runs against a real Redis that outlives any one test — without
+    this, whether the query-count tests below meet their budget would
+    depend on which test ran before them.
+    """
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture
@@ -995,6 +1015,7 @@ def test_should_not_query_per_root_event_or_request_when_the_screen_grows(
     small_root = _root('/small/modules')
     _event(small_root)
     _software_request(admin_user, name='one')
+    client.get(SCAN_URL)  # warm the stats and session cache entries
     baseline = _query_count(lambda: client.get(SCAN_URL))
 
     for index in range(6):
@@ -1017,6 +1038,8 @@ def test_should_render_the_screen_within_a_fixed_query_budget(
     breaks this test, which it cannot do if the view supplies the expected
     value itself.
     """
+    client.get(SCAN_URL)  # warm the stats and session cache entries
+
     assert _query_count(lambda: client.get(SCAN_URL)) == SCREEN_QUERY_BUDGET
 
 
