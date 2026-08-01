@@ -266,6 +266,7 @@ class QueueRow:
     version: str
     requester: str
     admin_note: str
+    support_notified: bool
 
 
 @dataclass(frozen=True)
@@ -956,6 +957,7 @@ def _queue_row(item: SoftwareRequest) -> QueueRow:
         version=item.version,
         requester=item.user.get_username(),
         admin_note=item.admin_note,
+        support_notified=item.support_notified_at is not None,
     )
 
 
