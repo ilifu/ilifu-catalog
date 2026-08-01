@@ -115,15 +115,18 @@ services:
     # `volatile-lru`, not `allkeys-lru`: this instance also carries the
     # Celery broker (db 1), whose queue keys have no TTL and *are* the sole
     # record of enqueued work — under `allkeys-lru`, memory pressure from a
-    # staged snapshot could silently evict a queued ingest apply. Everything
-    # that is safe to lose carries a TTL and so stays evictable: the cache
-    # half of `cached_db` sessions, the nightly public-list HTML, and the
-    # staged snapshot batches themselves (the actual bulk, so pressure
-    # relief is preserved). The residual risk is the inverse: if un-TTL'd
-    # keys alone ever exceeded maxmemory, writes would error rather than
-    # evict — remote, since broker entries are small and transient, and an
-    # explicit error beats silently lost work. REDIS_MAXMEMORY is the
-    # per-host relief valve.
+    # staged snapshot could silently evict a queued ingest apply. The other
+    # deliberately un-TTL'd key is the ingest snapshot id counter (db 2,
+    # `software/snapshots.py`): evicting it re-seeds ids from zero, and the
+    # next upload would overwrite a still-live snapshot's staged entry.
+    # Everything that is safe to lose carries a TTL and so stays evictable:
+    # the cache half of `cached_db` sessions, the nightly public-list HTML,
+    # and the staged snapshot batches themselves (the actual bulk, so
+    # pressure relief is preserved). The residual risk is the inverse: if
+    # the un-TTL'd keys alone ever exceeded maxmemory, writes would error
+    # rather than evict — remote, since broker entries are small and
+    # transient and the counter is one integer, and an explicit error beats
+    # silently lost work. REDIS_MAXMEMORY is the per-host relief valve.
     #
     # A change to this command needs `docker compose up -d`, which RECREATES
     # the container — `docker compose restart redis` re-runs the *old*
