@@ -17,10 +17,13 @@ columns (see the 0004 migration).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
 from django.contrib.auth.models import AnonymousUser, Group, User
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import Client, RequestFactory
 from django.urls import reverse
@@ -56,6 +59,20 @@ LEFT_BODY_END_MARKER = '<!--/catalog-left-body-->'
 # --------------------------------------------------------------------------
 # fixtures and builders
 # --------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache() -> Iterator[None]:
+    """Every test starts and ends with a cold cache, in either direction.
+
+    The header stats are cached (see `_index_stats`), and the suite runs
+    against a real Redis that outlives any one test — without this, a count
+    warmed by one test's page render would leak into another test's header
+    assertion, making the module order-dependent.
+    """
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture
@@ -1104,6 +1121,34 @@ def test_should_report_when_nothing_has_been_scanned_yet_in_the_header_stats(
     body = client.get(CATALOG_URL).content.decode()
 
     assert 'never scanned' in body
+
+
+def test_should_serve_the_header_stats_from_cache_within_the_ttl(
+    django_assert_num_queries: Any,
+) -> None:
+    # The stats line runs two unbounded counts plus an aggregate; on every
+    # authed page render of three screens that is a per-request full-table
+    # scan tax. Within the TTL the second call must not touch the database.
+    make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
+    first = views_catalog._index_stats()
+
+    with django_assert_num_queries(0):
+        second = views_catalog._index_stats()
+
+    assert second == first
+
+
+def test_should_recompute_the_header_stats_when_the_cache_is_empty(
+    client: Client,
+) -> None:
+    # Guards against caching forever: once the entry is gone, a changed
+    # package count must show up rather than the stale line being re-served.
+    assert '0 packages' in client.get(CATALOG_URL).content.decode()
+
+    make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
+    cache.delete(views_catalog.INDEX_STATS_CACHE_KEY)
+
+    assert '1 package · 1 binary' in client.get(CATALOG_URL).content.decode()
 
 
 # --------------------------------------------------------------------------

@@ -65,10 +65,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, Exists, Max, OuterRef, QuerySet
@@ -610,8 +611,31 @@ def _initials(display_name: str) -> str:
     return (parts[0][:2] if parts else display_name[:2]).lower()
 
 
+INDEX_STATS_CACHE_KEY = 'ilifu_catalog.software.index_stats'
+INDEX_STATS_CACHE_TIMEOUT_SECONDS = 60
+
+
 def _index_stats() -> str:
-    """The header's "N packages · M binaries · scanned … ago" line."""
+    """The header's "N packages · M binaries · scanned … ago" line, cached.
+
+    The counts are unbounded table scans, and this line renders on every
+    authenticated full-page load of three screens (catalog, request, admin)
+    — a per-request tax that scales with the index for a value that changes
+    at most nightly. 60 s of staleness is invisible at that cadence, so
+    there is deliberately no invalidation hook in ingest: the TTL
+    self-corrects and keeps the two decoupled.
+    """
+    # get_or_set is typed `Any | None`; the None arm needs `default=None`,
+    # which a callable default can never produce.
+    return cast(
+        str,
+        cache.get_or_set(
+            INDEX_STATS_CACHE_KEY, _compute_index_stats, timeout=INDEX_STATS_CACHE_TIMEOUT_SECONDS
+        ),
+    )
+
+
+def _compute_index_stats() -> str:
     package_count = Package.objects.count()
     binary_count = Binary.objects.count()
     last_scanned = ScanRoot.objects.aggregate(latest=Max('last_scanned'))['latest']
