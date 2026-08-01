@@ -9,10 +9,12 @@ still NULL) instead of a 500 on a request that was in fact saved.
 
 Retry policy: three retries at a fixed sixty seconds — four attempts over
 roughly three minutes covers a relay blip without pretending to be a mail
-queue. Exhaustion logs ERROR and returns; it must never raise, because
-under `CELERY_TASK_ALWAYS_EAGER` (the test settings) a raising task would
-propagate straight back into the submitting request and break the
-always-success contract this module exists to provide.
+queue. Exhaustion logs ERROR and returns rather than raising: by the time
+the budget is spent there is no requester left to hand an error to, and a
+FAILURE state in a result backend nobody polls helps nobody. (Under
+`CELERY_TASK_ALWAYS_EAGER` the *retry* path does raise `Retry` straight
+back into the submitting request — the view's guarded enqueue is what
+absorbs it; see `views._save_and_notify`.)
 """
 
 from __future__ import annotations
@@ -59,6 +61,12 @@ def notify_support_of_request(self, request_id: int) -> None:  # type: ignore[no
     if software_request is None:
         logger.error('request %s no longer exists; support was never notified', request_id)
         return
+    # A redelivered message (worker restart mid-task, a retry whose first
+    # delivery did complete) must not become a duplicate email in support's
+    # inbox or a fresher stamp over the real send time — the same
+    # running-twice posture `software.tasks.apply_pending_snapshot` takes.
+    if software_request.support_notified_at is not None:
+        return
 
     username = software_request.user.get_username()
     try:
@@ -98,5 +106,9 @@ def notify_support_of_request(self, request_id: int) -> None:  # type: ignore[no
 
     # A queryset update, not instance `.save()`: an admin may have triaged
     # the request while the email was in flight, and this task must not
-    # write its stale copy of those fields back over theirs.
-    SoftwareRequest.objects.filter(pk=request_id).update(support_notified_at=timezone.now())
+    # write its stale copy of those fields back over theirs. The isnull
+    # filter keeps the *first* send's timestamp if two deliveries of one
+    # message ever race past the check above.
+    SoftwareRequest.objects.filter(pk=request_id, support_notified_at__isnull=True).update(
+        support_notified_at=timezone.now()
+    )

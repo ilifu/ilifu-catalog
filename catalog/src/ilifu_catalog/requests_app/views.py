@@ -158,6 +158,14 @@ def _save_and_notify(request: HttpRequest, form: SoftwareRequestForm) -> Softwar
     software_request = form.save(commit=False)
     software_request.user = cast(User, request.user)
     software_request.save()
+    # NOTE: a bare `.delay()`, not `transaction.on_commit`, which depends on
+    # this view running in autocommit — true today (nothing sets
+    # ATOMIC_REQUESTS and no `atomic()` wraps this). If that ever changes,
+    # the worker can dequeue before the commit lands, and the task's
+    # missing-row branch returns *without retrying* — the notification would
+    # be lost silently. `on_commit` isn't used now because it would move the
+    # enqueue past this try/except, dismantling the guarded-enqueue contract
+    # the docstring above describes.
     try:
         notify_support_of_request.delay(software_request.pk)
     except Exception:

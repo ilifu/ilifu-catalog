@@ -17,13 +17,18 @@ passing, because the milestone brief calls them out as non-negotiable:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from importlib import import_module
+from smtplib import SMTPException
 from unittest import mock
 
 import pytest
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core import mail
-from django.test import Client
+from django.db import connection
+from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -33,6 +38,7 @@ from ilifu_catalog.requests_app.models import (
     RequestStatus,
     SoftwareRequest,
 )
+from ilifu_catalog.requests_app.tasks import notify_support_of_request
 from ilifu_catalog.software import views_catalog
 from ilifu_catalog.software.models import (
     Binary,
@@ -393,7 +399,14 @@ def test_should_leave_support_notified_at_null_when_the_send_fails(
 
     assert response.status_code == 302
     assert SoftwareRequest.objects.get().support_notified_at is None
-    assert any(record.levelname == 'ERROR' for record in caplog.records)
+    # Under the suite's eager-propagating celery the task's `Retry` escapes
+    # `.delay()` into the view's guarded enqueue, so the ERROR on record is
+    # the guard's — the task's own give-up path is exercised by
+    # `test_should_give_up_and_log_when_the_relay_never_recovers` below.
+    assert any(
+        'could not enqueue the support notification' in record.getMessage()
+        for record in caplog.records
+    )
 
 
 # The two retry-path tests drive the task with `.apply()` under
@@ -410,9 +423,7 @@ def test_should_leave_support_notified_at_null_when_the_send_fails(
 
 
 @pytest.fixture
-def eager_retries() -> object:
-    from django.test import override_settings
-
+def eager_retries() -> Iterator[None]:
     with override_settings(CELERY_TASK_EAGER_PROPAGATES=False):
         yield
 
@@ -420,10 +431,6 @@ def eager_retries() -> object:
 def test_should_retry_and_notify_when_the_relay_fails_once_then_recovers(
     user: User, eager_retries: None
 ) -> None:
-    from smtplib import SMTPException
-
-    from ilifu_catalog.requests_app.tasks import notify_support_of_request
-
     request = SoftwareRequest.objects.create(
         user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
     )
@@ -443,10 +450,6 @@ def test_should_give_up_and_log_when_the_relay_never_recovers(
     user: User, eager_retries: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Exhaustion must return, not raise — there is no requester to 500 at."""
-    from smtplib import SMTPException
-
-    from ilifu_catalog.requests_app.tasks import notify_support_of_request
-
     request = SoftwareRequest.objects.create(
         user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
     )
@@ -464,6 +467,28 @@ def test_should_give_up_and_log_when_the_relay_never_recovers(
     assert any('never notified' in record.getMessage() for record in caplog.records)
 
 
+def test_should_not_email_again_when_support_was_already_notified(user: User) -> None:
+    """A broker can redeliver a message (worker restart mid-task, a retry the
+
+    first delivery of which did in fact complete), and the task must not turn
+    redelivery into a duplicate email in support's inbox or a fresher stamp
+    over the real send time. The row itself records whether the news went
+    out, so the task checks it before sending — the same running-twice
+    posture `software.tasks.apply_pending_snapshot` documents.
+    """
+    request = SoftwareRequest.objects.create(
+        user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
+    )
+    first_send_at = timezone.now()
+    SoftwareRequest.objects.filter(pk=request.pk).update(support_notified_at=first_send_at)
+
+    notify_support_of_request(request.pk)
+
+    assert len(mail.outbox) == 0
+    request.refresh_from_db()
+    assert request.support_notified_at == first_send_at
+
+
 def test_should_log_and_skip_when_the_request_row_no_longer_exists(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -472,8 +497,6 @@ def test_should_log_and_skip_when_the_request_row_no_longer_exists(
     on the other end to hand an error back to, so the task logs and returns
     rather than raising into a retry loop that can never succeed.
     """
-    from ilifu_catalog.requests_app.tasks import notify_support_of_request
-
     notify_support_of_request(999_999)
 
     assert len(mail.outbox) == 0
@@ -493,11 +516,6 @@ def test_should_backfill_the_notified_stamp_when_migrating_rows_the_old_code_ser
     them with `created_at`: honest about being an approximation, and
     visibly older than any real send.
     """
-    from importlib import import_module
-
-    from django.apps import apps
-    from django.db import connection
-
     backfill_migration = import_module(
         'ilifu_catalog.requests_app.migrations.0003_backfill_support_notified_at'
     )
