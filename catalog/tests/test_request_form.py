@@ -356,17 +356,144 @@ def test_should_not_promise_the_requester_an_email(client: Client, user: User) -
     assert 'emailed' not in body
 
 
-def test_should_keep_the_request_row_when_the_notification_email_fails_to_send(
+def test_should_still_show_the_requester_success_when_the_notification_email_fails_to_send(
     client: Client, user: User
 ) -> None:
-    with (
-        mock.patch(
-            'ilifu_catalog.requests_app.views.send_mail', side_effect=RuntimeError('smtp is down')
-        ),
-        pytest.raises(RuntimeError),
-    ):
-        client.post(REQUEST_URL, _valid_payload())
+    """The row is the record of truth; the notification is best-effort.
 
+    This screen used to 500 on an already-saved row when the relay was down,
+    which read as total failure to the one person who could not tell the
+    difference. Now the submit succeeds either way and the un-notified state
+    surfaces on the admin queue instead.
+    """
+    with mock.patch(
+        'ilifu_catalog.requests_app.tasks.send_mail', side_effect=RuntimeError('smtp is down')
+    ):
+        response = client.post(REQUEST_URL, _valid_payload())
+
+    assert response.status_code == 302
+    assert SoftwareRequest.objects.filter(user=user, name='bwa-meth').exists()
+
+
+def test_should_stamp_support_notified_at_when_the_notification_sends(client: Client) -> None:
+    client.post(REQUEST_URL, _valid_payload())
+
+    request = SoftwareRequest.objects.get()
+    assert request.support_notified_at is not None
+    assert len(mail.outbox) == 1
+
+
+def test_should_leave_support_notified_at_null_when_the_send_fails(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    with mock.patch(
+        'ilifu_catalog.requests_app.tasks.send_mail', side_effect=RuntimeError('smtp is down')
+    ):
+        response = client.post(REQUEST_URL, _valid_payload())
+
+    assert response.status_code == 302
+    assert SoftwareRequest.objects.get().support_notified_at is None
+    assert any(record.levelname == 'ERROR' for record in caplog.records)
+
+
+# The two retry-path tests drive the task with `.apply()` under
+# `CELERY_TASK_EAGER_PROPAGATES = False` rather than through the view. With
+# propagation on (the suite's default), trace re-raises `Retry` before
+# `Task.apply`'s eager re-execution branch can run, so through the view a
+# transient failure looks identical to a permanent one. With it off, the
+# `Retry` becomes a return value and `apply()` re-runs the signature with
+# `retries + 1` — the same requeue-and-re-run loop the real worker performs,
+# minus the sixty-second wait. `override_settings` works here because
+# celery's `config_from_object('django.conf:settings', ...)` chain reads the
+# Django settings object live — writes to `app.conf` itself are shadowed by
+# that same chain, which is why this is a Django override and not a conf edit.
+
+
+@pytest.fixture
+def eager_retries() -> object:
+    from django.test import override_settings
+
+    with override_settings(CELERY_TASK_EAGER_PROPAGATES=False):
+        yield
+
+
+def test_should_retry_and_notify_when_the_relay_fails_once_then_recovers(
+    user: User, eager_retries: None
+) -> None:
+    from smtplib import SMTPException
+
+    from ilifu_catalog.requests_app.tasks import notify_support_of_request
+
+    request = SoftwareRequest.objects.create(
+        user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
+    )
+    send_mail = mock.patch(
+        'ilifu_catalog.requests_app.tasks.send_mail',
+        side_effect=[SMTPException('greeting refused'), 1],
+    )
+    with send_mail as patched:
+        notify_support_of_request.apply(args=[request.pk])
+
+    assert patched.call_count == 2
+    request.refresh_from_db()
+    assert request.support_notified_at is not None
+
+
+def test_should_give_up_and_log_when_the_relay_never_recovers(
+    user: User, eager_retries: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exhaustion must return, not raise — there is no requester to 500 at."""
+    from smtplib import SMTPException
+
+    from ilifu_catalog.requests_app.tasks import notify_support_of_request
+
+    request = SoftwareRequest.objects.create(
+        user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
+    )
+    send_mail = mock.patch(
+        'ilifu_catalog.requests_app.tasks.send_mail',
+        side_effect=SMTPException('relay is gone'),
+    )
+    with send_mail as patched:
+        notify_support_of_request.apply(args=[request.pk])
+
+    # the first attempt plus max_retries=3
+    assert patched.call_count == 4
+    request.refresh_from_db()
+    assert request.support_notified_at is None
+    assert any('never notified' in record.getMessage() for record in caplog.records)
+
+
+def test_should_log_and_skip_when_the_request_row_no_longer_exists(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A row can be deleted between enqueue and run; by then there is nobody
+
+    on the other end to hand an error back to, so the task logs and returns
+    rather than raising into a retry loop that can never succeed.
+    """
+    from ilifu_catalog.requests_app.tasks import notify_support_of_request
+
+    notify_support_of_request(999_999)
+
+    assert len(mail.outbox) == 0
+    assert any(record.levelname == 'ERROR' for record in caplog.records)
+
+
+def test_should_still_save_the_request_when_the_broker_is_down(client: Client, user: User) -> None:
+    """Enqueueing is guarded, unlike the ingest API's `.delay()`: there the
+
+    caller is a retrying collector; here it is a human whose contract is
+    "always success". A broker outage surfaces as the admin queue's
+    un-notified marker, not a 500.
+    """
+    with mock.patch(
+        'ilifu_catalog.requests_app.views.notify_support_of_request.delay',
+        side_effect=RuntimeError('broker is down'),
+    ):
+        response = client.post(REQUEST_URL, _valid_payload())
+
+    assert response.status_code == 302
     assert SoftwareRequest.objects.filter(user=user, name='bwa-meth').exists()
 
 

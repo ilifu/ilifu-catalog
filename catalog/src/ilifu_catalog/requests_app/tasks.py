@@ -1,0 +1,102 @@
+"""The support notification, off the request cycle.
+
+`views._save_and_notify` saves the `SoftwareRequest` row and enqueues this
+task; the row is the record of truth and this email is best-effort delivery
+of the news. That split is the whole design: the requester's submit never
+waits on SMTP and never fails because of it — a relay outage surfaces as
+the admin queue's "support not notified" marker (`support_notified_at`
+still NULL) instead of a 500 on a request that was in fact saved.
+
+Retry policy: three retries at a fixed sixty seconds — four attempts over
+roughly three minutes covers a relay blip without pretending to be a mail
+queue. Exhaustion logs ERROR and returns; it must never raise, because
+under `CELERY_TASK_ALWAYS_EAGER` (the test settings) a raising task would
+propagate straight back into the submitting request and break the
+always-success contract this module exists to provide.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from django.conf import settings
+from django.core.mail import send_mail
+from django.utils import timezone
+
+from ilifu_catalog.celery import app
+
+from .models import SoftwareRequest
+
+logger = logging.getLogger(__name__)
+
+
+# Bound to `ilifu_catalog.celery.app` explicitly rather than `@shared_task`,
+# for the reason spelled out at `software.tasks.apply_pending_snapshot`; the
+# `type: ignore` is the same celery-ships-no-py.typed caveat as there.
+@app.task(  # type: ignore[untyped-decorator]
+    name='ilifu_catalog.requests_app.notify_support_of_request',
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+)
+def notify_support_of_request(self, request_id: int) -> None:  # type: ignore[no-untyped-def]
+    """Email SUPPORT_EMAIL that `request_id` landed, and stamp the row.
+
+    Logs and returns — rather than raising — when the row no longer exists:
+    by the time this runs there is no HTTP requester left to hand an error
+    back to, and a retry can never make a deleted row reappear.
+
+    The requester is named by `get_username()` — Keycloak's
+    `preferred_username` — explicitly rather than by interpolating the user
+    object and relying on `User.__str__` to be the same thing. It has
+    silently been the OIDC subject UUID before.
+
+    There is deliberately no reply-to address: this application stores none
+    (see `accounts.claims`), so the last line says where to look the
+    username up instead of implying support can just hit reply.
+    """
+    software_request = SoftwareRequest.objects.select_related('user').filter(pk=request_id).first()
+    if software_request is None:
+        logger.error('request %s no longer exists; support was never notified', request_id)
+        return
+
+    username = software_request.user.get_username()
+    try:
+        send_mail(
+            subject=(
+                f'[ilifu software] request: {software_request.name} {software_request.version}'
+            ),
+            message=(
+                f'{username} requested {software_request.name} {software_request.version}.\n\n'
+                f'Source: {software_request.source_url}\n'
+                f'Licence: {software_request.get_licence_display()}\n'
+                f'Delivery preference: {software_request.get_delivery_pref_display()}\n\n'
+                f'{software_request.justification}\n\n'
+                f'To contact the requester, look up the Keycloak user {username!r} — '
+                f'the catalogue stores no email addresses.'
+            ),
+            from_email=None,
+            recipient_list=[str(settings.SUPPORT_EMAIL)],  # type: ignore[misc]
+            fail_silently=False,
+        )
+    except Exception as exc:
+        # Give up *before* calling retry once the budget is spent: on
+        # exhaustion `Task.retry(exc=...)` re-raises the original exception
+        # rather than `MaxRetriesExceededError`, so "catch the exhaustion
+        # error" is a branch that never runs. Counting attempts ourselves is
+        # the version with no such trapdoor.
+        if self.request.retries >= self.max_retries:
+            logger.error(
+                'support was never notified of request %s after %s attempts: %s '
+                '(it shows as un-notified on the admin queue)',
+                request_id,
+                self.request.retries + 1,
+                exc,
+            )
+            return
+        raise self.retry(exc=exc) from exc
+
+    # A queryset update, not instance `.save()`: an admin may have triaged
+    # the request while the email was in flight, and this task must not
+    # write its stale copy of those fields back over theirs.
+    SoftwareRequest.objects.filter(pk=request_id).update(support_notified_at=timezone.now())
