@@ -52,6 +52,25 @@ class Settings(BaseSettings):
     # `allowed_hosts` below does the splitting instead.
     django_allowed_hosts: str = 'localhost,127.0.0.1'
     database_url: str = 'postgresql://ilifu:ilifu@db:5432/ilifu_catalog'
+    # Hold Postgres connections open between requests instead of Django's
+    # default of one fresh connection per request. The per-request handshake
+    # is milliseconds on a healthy network but a full SYN-retransmit second on
+    # a jittery one, applied to every page, htmx keystroke and static file —
+    # which is exactly the "intermittently slow for no visible reason" shape.
+    # Health checks make Django ping a held connection at request start and
+    # replace it if the network broke it, so jitter costs a reconnect rather
+    # than a user-visible error. 60s keeps the reconnect cost to once a minute
+    # per worker thread while still shedding connections on an idle site.
+    #
+    # Deliberately CONN_MAX_AGE rather than psycopg's connection pool: the
+    # pool object is not fork-safe, and the Celery worker preforks — whereas
+    # one connection per process/thread has no shared state to corrupt, and
+    # both Django's request signals and Celery's fixup already close aged
+    # connections at the right boundaries. A typed field so a deployment can
+    # set DB_CONN_MAX_AGE=0 to restore per-request connections from the
+    # environment, without a release.
+    db_conn_max_age: int = 60
+    db_conn_health_checks: bool = True
     redis_url: str = 'redis://redis:6379/0'
     celery_broker_url: str = 'redis://redis:6379/1'
     # Its own logical database, for the same reason the broker has one: a
@@ -292,7 +311,14 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
             },
         ],
         'DATABASES': {
-            'default': _parse_database_url(settings.database_url),
+            # `_parse_database_url` stays a pure URL translator; the
+            # connection-lifetime knobs are merged here, at the one place the
+            # Django entry is assembled.
+            'default': {
+                **_parse_database_url(settings.database_url),
+                'CONN_MAX_AGE': settings.db_conn_max_age,
+                'CONN_HEALTH_CHECKS': settings.db_conn_health_checks,
+            },
         },
         'CACHES': {
             'default': {

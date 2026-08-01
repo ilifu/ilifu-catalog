@@ -89,7 +89,32 @@ def test_should_build_the_django_database_entry_when_given_the_compose_database_
         'PASSWORD': 'ilifu',
         'HOST': 'db',
         'PORT': '5432',
+        'CONN_MAX_AGE': 60,
+        'CONN_HEALTH_CHECKS': True,
     }
+
+
+def test_should_hold_database_connections_open_between_requests_by_default() -> None:
+    # CONN_MAX_AGE=0 (Django's default) opens a fresh Postgres connection per
+    # request, so every request pays the TCP+auth handshake — and on a jittery
+    # network a lost SYN turns that into a full second. Holding connections
+    # caps that cost at once per minute per worker thread.
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_MAX_AGE'] == 60
+
+
+def test_should_health_check_held_connections_by_default() -> None:
+    # A held connection can be silently broken (Postgres restart, network
+    # drop). Without health checks the *next request* inherits the corpse and
+    # errors; with them Django pings and replaces it at request start.
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_HEALTH_CHECKS'] is True
+
+
+def test_should_read_the_connection_max_age_when_set_as_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('DB_CONN_MAX_AGE', '0')
+
+    assert django_settings_from(Settings())['DATABASES']['default']['CONN_MAX_AGE'] == 0
 
 
 def test_should_reject_the_configuration_when_the_database_url_is_not_postgres(
