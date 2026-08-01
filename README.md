@@ -223,6 +223,8 @@ deployment that omits one fails to boot rather than quietly running on a placeho
 | `DJANGO_ALLOWED_HOSTS` | comma-separated hostnames | **yes** |
 | `POSTGRES_USER` / `_PASSWORD` / `_DB` | what the `db` container initialises Postgres with, on first boot of an empty volume only | yes |
 | `DATABASE_URL` | Postgres connection string; nothing checks it agrees with the three above | yes |
+| `DB_CONN_MAX_AGE` | seconds each thread holds its Postgres connection between requests; `0` reverts to a fresh connection per request — the no-deploy escape hatch | no |
+| `DB_CONN_HEALTH_CHECKS` | ping a held connection at request start, replacing it if broken; meaningless when `DB_CONN_MAX_AGE=0` | no |
 | `REDIS_URL` | Django cache and sessions | yes |
 | `CELERY_BROKER_URL` | Celery broker — its own logical Redis database | yes |
 | `INGEST_REDIS_URL` | staged ingest snapshots — a third logical database, so a cache flush cannot discard an upload in flight | yes |

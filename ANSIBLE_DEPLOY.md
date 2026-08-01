@@ -169,6 +169,16 @@ set them explicitly anyway, so the file states the deployment rather than relyin
 plain HTTP; a bare hostname (`catalogue.ilifu.ac.za`) switches Caddy into obtaining and
 renewing a certificate for that name automatically.
 
+`DB_CONN_MAX_AGE` (default `60`) is how long, in seconds, each thread holds its Postgres
+connection open between requests; `DB_CONN_HEALTH_CHECKS` (default on) pings a held
+connection at request start and replaces it if broken. **`DB_CONN_MAX_AGE=0` is the
+operational escape hatch**: it reverts to a fresh connection per request with a `.env` edit
+and `docker compose up -d web worker beat` — no image change, no deploy. The budget while
+held: one connection per gunicorn thread (4 workers × 4 threads = 16) plus one per Celery
+worker process and one for beat, against Postgres's default `max_connections` of 100 —
+comfortable, but it scales with `--workers`, `--threads` and the host's CPU count (Celery's
+prefork pool defaults to one process per core).
+
 ### Not `Settings` fields — easy to miss
 
 These are read by Compose or by Docker, never by Django, so they do not appear in the
