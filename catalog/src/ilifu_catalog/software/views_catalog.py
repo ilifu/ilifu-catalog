@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final, cast
 from urllib.parse import urlencode
 
@@ -611,47 +612,71 @@ def _initials(display_name: str) -> str:
     return (parts[0][:2] if parts else display_name[:2]).lower()
 
 
-INDEX_STATS_CACHE_KEY = 'ilifu_catalog.software.index_stats'
-INDEX_STATS_CACHE_TIMEOUT_SECONDS = 60
+INDEX_COUNTS_CACHE_KEY = 'ilifu_catalog.software.index_counts'
+INDEX_COUNTS_CACHE_TIMEOUT_SECONDS = 60
 
 
-def _index_stats() -> str:
-    """The header's "N packages · M binaries · scanned … ago" line, cached.
+@dataclass(frozen=True)
+class IndexCounts:
+    """The index-wide numbers, raw, so every reader formats its own view."""
 
-    The counts are unbounded table scans, and this line renders on every
-    authenticated full-page load of three screens (catalog, request, admin)
-    — a per-request tax that scales with the index for a value that changes
-    at most nightly. 60 s of staleness is invisible at that cadence, so
-    there is deliberately no invalidation hook in ingest: the TTL
-    self-corrects and keeps the two decoupled.
+    packages: int
+    versions: int
+    binaries: int
+    man_pages: int
+    last_scanned: datetime | None
+
+
+def index_counts() -> IndexCounts:
+    """The index counts, cached for a minute and shared by every reader.
+
+    The counts are unbounded table scans, read on every authenticated
+    full-page load of three screens (the header's stats line) and again by
+    the admin INDEX card — a per-request tax that scales with the index for
+    values that change at most nightly. 60 s of staleness is invisible at
+    that cadence, so there is deliberately no invalidation hook in ingest:
+    the TTL self-corrects and keeps the two decoupled. One shared entry
+    rather than one per reader, so the header and the INDEX card can never
+    tell two stories about the same index.
     """
     try:
         # get_or_set is typed `Any | None`, but a callable default can never
         # produce the None arm, hence the cast.
         return cast(
-            str,
+            IndexCounts,
             cache.get_or_set(
-                INDEX_STATS_CACHE_KEY,
-                _compute_index_stats,
-                timeout=INDEX_STATS_CACHE_TIMEOUT_SECONDS,
+                INDEX_COUNTS_CACHE_KEY,
+                _compute_index_counts,
+                timeout=INDEX_COUNTS_CACHE_TIMEOUT_SECONDS,
             ),
         )
     except Exception:
         # The cache is an optimisation, never a dependency. The only other
         # Redis touch on an authed render is the session read, which Django
         # deliberately lets fail soft (`cached_db` swallows cache errors) —
-        # a Redis outage must cost this line its round-trip, not the page.
-        return _compute_index_stats()
+        # a Redis outage must cost these their round-trip, not the page.
+        return _compute_index_counts()
 
 
-def _compute_index_stats() -> str:
-    package_count = Package.objects.count()
-    binary_count = Binary.objects.count()
-    last_scanned = ScanRoot.objects.aggregate(latest=Max('last_scanned'))['latest']
-    scanned = f'scanned {timesince(last_scanned)} ago' if last_scanned else 'never scanned'
+def _compute_index_counts() -> IndexCounts:
+    return IndexCounts(
+        packages=Package.objects.count(),
+        versions=Version.objects.count(),
+        binaries=Binary.objects.count(),
+        man_pages=ManPage.objects.count(),
+        last_scanned=ScanRoot.objects.aggregate(latest=Max('last_scanned'))['latest'],
+    )
+
+
+def _index_stats() -> str:
+    """The header's "N packages · M binaries · scanned … ago" line."""
+    counts = index_counts()
+    scanned = (
+        f'scanned {timesince(counts.last_scanned)} ago' if counts.last_scanned else 'never scanned'
+    )
     return (
-        f'{package_count:,} package{"" if package_count == 1 else "s"} · '
-        f'{binary_count:,} binar{"y" if binary_count == 1 else "ies"} · {scanned}'
+        f'{counts.packages:,} package{"" if counts.packages == 1 else "s"} · '
+        f'{counts.binaries:,} binar{"y" if counts.binaries == 1 else "ies"} · {scanned}'
     )
 
 

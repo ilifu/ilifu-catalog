@@ -1126,7 +1126,7 @@ def test_should_report_when_nothing_has_been_scanned_yet_in_the_header_stats(
 def test_should_serve_the_header_stats_from_cache_within_the_ttl(
     django_assert_num_queries: Any,
 ) -> None:
-    # The stats line runs two unbounded counts plus an aggregate; on every
+    # The stats line reads four unbounded counts plus an aggregate; on every
     # authed page render of three screens that is a per-request full-table
     # scan tax. Within the TTL the second call must not touch the database.
     make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
@@ -1186,9 +1186,19 @@ def test_should_recompute_the_header_stats_when_the_cache_is_empty(
     assert '0 packages' in client.get(CATALOG_URL).content.decode()
 
     make_package(name='casa', versions=('6.6.4',), binaries=('casa',))
-    cache.delete(views_catalog.INDEX_STATS_CACHE_KEY)
+    cache.delete(views_catalog.INDEX_COUNTS_CACHE_KEY)
 
     assert '1 package · 1 binary' in client.get(CATALOG_URL).content.decode()
+
+
+def test_should_compute_the_index_counts_with_five_queries_when_cold(
+    django_assert_num_queries: Any,
+) -> None:
+    # The steady-state screen budgets assert what the cache saves; this pins
+    # what the once-a-minute cold render pays, so a query added to the
+    # compute path fails a test instead of hiding behind a warm cache.
+    with django_assert_num_queries(5):
+        views_catalog._compute_index_counts()
 
 
 # --------------------------------------------------------------------------

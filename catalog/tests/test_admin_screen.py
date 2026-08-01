@@ -28,6 +28,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from collections.abc import Iterator
+from typing import cast
 
 import pytest
 from django.contrib.auth.models import Group, User
@@ -40,7 +41,7 @@ from django.utils import timezone
 
 from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.requests_app.models import RequestStatus, SoftwareRequest
-from ilifu_catalog.software import views_admin
+from ilifu_catalog.software import views_admin, views_catalog
 from ilifu_catalog.software.models import (
     DEFAULT_DOMAINS,
     UNCATEGORISED_DOMAIN_SLUG,
@@ -111,16 +112,16 @@ HTMX_HEADERS = {'HTTP_HX_REQUEST': 'true'}
 
 #: Every query one steady-state full render of the screen may issue: the
 #: signed-in user, their group check and their stored theme preference, the
-#: roots, the change-event log, four index counts, the index size, the
-#: request queue and its "N new" count, and the uncategorised-package
-#: count. The header's stats line is absent from the list — it is cached
-#: (see `views_catalog._index_stats`), so the tests that assert on this
-#: number render once first to warm that cache and the session's cache
-#: entry, and count the *second* render: the steady state every request
-#: but one a minute actually pays. Deliberately a literal here rather than
-#: a constant the view exports — see
+#: roots, the change-event log, the index size, the request queue and its
+#: "N new" count, and the uncategorised-package count. Neither the header's
+#: stats line nor the INDEX card's four counts appear in the list — both
+#: read the shared 60 s cache (see `views_catalog.index_counts`), so the
+#: tests that assert on this number render once first to warm that entry,
+#: and count the *second* render: the steady state every request but one a
+#: minute actually pays. Deliberately a literal here rather than a constant
+#: the view exports — see
 #: `test_should_render_the_screen_within_a_fixed_query_budget`.
-SCREEN_QUERY_BUDGET = 13
+SCREEN_QUERY_BUDGET = 9
 
 
 # --------------------------------------------------------------------------
@@ -759,6 +760,34 @@ def test_should_count_real_rows_in_the_index_card(client: Client, seeded: ScanRo
     assert '1,412' not in body
 
 
+def test_should_serve_the_index_card_counts_from_the_shared_cache_within_the_ttl(
+    seeded: ScanRoot,
+) -> None:
+    # The card's four COUNT(*)s were the header tax's twin: computed live on
+    # every admin render, beside a header serving cached copies of the same
+    # numbers. Steady state leaves only the index-size probe on the database.
+    views_catalog.index_counts()  # warm the shared entry
+
+    assert _query_count(views_admin._index_context) == 1
+
+
+def test_should_keep_the_card_on_the_headers_counts_when_the_index_changes_within_the_ttl(
+    seeded: ScanRoot,
+) -> None:
+    # Stale is fine; disagreeing is not. The minute after an ingest apply is
+    # exactly when an admin reads this screen to confirm the apply worked,
+    # and the header and the INDEX card must tell one story until the TTL
+    # turns over — so both read the one cache entry, never a mix of cached
+    # and live numbers.
+    assert '1 package' in views_catalog._index_stats()  # warms the shared entry
+
+    _package('wsclean')
+    stats = cast('tuple[views_admin.IndexStat, ...]', views_admin._index_context()['index_stats'])
+    packages = next(stat for stat in stats if stat.label == 'packages')
+
+    assert packages.value == '1'
+
+
 def test_should_not_invent_a_full_rescan_estimate(client: Client, seeded: ScanRoot) -> None:
     """No scan duration is recorded anywhere, so the estimate is marked unmeasured."""
     body = client.get(SCAN_URL).content.decode()
@@ -1015,7 +1044,7 @@ def test_should_not_query_per_root_event_or_request_when_the_screen_grows(
     small_root = _root('/small/modules')
     _event(small_root)
     _software_request(admin_user, name='one')
-    client.get(SCAN_URL)  # warm the stats and session cache entries
+    client.get(SCAN_URL)  # warm the shared counts cache
     baseline = _query_count(lambda: client.get(SCAN_URL))
 
     for index in range(6):
@@ -1038,7 +1067,11 @@ def test_should_render_the_screen_within_a_fixed_query_budget(
     breaks this test, which it cannot do if the view supplies the expected
     value itself.
     """
-    client.get(SCAN_URL)  # warm the stats and session cache entries
+    # Warm the shared counts cache — only that. The session's cache entry is
+    # already warm before the first render (`force_login` saves the session,
+    # and `cached_db.save` writes the cache), which is why the warmed budget
+    # sits exactly the cached count queries below a cold render, no more.
+    client.get(SCAN_URL)
 
     assert _query_count(lambda: client.get(SCAN_URL)) == SCREEN_QUERY_BUDGET
 
