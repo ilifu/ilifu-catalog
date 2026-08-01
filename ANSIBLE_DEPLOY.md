@@ -64,7 +64,7 @@ this project's image; three are stock.
 
 | service | image | role |
 |---|---|---|
-| `web` | `ilifu-catalog` | gunicorn, 4 workers, on `:8000`. Serves every screen and `/api/ingest/*`. |
+| `web` | `ilifu-catalog` | gunicorn, 4 workers × 4 threads (gthread), on `:8000`. Serves every screen and `/api/ingest/*`. |
 | `worker` | `ilifu-catalog` | Celery worker. Applies uploaded snapshots off the request cycle. |
 | `beat` | `ilifu-catalog` | Celery beat. **One** scheduled job: regenerate the public list at 02:00. |
 | `db` | `postgres:17-alpine` | Postgres 17. Full-text search plus `pg_trgm`; both are load-bearing. |
@@ -330,6 +330,10 @@ Two modes, which compose:
   upload failure must not kill the watcher), so treat it as an *addition* to the timer,
   not a replacement — the nightly scan is the backstop that guarantees convergence.
 
+The live deployment runs **the timers only** — no `watch` service is installed on any
+collector node, so the catalogue's freshness cadence is the timer interval and nothing
+faster. The watcher units below remain the documented option for the day that matters.
+
 Run **one service (and timer) per `(root, kind)`**; the Ansible role should template these
 from its list of roots. Both modes read the same environment file, which is where the two
 things a systemd unit does not inherit from a login shell must live: the token, and lmod's
@@ -426,8 +430,12 @@ pause a root without deleting the software it already carries.
 until the apply runs. Man page sources dominate it — a real module root carries tens of MB
 of roff before compression. `REDIS_MAXMEMORY` must therefore hold a whole staged snapshot
 *plus* the cache, and `INGEST_REDIS_URL` deliberately uses its own logical database so a
-cache flush cannot discard an upload in flight. If ingests fail under memory pressure,
-raise `REDIS_MAXMEMORY` before suspecting the collector.
+cache flush cannot discard an upload in flight. Under the `volatile-lru` policy the
+pressure-relief order is: TTL'd keys (staged snapshot batches, cache entries) evict first;
+if un-TTL'd keys alone ever exceed the ceiling, Redis *refuses writes* with
+`OOM command not allowed` rather than evicting queued work. Either symptom — failing
+ingests or OOM errors in the logs — means the same thing: raise `REDIS_MAXMEMORY` before
+suspecting the collector.
 
 ## 8. Health and observability
 

@@ -124,6 +124,11 @@ services:
     # evict — remote, since broker entries are small and transient, and an
     # explicit error beats silently lost work. REDIS_MAXMEMORY is the
     # per-host relief valve.
+    #
+    # A change to this command needs `docker compose up -d`, which RECREATES
+    # the container — `docker compose restart redis` re-runs the *old*
+    # command line, leaving the previous policy silently in force, which is
+    # exactly the shape of failure the policy exists to prevent.
     command:
       [
         "redis-server",

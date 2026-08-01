@@ -40,6 +40,9 @@ services:
     # older than --timeout as a dead worker — so on network-backed VM disks,
     # an IO stall longer than the timeout gets a *healthy* worker SIGKILLed
     # mid-request, which presents as random slowness and dropped requests.
+    # (Relies on Docker's default /dev/shm — 64 MB, world-writable; if this
+    # service ever gains `read_only: true` or a clamped `shm_size`, gunicorn
+    # fails at startup rather than subtly.)
     #
     # --timeout only fires for a truly wedged worker under gthread (the
     # heartbeat is per-process, not per-request, unlike sync workers where
