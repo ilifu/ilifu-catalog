@@ -14,7 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from ilifu_collector.libraries import ECOSYSTEM_PYTHON, ECOSYSTEM_R, scan_libraries
+from ilifu_collector.libraries import (
+    ECOSYSTEM_PYTHON,
+    ECOSYSTEM_R,
+    library_from_metadata_text,
+    python_metadata_find_command,
+    r_metadata_find_command,
+    scan_libraries,
+)
 
 # `/software/common/R/4.4.1/lib/R/library/dplyr/DESCRIPTION`, abridged. Note
 # the continuation lines and the `Description:` field, which a naive
@@ -416,3 +423,108 @@ class TestInstallLayoutsBeyondLibSlashLibrary:
         libraries = scan_libraries(tmp_path)
 
         assert [(lib.name, lib.version) for lib in libraries] == [('dplyr', '1.1.4')]
+
+
+class TestMetadataText:
+    """`library_from_metadata_text` — the parser the container scanner feeds
+    with `cat` output. Same three line rules as the file path; asserted here
+    directly because the container side has no file for the file-based tests
+    to reach them through."""
+
+    def test_should_read_an_r_library_when_given_description_text(self) -> None:
+        library = library_from_metadata_text(
+            DPLYR_DESCRIPTION, ECOSYSTEM_R, source='/usr/local/lib/R/site-library/dplyr'
+        )
+
+        assert library is not None
+        assert (library.ecosystem, library.name, library.version) == ('r', 'dplyr', '1.1.4')
+
+    def test_should_read_a_distribution_when_given_python_metadata_text(self) -> None:
+        library = library_from_metadata_text(
+            AIOHTTP_METADATA, ECOSYSTEM_PYTHON, source='aiohttp-3.13.2.dist-info/METADATA'
+        )
+
+        assert library is not None
+        assert (library.ecosystem, library.name, library.version) == (
+            'python',
+            'aiohttp',
+            '3.13.2',
+        )
+
+    def test_should_stop_at_the_blank_line_when_parsing_metadata_text(self) -> None:
+        """AIOHTTP_METADATA's body deliberately carries a prose `Version:
+        1.0.0` install snippet after the blank line."""
+        library = library_from_metadata_text(AIOHTTP_METADATA, ECOSYSTEM_PYTHON, source='x')
+
+        assert library is not None
+        assert library.version == '3.13.2'
+
+    def test_should_skip_continuation_lines_when_parsing_metadata_text(self) -> None:
+        """dplyr's `Authors@R:` continuation contains `person(...)`, which a
+        line-splitter reads as a field."""
+        library = library_from_metadata_text(DPLYR_DESCRIPTION, ECOSYSTEM_R, source='x')
+
+        assert library is not None
+        assert library.name == 'dplyr'
+
+    def test_should_keep_the_first_value_when_a_field_repeats_in_metadata_text(self) -> None:
+        text = 'Name: first\nVersion: 1.0\nName: second\n'
+
+        library = library_from_metadata_text(text, ECOSYSTEM_PYTHON, source='x')
+
+        assert library is not None
+        assert library.name == 'first'
+
+    def test_should_return_nothing_and_name_the_source_when_metadata_text_has_no_version(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            library = library_from_metadata_text(
+                'Package: broken\n', ECOSYSTEM_R, source='/images/r.sif!/broken/DESCRIPTION'
+            )
+
+        assert library is None
+        assert 'incomplete library metadata' in caplog.text
+        assert '/images/r.sif!/broken/DESCRIPTION' in caplog.text
+
+
+class TestFindCommandBuilders:
+    """The two in-image find commands, pinned literally: they become
+    `FakeContainerRuntime` keys in test_containers.py, and their shape is
+    layout knowledge that must live beside the layout constants."""
+
+    def test_should_build_the_r_find_command_when_given_a_prefix(self) -> None:
+        assert r_metadata_find_command('/usr/local') == (
+            'sh',
+            '-c',
+            'find /usr/local/lib/R/site-library /usr/local/lib/R/library '
+            '/usr/local/lib64/R/site-library /usr/local/lib64/R/library '
+            '-maxdepth 2 -name DESCRIPTION -type f 2>/dev/null || true',
+        )
+
+    def test_should_build_the_python_find_command_when_given_a_prefix(self) -> None:
+        assert python_metadata_find_command('/usr/local') == (
+            'sh',
+            '-c',
+            "find /usr/local/lib /usr/local/lib64 -maxdepth 4 -type f '(' "
+            "-path '*/site-packages/*.dist-info/METADATA' -o "
+            "-path '*/site-packages/*.egg-info/PKG-INFO' -o "
+            "-path '*/site-packages/*.egg-info' -o "
+            "-path '*/dist-packages/*.dist-info/METADATA' -o "
+            "-path '*/dist-packages/*.egg-info/PKG-INFO' -o "
+            "-path '*/dist-packages/*.egg-info' ')' 2>/dev/null || true",
+        )
+
+    def test_should_quote_a_prefix_containing_shell_metacharacters_when_building_a_command(
+        self,
+    ) -> None:
+        """The prefix comes from the image's own $PATH — image-controlled
+        data, and this is the collector's first shell interpolation of any.
+        A backquote must reach find as a filename, never the shell as a
+        command substitution."""
+        command = r_metadata_find_command('/opt/we`rm -rf`ird')
+
+        assert '`' not in command[2].replace("'/opt/we`rm -rf`ird", '')
+        assert "'/opt/we`rm -rf`ird/lib/R/site-library'" in command[2]

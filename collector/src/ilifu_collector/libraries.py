@@ -6,6 +6,17 @@ people actually search for. Nothing in the catalogue is *named* `ggplot2` or
 `numpy`; they live inside `R/4.4.1` and `python/3.13.2`, and the answer to
 someone typing one of them is `module load python/3.13.2`.
 
+## Two sources, one parser
+
+The filesystem walk below is module-only. The layout knowledge and the
+metadata parser are shared with the container scanner (`containers.py`),
+which reaches the same files *inside* an image: the `*_metadata_find_command`
+builders render the layouts as in-image `find` commands, and
+`library_from_metadata_text` parses what an in-image `cat` returned. Keeping
+the builders here, beside the constants they render, means a new layout is
+one edit — forgetting the second file would silently under-report, which is
+the failure this module exists to prevent.
+
 ## Filesystem only
 
 Nothing here runs `Rscript -e 'installed.packages()'` or `pip list`. An
@@ -42,6 +53,8 @@ libraries" change event on every scan of an install nobody had touched.
 from __future__ import annotations
 
 import logging
+import shlex
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Final, Literal
 
@@ -72,7 +85,6 @@ _LIB_DIR_NAMES: Final = ('lib', 'lib64')
 _R_LIBRARY_DIR_NAMES: Final = ('site-library', 'library')
 _R_SUBDIR: Final = 'R'
 _R_METADATA_FILE: Final = 'DESCRIPTION'
-_R_NAME_FIELD: Final = 'package'
 
 _PYTHON_INTERPRETER_GLOB: Final = 'python*'
 _SITE_PACKAGES: Final = 'site-packages'
@@ -80,9 +92,39 @@ _DIST_INFO_SUFFIX: Final = '.dist-info'
 _DIST_INFO_METADATA: Final = 'METADATA'
 _EGG_INFO_SUFFIX: Final = '.egg-info'
 _EGG_INFO_METADATA: Final = 'PKG-INFO'
-_PYTHON_NAME_FIELD: Final = 'name'
 
 _VERSION_FIELD: Final = 'version'
+
+#: Which header names a library in each ecosystem's metadata format. Derived
+#: from the ecosystem rather than passed alongside it: with two entry points
+#: (file and text), a caller pairing the wrong field with an ecosystem would
+#: silently lose every library of one kind.
+_NAME_FIELD_BY_ECOSYSTEM: Final[dict[Ecosystem, str]] = {
+    ECOSYSTEM_R: 'package',
+    ECOSYSTEM_PYTHON: 'name',
+}
+
+#: Debian renames `site-packages` to `dist-packages`, and Debian-based images
+#: are the common container base — read on the container side only. The
+#: filesystem walk above stays `site-packages`-only for now: module prefixes
+#: on the cluster are vanilla builds, and widening the module-side walk is a
+#: separate decision, not a drive-by.
+_PYTHON_PACKAGES_DIR_NAMES: Final = ('site-packages', 'dist-packages')
+
+#: `{p}/lib/python3.13/site-packages/x.dist-info/METADATA` measured from
+#: `{p}/lib`: four levels. Also reaches Debian's version-less
+#: `python3/dist-packages` tree at the same depth.
+_PYTHON_METADATA_MAX_DEPTH: Final = 4
+
+_PYTHON_METADATA_PATTERNS: Final = tuple(
+    f'*/{packages_dir}/{shape}'
+    for packages_dir in _PYTHON_PACKAGES_DIR_NAMES
+    for shape in (
+        f'*{_DIST_INFO_SUFFIX}/{_DIST_INFO_METADATA}',
+        f'*{_EGG_INFO_SUFFIX}/{_EGG_INFO_METADATA}',
+        f'*{_EGG_INFO_SUFFIX}',
+    )
+)
 
 
 def scan_libraries(prefix: Path) -> list[LibraryPayload]:
@@ -112,7 +154,7 @@ def _scan_r_libraries(prefix: Path) -> list[LibraryPayload]:
             metadata_file = library_dir / _R_METADATA_FILE
             if not is_readable_file(metadata_file):
                 continue
-            library = _library_from(metadata_file, ECOSYSTEM_R, _R_NAME_FIELD)
+            library = _library_from(metadata_file, ECOSYSTEM_R)
             if library is not None:
                 libraries.append(library)
     return libraries
@@ -139,7 +181,7 @@ def _scan_python_distributions(prefix: Path) -> list[LibraryPayload]:
                 metadata_file = _python_metadata_file(entry)
                 if metadata_file is None:
                     continue
-                library = _library_from(metadata_file, ECOSYSTEM_PYTHON, _PYTHON_NAME_FIELD)
+                library = _library_from(metadata_file, ECOSYSTEM_PYTHON)
                 if library is not None:
                     libraries.append(library)
     return libraries
@@ -163,17 +205,35 @@ def _python_metadata_file(entry: Path) -> Path | None:
     return None
 
 
-def _library_from(
-    metadata_file: Path, ecosystem: Ecosystem, name_field: str
-) -> LibraryPayload | None:
+def _library_from(metadata_file: Path, ecosystem: Ecosystem) -> LibraryPayload | None:
     fields = _read_metadata_headers(metadata_file)
-    name = fields.get(name_field, '').strip()
+    return _library_from_fields(fields, ecosystem, source=str(metadata_file))
+
+
+def library_from_metadata_text(
+    text: str, ecosystem: Ecosystem, source: str
+) -> LibraryPayload | None:
+    """One library from already-read metadata text, or None with a warning.
+
+    The container scanner's entry point: its metadata arrives as `cat`
+    output from inside an image, where there is no `Path` to stream from.
+    `source` is whatever names the text's origin in the warning — for a
+    container, the in-image path and the `.sif` it came from.
+    """
+    fields = _parse_metadata_headers(text.splitlines())
+    return _library_from_fields(fields, ecosystem, source=source)
+
+
+def _library_from_fields(
+    fields: dict[str, str], ecosystem: Ecosystem, source: str
+) -> LibraryPayload | None:
+    name = fields.get(_NAME_FIELD_BY_ECOSYSTEM[ecosystem], '').strip()
     version = fields.get(_VERSION_FIELD, '').strip()
     if not name or not version:
         # Skipped rather than guessed at: an entry that cannot say what it is
         # or which version it is has no value in a catalogue whose entire
         # purpose is answering exactly that.
-        logger.warning('incomplete library metadata in %s', metadata_file)
+        logger.warning('incomplete library metadata in %s', source)
         return None
     return LibraryPayload(ecosystem=ecosystem, name=name, version=version)
 
@@ -199,22 +259,79 @@ def _read_metadata_headers(path: Path) -> dict[str, str]:
     `METADATA` files are megabytes of markdown, and a scan of a real root
     opens thousands of these off shared storage.
     """
-    fields: dict[str, str] = {}
     try:
         # `encoding=` is not optional next to `errors=`: without it the codec
         # is the machine's locale, so under `LANG=C` a library whose name or
         # version carries a non-ASCII byte is stored mangled rather than
         # refused — and stably mangled, so no rescan ever corrects it.
         with path.open('rt', encoding='utf-8', errors='replace') as stream:
-            for raw_line in stream:
-                line = raw_line.rstrip('\n')
-                if not line.strip():
-                    break
-                if line[:1] in ' \t':
-                    continue
-                field_name, separator, value = line.partition(':')
-                if separator:
-                    fields.setdefault(field_name.strip().lower(), value.strip())
+            return _parse_metadata_headers(stream)
     except OSError as error:
         logger.warning('could not read library metadata %s: %s', path, error)
+        return {}
+
+
+def _parse_metadata_headers(lines: Iterable[str]) -> dict[str, str]:
+    """The three line rules from the docstring above, over any line source.
+
+    An iterable of lines rather than a string, so `_read_metadata_headers`
+    keeps streaming (MB-sized `METADATA` off shared storage) while
+    `library_from_metadata_text` passes `str.splitlines()`.
+    """
+    fields: dict[str, str] = {}
+    for raw_line in lines:
+        line = raw_line.rstrip('\n')
+        if not line.strip():
+            break
+        if line[:1] in ' \t':
+            continue
+        field_name, separator, value = line.partition(':')
+        if separator:
+            fields.setdefault(field_name.strip().lower(), value.strip())
     return fields
+
+
+def r_metadata_find_command(prefix: str) -> tuple[str, str, str]:
+    """The in-image `find` that lists every R `DESCRIPTION` under `prefix`.
+
+    Built here, beside the layout constants it renders, so adding a layout
+    means one edit — the container scanner executes it verbatim, and its
+    tests pin the exact string. `sh -c` with `2>/dev/null || true` because a
+    missing start dir is the normal case, not a failure: find still prints
+    hits for the dirs that do exist, and the exit stays zero. Start-point
+    order mirrors `_r_library_roots` (site-library before library), though
+    the scanner re-sorts — see `containers._r_metadata_sort_key`.
+
+    `shlex.quote` is not optional: the prefix comes from the image's own
+    `$PATH`, and this is the collector's one shell interpolation of
+    image-controlled data. A quoted path reaches find as a filename; an
+    unquoted backquote would reach the shell as a command substitution.
+    """
+    roots = ' '.join(
+        shlex.quote(f'{prefix}/{lib_dir}/{_R_SUBDIR}/{library_dir}')
+        for lib_dir in _LIB_DIR_NAMES
+        for library_dir in _R_LIBRARY_DIR_NAMES
+    )
+    return (
+        'sh',
+        '-c',
+        f'find {roots} -maxdepth 2 -name {_R_METADATA_FILE} -type f 2>/dev/null || true',
+    )
+
+
+def python_metadata_find_command(prefix: str) -> tuple[str, str, str]:
+    """The in-image `find` that lists every Python distribution's metadata.
+
+    Same construction rules as `r_metadata_find_command`. `-type f` sits
+    before the pattern group so it ANDs with the whole OR — that is what
+    stops the bare `*.egg-info` pattern (the flat-file form) matching the
+    `.egg-info` *directory*, whose `PKG-INFO` its own pattern handles.
+    """
+    roots = ' '.join(shlex.quote(f'{prefix}/{lib_dir}') for lib_dir in _LIB_DIR_NAMES)
+    patterns = ' -o '.join(f"-path '{pattern}'" for pattern in _PYTHON_METADATA_PATTERNS)
+    return (
+        'sh',
+        '-c',
+        f"find {roots} -maxdepth {_PYTHON_METADATA_MAX_DEPTH} -type f '(' {patterns} ')' "
+        '2>/dev/null || true',
+    )
