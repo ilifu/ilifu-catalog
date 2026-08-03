@@ -39,7 +39,7 @@ def test_should_expose_every_shipped_theme_as_valid() -> None:
                 'github-dark',
                 'github-light',
                 'synthwave-84',
-                'monokai-pro',
+                'monokai',
                 'catppuccin',
                 'atom-one-light',
                 'ayu-light',

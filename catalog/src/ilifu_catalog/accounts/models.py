@@ -54,7 +54,10 @@ class Theme(models.TextChoices):
     GITHUB_DARK = 'github-dark', 'GitHub Dark'
     GITHUB_LIGHT = 'github-light', 'GitHub Light'
     SYNTHWAVE_84 = 'synthwave-84', "Synthwave '84"
-    MONOKAI_PRO = 'monokai-pro', 'Monokai Pro'
+    # Classic Monokai — the freely-reused 2006 colour scheme — not the
+    # commercial "Monokai Pro" product, whose palette and name are
+    # proprietary (monokai.pro/license).
+    MONOKAI = 'monokai', 'Monokai'
     CATPPUCCIN = 'catppuccin', 'Catppuccin (Mocha)'
     ATOM_ONE_LIGHT = 'atom-one-light', 'Atom One Light'
     AYU_LIGHT = 'ayu-light', 'Ayu Light'

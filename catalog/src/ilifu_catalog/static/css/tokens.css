@@ -123,7 +123,12 @@
  * The editor-palette themes below map each palette's published colours onto
  * the same twenty tokens; where a role has no published colour (surface
  * steps, `--accent2`, `--sel`) the value is a tint or shade of that
- * palette's own hues. Three rules carried over from the blocks above:
+ * palette's own hues. Only colour values are used — no theme's code or
+ * artwork is copied, so no licence text attaches — and every palette here
+ * comes from an MIT-licensed theme (dracula, tokyo night, one dark pro,
+ * github, synthwave '84, catppuccin, atom one light, ayu) except classic
+ * monokai, the 2006 colour scheme. Three rules carried over from the
+ * blocks above:
  *
  * - Light themes keep a *dark* `--code` surface, the way `idia` does — the
  *   catalogue's terminal identity — so their `--on-code*` values are bright
@@ -255,27 +260,34 @@
   --sel: #34294f;
 }
 
-[data-theme='monokai-pro'] {
-  --bg: #221f22;
-  --panel: #2d2a2e;
-  --panel2: #353236;
-  --line: #403e41;
-  --line2: #5b595c;
-  --fg: #fcfcfa;
-  --fg2: #c1c0c0;
-  --dim: #939293;
-  --accent: #ffd866;
-  --accent2: #423d25;
-  --warn: #fc9867;
-  --err: #ff6188;
-  --code: #19181a;
-  --field: #19181a;
-  --on-accent: #2d2a2e;
-  --on-code: #fcfcfa;
-  --on-code-accent: #ffd866;
-  --on-code-warn: #fc9867;
-  --on-code-dim: #939293;
-  --sel: #403e41;
+/*
+ * Classic Monokai — the 2006 colour scheme, freely reused everywhere —
+ * not the commercial "Monokai Pro" product, whose palette and name are
+ * proprietary (monokai.pro/license). `--dim` and `--on-code-dim` are
+ * lightened tints of the comment colour #75715e (2.9:1 on `--panel`),
+ * the same move as `idia`'s on-code tints.
+ */
+[data-theme='monokai'] {
+  --bg: #1e1f1a;
+  --panel: #272822;
+  --panel2: #31322b;
+  --line: #3e3d32;
+  --line2: #55564a;
+  --fg: #f8f8f2;
+  --fg2: #c8c8c2;
+  --dim: #9c998c;
+  --accent: #e6db74;
+  --accent2: #413f25;
+  --warn: #fd971f;
+  --err: #f92672;
+  --code: #1a1b16;
+  --field: #1a1b16;
+  --on-accent: #272822;
+  --on-code: #f8f8f2;
+  --on-code-accent: #e6db74;
+  --on-code-warn: #fd971f;
+  --on-code-dim: #868372;
+  --sel: #49483e;
 }
 
 [data-theme='catppuccin'] {

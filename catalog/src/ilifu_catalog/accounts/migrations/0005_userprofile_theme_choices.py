@@ -24,7 +24,7 @@ class Migration(migrations.Migration):
                     ('github-dark', 'GitHub Dark'),
                     ('github-light', 'GitHub Light'),
                     ('synthwave-84', "Synthwave '84"),
-                    ('monokai-pro', 'Monokai Pro'),
+                    ('monokai', 'Monokai'),
                     ('catppuccin', 'Catppuccin (Mocha)'),
                     ('atom-one-light', 'Atom One Light'),
                     ('ayu-light', 'Ayu Light'),
