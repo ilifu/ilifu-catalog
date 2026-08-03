@@ -144,6 +144,22 @@ def test_should_define_every_shipped_theme_as_its_own_token_block() -> None:
 
 
 @pytest.mark.parametrize('theme', sorted(VALID_THEMES))
+def test_should_define_the_full_token_set_when_a_theme_ships_a_block(theme: str) -> None:
+    """Every block defines exactly the twenty tokens the default block does.
+
+    A token missing from a block is not an error anywhere else: it falls
+    through to `:root`, which carries the *light* `idia` values — so a
+    dark theme that omits, say, `--panel` paints near-white into a dark
+    UI. Before `idia` became the default the fallthrough was dark-on-dark
+    and usually invisible, which is why nothing else catches this.
+    """
+    tokens = _theme_tokens()
+    assert len(tokens[DEFAULT_THEME]) == 20
+
+    assert set(tokens[theme]) == set(tokens[DEFAULT_THEME])
+
+
+@pytest.mark.parametrize('theme', sorted(VALID_THEMES))
 @pytest.mark.parametrize('token', _ON_CODE_TOKENS)
 def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text(
     theme: str, token: str
