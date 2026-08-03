@@ -1,7 +1,19 @@
 """Scan a container root into snapshot payloads.
 
-Layout convention: `<root>/<name>/<version>.sif`, mirroring `modules.py`'s
-`<root>/<name>/<version>.lua`. Unlike modules, nothing here is readable
+Discovery is a recursive `*.sif` walk of the root: an image at any depth is
+found, its package is its parent directory's name and its version the
+filename's stem — so the recommended `<root>/<name>/<version>.sif` layout
+(mirroring `modules.py`'s `<root>/<name>/<version>.lua`) means exactly what
+it always has, and deeper trees name by nearest folder. An image sitting in
+the root itself is named after its own stem rather than dropped. Directory
+symlinks are not descended (a `latest -> 6.5/` link would republish every
+version under a phantom package, and a cycle would never terminate), and
+when two files claim the same (package, version), the first in path-sorted
+walk order wins with a warning — the snapshot contract refuses duplicates
+outright, so the alternative is the whole root's scan aborting on one stray
+file.
+
+Unlike modules, nothing here is readable
 straight off disk except the image file itself (hashed for its digest) —
 `$PATH`, `$MANPATH`, directory listings and man page text all live *inside*
 the image, so every one of those goes through the injected `ContainerRuntime`
@@ -26,12 +38,14 @@ from pathlib import Path
 
 from ilifu_collector.manpage_naming import parse_manpage_filename
 from ilifu_collector.runtime import ContainerExecutionError, ContainerRuntime
+from ilifu_collector.walking import sorted_descendant_files
 from ilifu_contracts.snapshot import BinaryPayload, ManPagePayload, PackagePayload, VersionPayload
 
 logger = logging.getLogger(__name__)
 
 _PATH_COMMAND = ('sh', '-c', 'echo $PATH')
 _MANPATH_COMMAND = ('sh', '-c', 'echo $MANPATH')
+_IMAGE_NAME_PATTERN = '*.sif'
 
 
 class ContainerRootNotFoundError(Exception):
@@ -43,8 +57,9 @@ def scan_container_root(
     runtime: ContainerRuntime,
     previous_versions: Mapping[str, VersionPayload] | None = None,
 ) -> list[PackagePayload]:
-    """Scan every `<root>/<name>/<version>.sif` image into packages.
+    """Scan every `*.sif` image under `root`, at any depth, into packages.
 
+    Naming, symlink and collision rules are the module docstring's.
     `previous_versions` maps an image's path (as `str`) to the `VersionPayload`
     produced for it on a prior scan; an image whose digest still matches is
     reused unchanged rather than re-entered via `runtime`.
@@ -53,15 +68,52 @@ def scan_container_root(
         raise ContainerRootNotFoundError(f'container root does not exist: {root}')
 
     known_versions = previous_versions or {}
-    packages = []
-    for package_dir in sorted(entry for entry in root.iterdir() if entry.is_dir()):
-        versions = [
-            _scan_image(image_path, runtime, known_versions.get(str(image_path)))
-            for image_path in sorted(package_dir.glob('*.sif'))
-        ]
-        if versions:
-            packages.append(PackagePayload(name=package_dir.name, versions=versions))
-    return packages
+    return [
+        PackagePayload(
+            name=name,
+            versions=[
+                _scan_image(image_path, runtime, known_versions.get(str(image_path)))
+                for _, image_path in sorted(versions.items())
+            ],
+        )
+        for name, versions in sorted(_discover_images(root).items())
+    ]
+
+
+def _discover_images(root: Path) -> dict[str, dict[str, Path]]:
+    """Package name → version → image path, first in sorted walk order winning.
+
+    Dedup happens here, *before* any image is entered: the snapshot contract
+    raises on a duplicate (package, version), so a collision left in place
+    aborts the whole root's scan — and scanning the loser first would spend
+    a full-file hash plus several `apptainer exec` spawns on a payload that
+    is then discarded.
+    """
+    images: dict[str, dict[str, Path]] = {}
+    for image_path in sorted_descendant_files(root, _IMAGE_NAME_PATTERN):
+        name = _package_name_for(image_path, root)
+        versions = images.setdefault(name, {})
+        if image_path.stem in versions:
+            logger.warning(
+                'ignoring duplicate container image %s: %s/%s already provided by %s',
+                image_path,
+                name,
+                image_path.stem,
+                versions[image_path.stem],
+            )
+            continue
+        versions[image_path.stem] = image_path
+    return images
+
+
+def _package_name_for(image_path: Path, root: Path) -> str:
+    """The parent directory's name, or the image's own stem for one in the root.
+
+    The equality test is safe because every path here was built by joining
+    onto `root` inside the walker, so a root-level image's parent *is* `root`,
+    normalisation and all.
+    """
+    return image_path.stem if image_path.parent == root else image_path.parent.name
 
 
 def _scan_image(

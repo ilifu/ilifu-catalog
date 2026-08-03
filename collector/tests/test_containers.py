@@ -9,6 +9,7 @@ image is a canned response.
 
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -176,6 +177,166 @@ def test_should_return_packages_sorted_by_name(tmp_path: Path) -> None:
     packages = scan_container_root(tmp_path, FakeContainerRuntime(responses))
 
     assert [package.name for package in packages] == ['blast', 'samtools']
+
+
+def _env_probes(image_path: Path) -> dict[tuple[str, tuple[str, ...]], str]:
+    """The two env probes every entered image answers; empty means no dirs."""
+    return {
+        (str(image_path), ('sh', '-c', 'echo $PATH')): '',
+        (str(image_path), ('sh', '-c', 'echo $MANPATH')): '',
+    }
+
+
+def _write_image(path: Path, data: bytes = b'contents') -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def test_should_discover_an_image_nested_below_a_package_directory(tmp_path: Path) -> None:
+    image_path = _write_image(tmp_path / 'bio' / 'blast' / '2.15.0.sif')
+
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+
+    assert [(package.name, package.versions[0].version) for package in packages] == [
+        ('blast', '2.15.0')
+    ]
+
+
+def test_should_discover_an_image_nested_three_levels_below_the_root(tmp_path: Path) -> None:
+    image_path = _write_image(tmp_path / 'a' / 'b' / 'samtools' / '1.19.sif')
+
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+
+    assert [(package.name, package.versions[0].version) for package in packages] == [
+        ('samtools', '1.19')
+    ]
+
+
+def test_should_name_a_root_level_image_after_its_own_stem(tmp_path: Path) -> None:
+    image_path = _write_image(tmp_path / 'blast.sif')
+
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+
+    assert [(package.name, package.versions[0].version) for package in packages] == [
+        ('blast', 'blast')
+    ]
+
+
+def test_should_merge_versions_when_two_subtrees_share_a_package_directory_name(
+    tmp_path: Path,
+) -> None:
+    old = _write_image(tmp_path / 'old' / 'blast' / '2.13.0.sif', b'old bytes')
+    new = _write_image(tmp_path / 'new' / 'blast' / '2.15.0.sif', b'new bytes')
+
+    packages = scan_container_root(
+        tmp_path, FakeContainerRuntime({**_env_probes(old), **_env_probes(new)})
+    )
+
+    assert len(packages) == 1
+    assert packages[0].name == 'blast'
+    assert [version.version for version in packages[0].versions] == ['2.13.0', '2.15.0']
+
+
+def test_should_keep_the_first_image_in_walk_order_when_a_package_and_version_collide(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The snapshot contract refuses duplicate (package, version) outright,
+    so an un-deduplicated collision aborts the whole root's scan. First over
+    the path-sorted walk wins — the same rule `libraries.py` applies — so
+    the same tree resolves the same way every scan."""
+    winner = _write_image(tmp_path / 'a' / 'blast' / '2.15.0.sif', b'winner bytes')
+    _write_image(tmp_path / 'z' / 'blast' / '2.15.0.sif', b'loser bytes')
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(winner)))
+
+    assert len(packages) == 1
+    (version,) = packages[0].versions
+    assert version.image_path == str(winner)
+    assert 'duplicate container image' in caplog.text
+
+
+def test_should_not_enter_the_losing_image_when_a_package_and_version_collide(
+    tmp_path: Path,
+) -> None:
+    winner = _write_image(tmp_path / 'a' / 'blast' / '2.15.0.sif', b'winner bytes')
+    _write_image(tmp_path / 'z' / 'blast' / '2.15.0.sif', b'loser bytes')
+
+    # NOTE: only the winner has responses configured, so any runtime call
+    # against the loser would raise ContainerExecutionError — the scan
+    # completing at all proves the loser was never entered.
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(winner)))
+
+    assert packages[0].versions[0].image_digest == _sha256_digest(b'winner bytes')
+
+
+def test_should_return_packages_sorted_by_name_when_discovered_out_of_walk_order(
+    tmp_path: Path,
+) -> None:
+    late = _write_image(tmp_path / 'z' / 'blast' / '1.0.sif', b'z blast')
+    early = _write_image(tmp_path / 'a' / 'samtools' / '1.19.sif', b'a samtools')
+
+    packages = scan_container_root(
+        tmp_path, FakeContainerRuntime({**_env_probes(late), **_env_probes(early)})
+    )
+
+    assert [package.name for package in packages] == ['blast', 'samtools']
+
+
+def test_should_sort_versions_by_version_string_when_one_is_a_prefix_of_another(
+    tmp_path: Path,
+) -> None:
+    """Pins the sort key as the version *stem*: by filename, `1.0.1.sif`
+    sorts before `1.0.sif` ('1' < 's'), which is what the old walk did."""
+    short = _write_image(tmp_path / 'blast' / '1.0.sif', b'short')
+    longer = _write_image(tmp_path / 'blast' / '1.0.1.sif', b'longer')
+
+    packages = scan_container_root(
+        tmp_path, FakeContainerRuntime({**_env_probes(short), **_env_probes(longer)})
+    )
+
+    assert [version.version for version in packages[0].versions] == ['1.0', '1.0.1']
+
+
+def test_should_skip_only_the_unreadable_subtree_when_a_package_directory_cannot_be_listed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_image(tmp_path / 'locked' / 'hidden' / '1.0.sif', b'hidden')
+    visible = _write_image(tmp_path / 'open' / 'blast' / '2.15.0.sif', b'visible')
+    real_glob = Path.glob
+
+    def _glob_unless_locked(self: Path, pattern: str) -> object:
+        if self.name == 'locked':
+            raise PermissionError(f'permission denied: {self}')
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(Path, 'glob', _glob_unless_locked)
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(visible)))
+
+    assert [package.name for package in packages] == ['blast']
+    assert 'could not list' in caplog.text
+
+
+def test_should_not_descend_into_a_directory_symlink_that_duplicates_a_package(
+    tmp_path: Path,
+) -> None:
+    image_path = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    os.symlink(tmp_path / 'blast', tmp_path / 'latest')
+
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+
+    assert [package.name for package in packages] == ['blast']
+
+
+def test_should_ignore_a_directory_named_like_an_image(tmp_path: Path) -> None:
+    """A directory called `broken.sif` used to reach _compute_digest and
+    crash the scan with IsADirectoryError."""
+    (tmp_path / 'pkg' / 'broken.sif').mkdir(parents=True)
+
+    assert scan_container_root(tmp_path, FakeContainerRuntime({})) == []
 
 
 def test_should_log_and_return_no_binaries_when_listing_a_path_directory_fails(
