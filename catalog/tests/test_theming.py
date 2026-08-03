@@ -20,6 +20,8 @@ from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.theming import (
     DEFAULT_THEME,
     THEME_COOKIE_NAME,
+    THEME_LABELS,
+    THEME_ORDER,
     VALID_THEMES,
     resolve_theme,
     theme_for_request,
@@ -52,6 +54,28 @@ def test_should_expose_every_shipped_theme_as_valid() -> None:
 def test_should_default_to_the_idia_theme() -> None:
     assert DEFAULT_THEME == 'idia'
     assert DEFAULT_THEME in VALID_THEMES
+
+
+def test_should_keep_the_model_choices_equal_to_the_valid_themes() -> None:
+    """`accounts.Theme` documents itself as matching `VALID_THEMES` exactly.
+
+    Nothing else holds it to that: the write path is
+    `profile.save(update_fields=['theme'])`, which never runs model
+    validation, so a drifted choices list stays invisible until someone
+    opens the Django admin.
+    """
+    from ilifu_catalog.accounts.models import Theme
+
+    assert set(Theme.values) == VALID_THEMES
+
+
+def test_should_label_and_order_exactly_the_valid_themes() -> None:
+    """`THEME_LABELS`' docstring promises this test; `THEME_ORDER` gets the
+    same guard because a stray entry there renders a menu item whose theme
+    has no CSS block — a click that silently changes nothing."""
+    assert set(THEME_LABELS) == VALID_THEMES
+    assert set(THEME_ORDER) == VALID_THEMES
+    assert len(THEME_ORDER) == len(VALID_THEMES)
 
 
 def test_should_fall_through_to_the_default_when_the_stored_preference_is_unset() -> None:
