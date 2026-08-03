@@ -198,8 +198,12 @@
   color: var(--fg);
 }
 
-.request-chip--is-active,
-.request-chip--is-active:hover {
+/* The highlight follows the radio's `:checked` state, not a class: a class
+   stamped at render time goes stale the moment another chip is clicked, and
+   two chips read as selected. `:has()` is safe here — the app is desktop-only
+   (`min-width: 1180px`) on current browsers. */
+.request-chip:has(input:checked),
+.request-chip:has(input:checked):hover {
   background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);

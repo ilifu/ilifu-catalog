@@ -87,7 +87,7 @@
                             {# sentence case because `get_delivery_pref_display()` also reads as #}
                             {# prose in the notification email — that is the same string in two #}
                             {# registers, not two vocabularies. #}
-                            <label class="request-chip{% if radio.data.selected %} request-chip--is-active{% endif %}">
+                            <label class="request-chip">
                                 {{ radio.tag }}
                                 <span>{{ radio.choice_label|lower }}</span>
                             </label>

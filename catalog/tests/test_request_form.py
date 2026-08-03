@@ -17,6 +17,7 @@ passing, because the milestone brief calls them out as non-negotiable:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from importlib import import_module
 from smtplib import SMTPException
@@ -275,6 +276,27 @@ def test_should_label_the_delivery_chips_in_lower_case_when_rendered(client: Cli
     assert '<span>no preference</span>' in body
     assert '<span>lua module</span>' in body
     assert '<span>container</span>' in body
+
+
+def test_should_check_the_default_delivery_radio_when_the_form_renders(client: Client) -> None:
+    # The chip highlight is pure CSS over the real radio's `:checked` state,
+    # so the initial paint depends on the widget rendering `checked` on the
+    # model default ("no preference").
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert re.search(r'<input[^>]*value="any"[^>]*checked', body)
+
+
+def test_should_leave_chip_highlighting_to_css_when_rendering_delivery_chips(
+    client: Client,
+) -> None:
+    # A server-rendered active class would go stale the moment a different
+    # chip is clicked: the browser checks the new radio, but the class from
+    # render time stays put, and two chips read as selected. The stylesheet's
+    # `:has(input:checked)` rule is the single source of the highlight.
+    body = client.get(REQUEST_URL).content.decode()
+
+    assert 'request-chip--is-active' not in body
 
 
 def test_should_disable_the_submit_button_by_default_in_the_markup(client: Client) -> None:
