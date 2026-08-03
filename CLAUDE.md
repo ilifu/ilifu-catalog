@@ -276,11 +276,22 @@ which is the difference between reading the code and arguing with it.
 ## Design tokens
 
 CSS custom properties on `:root`; themes override them wholesale. Full table in the handoff
-README. Three themes ship — the default is keyed `dark` in `THEMES` (the README calls it
-"terminal"), plus `idia` (light) and `amber`.
+README. Thirteen themes ship (the handoff specified three — a deviation, like the fifth
+tab): the handoff's `dark` (the README calls it "terminal"), `idia` — now the **default**,
+which also means `:root` carries *light* values, so a token omitted from a dark theme's
+block paints light into it (a test guards block completeness) — and `amber`, plus ten
+editor palettes in `tokens.css`, all from MIT-licensed themes except classic Monokai
+(the free 2006 scheme — deliberately not the proprietary "Monokai Pro" product).
+`theming.VALID_THEMES` is the canonical set; tests pin `accounts.Theme`, `THEME_LABELS`
+and `THEME_ORDER` to it. A stored preference of `''` means "never chose" and tracks
+`DEFAULT_THEME`.
 
 Keep `--code` (terminal/code surface), `--field` (input surface) and `--on-accent` (text on
-accent fills) **distinct** — collapsing them breaks contrast in the light theme.
+accent fills) **distinct** — collapsing them breaks contrast in the light theme. `--dim`
+and `--fg2` must clear WCAG AA (4.5:1) on `--bg`, `--panel` *and* `--panel2` in every
+theme — editor palettes' comment colours are tuned for large code text and mostly fail as
+10px meta text, so several are tints/shades of the published value; a parametrised test
+enforces this, so do not "correct" them back to the palette's originals.
 
 The `idia` theme derives from `https://gateway.idia.ac.za/static/idia.css`. Its accent is
 deliberately darkened to `#0079ad` so text and icons on white pass WCAG AA; brand
