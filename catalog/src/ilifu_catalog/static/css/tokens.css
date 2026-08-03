@@ -3,13 +3,12 @@
  *
  * Values are the exact hex table from
  * design_handoff_ilifu_software_catalog/README.md ("Design Tokens"). `:root`
- * carries the `dark` theme (the handoff README calls it "terminal"; the
- * design's own THEMES table keys it `dark`) as the default so the page has
- * sane colours even before `[data-theme]` is set. `[data-theme="dark"]`
- * repeats the same values explicitly so switching *back* to dark from
- * another theme is a plain attribute-selector match rather than "falls
- * through to :root", which would silently break if a future theme were
- * ever nested inside another selector.
+ * carries the `idia` theme — the default, `theming.DEFAULT_THEME` — so the
+ * page has sane colours even before `[data-theme]` is set.
+ * `[data-theme="idia"]` repeats the same values explicitly so switching
+ * *back* to idia from another theme is a plain attribute-selector match
+ * rather than "falls through to :root", which would silently break if a
+ * future theme were ever nested inside another selector.
  *
  * `--code` (terminal/code surface), `--field` (input surface) and
  * `--on-accent` (text drawn on accent fills) are kept distinct on purpose —
@@ -50,7 +49,6 @@
  * design_handoff_ilifu_software_catalog/README.md, "Design Tokens".
  */
 
-:root,
 [data-theme='dark'] {
   --bg: #0c0f0e;
   --panel: #131716;
@@ -74,6 +72,7 @@
   --sel: #1c2b25;
 }
 
+:root,
 [data-theme='idia'] {
   --bg: #f4f6f8;
   --panel: #ffffff;

@@ -30,9 +30,16 @@ def test_should_expose_the_three_shipped_themes_as_valid() -> None:
     assert frozenset({'dark', 'idia', 'amber'}) == VALID_THEMES
 
 
-def test_should_default_to_the_terminal_theme() -> None:
-    assert DEFAULT_THEME == 'dark'
+def test_should_default_to_the_idia_theme() -> None:
+    assert DEFAULT_THEME == 'idia'
     assert DEFAULT_THEME in VALID_THEMES
+
+
+def test_should_fall_through_to_the_default_when_the_stored_preference_is_unset() -> None:
+    # A profile row that never saw the theme menu stores '' — "no explicit
+    # choice" — and must track DEFAULT_THEME rather than pin the default
+    # that happened to reign when the row was created.
+    assert resolve_theme('', None) == DEFAULT_THEME
 
 
 def test_should_name_the_theme_cookie() -> None:

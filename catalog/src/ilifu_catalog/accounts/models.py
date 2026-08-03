@@ -62,10 +62,15 @@ class UserProfile(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='profile'
     )
-    theme = models.CharField(max_length=10, choices=Theme.choices, default=Theme.DARK)
+    # `''` is "never explicitly chose" (hence `blank=True`), so the row
+    # tracks `theming.DEFAULT_THEME` until the user picks from the theme
+    # menu — a default stored per row would pin whatever reigned at signup
+    # forever. `set_theme` only writes members of `VALID_THEMES`, so a
+    # stored name is always a deliberate pick.
+    theme = models.CharField(max_length=20, choices=Theme.choices, default='', blank=True)
 
     def __str__(self) -> str:
-        return f'{self.user_id} → {self.theme}'
+        return f'{self.user_id} → {self.theme or "(default)"}'
 
 
 class OIDCIdentity(models.Model):
