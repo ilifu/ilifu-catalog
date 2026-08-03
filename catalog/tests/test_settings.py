@@ -117,6 +117,18 @@ def test_should_read_the_connection_max_age_when_set_as_an_env_var(
     assert django_settings_from(Settings())['DATABASES']['default']['CONN_MAX_AGE'] == 0
 
 
+def test_should_default_the_docs_url_to_the_ilifu_docs_site() -> None:
+    assert django_settings_from(Settings())['DOCS_URL'] == 'https://docs.ilifu.ac.za'
+
+
+def test_should_read_the_docs_url_when_set_as_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('DOCS_URL', 'https://docs.example.org/software')
+
+    assert django_settings_from(Settings())['DOCS_URL'] == 'https://docs.example.org/software'
+
+
 def test_should_read_the_health_check_flag_when_set_as_an_env_var(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

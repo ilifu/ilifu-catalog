@@ -53,8 +53,8 @@ from django.utils.timesince import timesince
 from ilifu_catalog.accounts.permissions import login_required
 from ilifu_catalog.header import header_display_name, signed_in_header_context
 from ilifu_catalog.software import search as search_layer
-from ilifu_catalog.software.views_catalog import DOCS_URL, _index_stats, _initials
-from ilifu_catalog.support import support_email
+from ilifu_catalog.software.views_catalog import _index_stats, _initials
+from ilifu_catalog.support import docs_url, support_email
 from ilifu_catalog.theming import theme_for_request
 
 from .forms import SoftwareRequestForm
@@ -239,7 +239,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
     return {
         'header_stats': _index_stats(),
         'header_nav_links': [
-            {'label': 'docs', 'url': DOCS_URL},
+            {'label': 'docs', 'url': docs_url()},
             {'label': 'support', 'url': f'mailto:{support_email()}'},
         ],
         'header_user': {

@@ -25,7 +25,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
-from django.test import Client, RequestFactory
+from django.test import Client, RequestFactory, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -217,6 +217,31 @@ def test_should_show_the_exact_footer_note_when_requested_anonymously(api_client
     assert 'Package names only' in body
     assert 'versions and documentation require an account' in body
     assert 'regenerated nightly' in body
+
+
+def test_should_not_offer_an_account_request_link_when_requested_anonymously(
+    api_client: Client,
+) -> None:
+    """There is no self-service account-request flow, so the link is gone
+    rather than pointing at a `#account` anchor that goes nowhere."""
+    body = api_client.get(reverse('software_list')).content.decode()
+
+    assert 'request an account' not in body
+    assert '#account' not in body
+
+
+def test_should_link_the_docs_site_when_requested_anonymously(api_client: Client) -> None:
+    body = api_client.get(reverse('software_list')).content.decode()
+
+    assert 'https://docs.ilifu.ac.za' in body
+    assert '#docs' not in body
+
+
+@override_settings(DOCS_URL='https://docs.example.org/software')
+def test_should_follow_the_configured_docs_url_when_one_is_set(api_client: Client) -> None:
+    body = api_client.get(reverse('software_list')).content.decode()
+
+    assert 'https://docs.example.org/software' in body
 
 
 # --------------------------------------------------------------------------

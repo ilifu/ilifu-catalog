@@ -125,12 +125,12 @@ from ilifu_catalog.software.models import (
 # never disagree about how many packages are indexed or how a username
 # abbreviates.
 from ilifu_catalog.software.views_catalog import (
-    DOCS_URL,
     _index_stats,
     _initials,
     index_counts,
     is_htmx,
 )
+from ilifu_catalog.support import docs_url
 from ilifu_catalog.theming import theme_for_request
 
 #: URL name of this screen. Every redirect out of a POST resolves it rather
@@ -1077,7 +1077,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'catalogue', 'url': reverse('software_list')},
-            {'label': 'docs', 'url': DOCS_URL},
+            {'label': 'docs', 'url': docs_url()},
         ],
         'header_user': {
             'initials': _initials(display_name),

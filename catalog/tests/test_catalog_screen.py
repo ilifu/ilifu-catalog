@@ -1106,6 +1106,14 @@ def test_should_define_an_on_code_colour_for_every_theme_in_the_token_sheet() ->
     assert tokens.count('--on-code:') == len(VALID_THEMES)
 
 
+def test_should_link_the_docs_site_in_the_header_when_signed_in(client: Client) -> None:
+    """The docs link is `DOCS_URL` (settings-configurable), not a dead anchor."""
+    body = client.get('/').content.decode()
+
+    assert 'https://docs.ilifu.ac.za' in body
+    assert '#docs' not in body
+
+
 def test_should_render_the_header_stats_from_the_index_when_the_screen_loads(
     client: Client,
 ) -> None:

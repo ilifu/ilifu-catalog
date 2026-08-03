@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     ingest_redis_url: str = 'redis://redis:6379/2'
     site_address: str = ':80'
     support_email: str = 'support@ilifu.ac.za'
+    # Target of every screen's header `docs` link (`support.docs_url` is the
+    # accessor). A plain string, not an AnyHttpUrl: an operator pointing it at
+    # an internal wiki path or a file:// mirror is configuration, not an error.
+    docs_url: str = 'https://docs.ilifu.ac.za'
     # The SMTP relay for the one email this application sends: the
     # software-request notification to SUPPORT_EMAIL (`requests_app.tasks`).
     # Port/TLS defaults match smtp-relay.gmail.com's 587+STARTTLS mode, so a
@@ -301,6 +305,7 @@ def django_settings_from(settings: Settings) -> dict[str, Any]:
         'DEBUG': settings.django_debug,
         'ALLOWED_HOSTS': settings.allowed_hosts,
         'SUPPORT_EMAIL': settings.support_email,
+        'DOCS_URL': settings.docs_url,
         'EMAIL_HOST': settings.email_host,
         'EMAIL_PORT': settings.email_port,
         'EMAIL_USE_TLS': settings.email_use_tls,
