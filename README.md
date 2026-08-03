@@ -235,6 +235,7 @@ boot rather than quietly running on a placeholder.
 | `DATA_UPLOAD_MAX_MEMORY_SIZE` | largest request body Django will read. Django's 2.5 MB default is far below one ingest batch — see `.env.example` | no |
 | `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod | yes |
 | `SUPPORT_EMAIL` | shown to users, and the **sole recipient** of the software-request notification email | no |
+| `DOCS_URL` | target of every screen's header `docs` link; the anonymous page's cached HTML picks up a change at the nightly regeneration | no |
 | `EMAIL_HOST` | SMTP relay for the request notification | **yes** |
 | `EMAIL_PORT` / `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | relay port and encryption mode; defaults are 587 + STARTTLS | no |
 | `EMAIL_HOST_USER` / `_PASSWORD` | relay credentials; empty for a relay in IP-allowlist mode | no |
@@ -320,24 +321,22 @@ rather than overlooked.
 3. **`rescan all` records an intention, not an action.** The collector runs on a cluster
    node and pushes; there is no server-to-collector channel. The screen says so plainly.
    Closing it needs a poll endpoint or a queue the collector subscribes to.
-4. **`docs` and `request an account` are dead anchors** on all four screens, pending a real
-   documentation URL and an account-request flow.
-5. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
+4. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
    duration, failed jobs, job count, and live watcher liveness. Each is shown as
    `not measured` or replaced with something real rather than estimated. Closing them means
    the collector reporting durations and outcomes, so both sides of `contracts/` move.
-6. **Container roots are not scanned for libraries.** A module scan reads the R and Python
+5. **Container roots are not scanned for libraries.** A module scan reads the R and Python
    libraries installed in its prefix; the RStudio and python-ml *containers* report none,
    because reading them means listing paths inside the image. Their wrapper modulefiles
    point `PATH` at a directory of shell scripts, so the derived prefix is correctly not an
    install prefix and the scan finds nothing rather than erroring. Closing it is
    `libraries.py`'s logic again, expressed through `ContainerRuntime`.
-7. **A library never counts as "already installed" on the request form.** `check_name_exists`
+6. **A library never counts as "already installed" on the request form.** `check_name_exists`
    matches packages and binaries only, so requesting `pandas` is not told it is vendored
    inside one Python install. That is sometimes exactly the useful answer and sometimes a
    way to suppress a legitimate request for a standalone module; it needs an ops decision,
    not a code change.
-8. **Three collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
+7. **Three collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
    `apptainer exec` has no timeout, concurrent applies for one root are unserialised, and the
    container digest-skip never engages. (The fourth, an unreadable directory aborting a whole
    scan, is closed: `walking.py` is shared by `libraries.py`, `modules.py` and
@@ -349,7 +348,7 @@ rather than overlooked.
    `api.complete_snapshot_view`), so a collector retrying a dropped response can put two
    applies for one root in the queue seconds apart. Both are correct in isolation and the
    second is a no-op, but they are still unserialised against each other.
-9. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+8. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next

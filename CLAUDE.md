@@ -209,7 +209,7 @@ which is the difference between reading the code and arguing with it.
 - **The watcher runs on the cluster, not the server.** The handoff imagined a server-side
   watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on a
   cluster node instead, debouncing and pushing. This is why "rescan all" in the admin screen
-  records an intention rather than triggering anything (README gap 4).
+  records an intention rather than triggering anything (README gap 3).
 - **Settings are a pydantic-settings model** (`settings/base.py::Settings`), not scattered
   `os.environ` reads. Adding a config variable means adding a typed field there.
 
