@@ -119,3 +119,15 @@ class SoftwareRequest(models.Model):
 
     def __str__(self) -> str:
         return f'{self.name} {self.version} ({self.status})'
+
+    @property
+    def source_is_web_url(self) -> bool:
+        """Whether `source_url` is safe to render as a hyperlink.
+
+        `source_url` is deliberately a plain CharField, not a URLField —
+        the form invites `docker://…` and prose like "conda package" — so
+        it is requester-controlled text. The notification email's HTML
+        part only turns it into an anchor when it names a scheme a mail
+        client should follow.
+        """
+        return self.source_url.lower().startswith(('http://', 'https://'))

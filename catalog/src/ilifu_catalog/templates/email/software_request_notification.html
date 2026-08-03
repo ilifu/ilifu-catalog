@@ -28,7 +28,11 @@ tokens.css, and support reads this on a white-background client.
           <tr>
             <td style="padding: 3px 16px 3px 0; color: #626f7d; white-space: nowrap; vertical-align: top;">source</td>
             <td style="padding: 3px 0;">
-              <a href="{{ software_request.source_url }}" style="color: #0079ad;">{{ software_request.source_url }}</a>
+              {% if software_request.source_is_web_url %}
+                <a href="{{ software_request.source_url }}" style="color: #0079ad;">{{ software_request.source_url }}</a>
+              {% else %}
+                <span style="color: #1f2d38; font-family: 'JetBrains Mono', 'Courier New', monospace;">{{ software_request.source_url }}</span>
+              {% endif %}
             </td>
           </tr>
           <tr>

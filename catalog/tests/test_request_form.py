@@ -387,6 +387,30 @@ def test_should_escape_markup_in_the_html_part_when_the_justification_contains_h
     assert '&lt;b&gt;need &amp; want&lt;/b&gt;' in html_body
 
 
+def test_should_linkify_the_source_in_the_html_part_when_it_is_a_web_url(
+    client: Client,
+) -> None:
+    client.post(REQUEST_URL, _valid_payload())
+
+    html_body = mail.outbox[0].alternatives[0][0]
+    assert 'href="https://github.com/example/bwa-meth"' in html_body
+
+
+def test_should_not_linkify_the_source_in_the_html_part_when_it_is_not_a_web_url(
+    client: Client,
+) -> None:
+    """`source_url` is deliberately a plain CharField — the form invites
+    `docker://…` and prose like "conda package" — so it is requester-
+    controlled text, not a checked URL. Turning an arbitrary scheme into
+    an anchor in the one inbox most worth phishing is the only thing the
+    HTML part must not do with it."""
+    client.post(REQUEST_URL, _valid_payload(source_url='docker://quay.io/biocontainers/bwa-meth'))
+
+    html_body = mail.outbox[0].alternatives[0][0]
+    assert 'docker://quay.io/biocontainers/bwa-meth' in html_body
+    assert '<a ' not in html_body
+
+
 def test_should_not_promise_the_requester_an_email(client: Client, user: User) -> None:
     """The app has never been able to email a user, and now never will be.
 
