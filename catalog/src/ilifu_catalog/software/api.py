@@ -196,5 +196,15 @@ def complete_snapshot_view(
     return SnapshotAccepted(snapshot_id=snapshot_id)
 
 
-api = NinjaAPI(urls_namespace='ingest', title='ilifu Software Catalog ingest API')
+# `/api/docs` and `/api/openapi.json` are disabled outright, in every
+# environment. They exposed the ingest contract's endpoint paths and payload
+# schemas to anonymous callers; the collector — this API's only client —
+# reads `contracts/`, not a schema browser, so the surface was pure
+# disclosure. This closed what the README's "Open" list used to rank first.
+api = NinjaAPI(
+    urls_namespace='ingest',
+    title='ilifu Software Catalog ingest API',
+    docs_url=None,
+    openapi_url=None,
+)
 api.add_router('/ingest', router)
