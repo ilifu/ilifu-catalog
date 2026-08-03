@@ -109,10 +109,9 @@ request form, admin).
 
 This is a **working implementation, not a finished product.** The known gaps, ranked, are
 listed under "Open" in the README — read that list before concluding something is missing by
-accident. The first is that **`/api/docs` and `/api/openapi.json` are anonymous in
-production**: the ingest endpoints themselves are bearer-gated and no catalogue data leaks,
-so it is schema disclosure rather than access, but it is left as a deliberate call because
-closing it changes the production API surface.
+accident. (`/api/docs` and `/api/openapi.json`, which used to top that list as anonymous
+schema disclosure, are now disabled outright in every environment — the collector reads
+`contracts/`, not a schema browser, so nothing needed them.)
 
 The end-to-end loop (sign in, register a scan root, issue a collector token, ingest a
 snapshot) is written out under "First run" in the README. It is not discoverable from the
@@ -209,7 +208,8 @@ which is the difference between reading the code and arguing with it.
 - **The watcher runs on the cluster, not the server.** The handoff imagined a server-side
   watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on a
   cluster node instead, debouncing and pushing. This is why "rescan all" in the admin screen
-  records an intention rather than triggering anything (README gap 3).
+  records an intention rather than triggering anything (the README "Open"
+  list's rescan-all item).
 - **Settings are a pydantic-settings model** (`settings/base.py::Settings`), not scattered
   `os.environ` reads. Adding a config variable means adding a typed field there.
 
@@ -324,10 +324,14 @@ and knows nothing about the database; the server owns every interpretation step.
 | Categorise | `software/categories.py` | keyword/regex rule table → domain, `Uncategorised` otherwise. Never inferred. |
 | Watch | `collector/cli.py::watch` | debounced watchdog **on the cluster node**, re-running the same scan. |
 
-Two things the pipeline does *not* do, both deliberate and recorded in the README's "Open":
-the container **digest-skip never engages** (nothing persists a prior scan between runs, so
-`previous_versions` is never passed), and nothing serialises two concurrent applies for one
-root.
+Three robustness properties, each once a recorded gap: every `apptainer exec` is bounded by
+`--exec-timeout` / `ILIFU_COLLECTOR_EXEC_TIMEOUT` (60s default — a hung image costs its own
+listing, not the watcher's life); the container **digest-skip engages** via
+`collector/snapshot_cache.py`, which persists the last *accepted* upload per `(root, kind)`
+in a local JSON file (`--cache-dir` / `ILIFU_COLLECTOR_CACHE_DIR`, XDG default — a lost or
+corrupt cache is one full rescan, never a failed one); and applies for one root serialise on
+a `select_for_update` of the `ScanRoot` row, so a redelivered `/complete`'s duplicate apply
+blocks and then no-ops.
 
 **A module scan needs lmod, and will not start without it.** The collector used to parse
 `*.lua` as text and could not: lmod's language is a real language, and 173 of the 187
