@@ -50,6 +50,7 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 
 from ilifu_catalog.software.models import UNCATEGORISED_DOMAIN_SLUG, Domain
+from ilifu_catalog.support import docs_url
 from ilifu_catalog.theming import DEFAULT_THEME, THEME_COOKIE_NAME, VALID_THEMES, resolve_theme
 
 #: Prefix for the per-theme Redis cache key `tasks_public.py` writes and this
@@ -64,15 +65,11 @@ PUBLIC_LIST_CACHE_KEY_PREFIX = 'ilifu_catalog.software.public_list.html'
 #: it only has to outlast the gap between one nightly run and the next.
 PUBLIC_LIST_CACHE_TIMEOUT_SECONDS = 25 * 60 * 60
 
-# NOTE: `docs` and `request an account` have no real destination yet — there
-# is no docs site and no self-service account-request flow in this
-# milestone (the handoff README doesn't specify one either; the hi-fi design
-# itself uses placeholder `#docs`/`#account` anchors). Placeholders here for
-# the same reason. Replace with real URLs once those exist.
-_HEADER_NAV_LINKS: tuple[dict[str, str], ...] = (
-    {'label': 'docs', 'url': '#docs'},
-    {'label': 'request an account', 'url': '#account'},
-)
+# NOTE: the hi-fi design's header also shows `request an account`, dropped
+# deliberately: there is no self-service account-request flow, and a link
+# whose destination is a `#account` anchor that goes nowhere reads as a
+# broken product, not a placeholder. Reinstate it only when a real flow
+# exists to point at.
 
 
 class DomainGroup(TypedDict):
@@ -117,7 +114,7 @@ def render_public_list_html(*, theme: str = DEFAULT_THEME) -> str:
     """
     context = {
         'theme': theme if theme in VALID_THEMES else DEFAULT_THEME,
-        'header_nav_links': _HEADER_NAV_LINKS,
+        'header_nav_links': ({'label': 'docs', 'url': docs_url()},),
         'header_action': {
             'label': 'Sign in with ilifu',
             'url': reverse('oidc_authentication_init'),

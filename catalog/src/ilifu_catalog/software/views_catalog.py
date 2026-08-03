@@ -100,7 +100,7 @@ from ilifu_catalog.software.models import (
     Version,
     version_sort_key,
 )
-from ilifu_catalog.support import support_email
+from ilifu_catalog.support import docs_url, support_email
 from ilifu_catalog.theming import theme_for_request
 
 #: URL name of the shared root route, mounted by the M2 public list
@@ -118,10 +118,6 @@ CATEGORISE_ROUTE: Final[str] = 'catalog_categorise'
 #: This was a literal path with a TODO while that route was
 #: unmounted; it exists now, so the path is resolved rather than repeated.
 REQUEST_FORM_ROUTE: Final[str] = 'software_request'
-
-# TODO: the ilifu documentation site's real URL is not recorded anywhere in
-# the handoff (the prototype links `#docs`). Point this at it once known.
-DOCS_URL: Final[str] = '#docs'
 
 #: The tabs of the detail pane, in the design's order. `man` is the default:
 #: selecting a package resets to it.
@@ -570,7 +566,7 @@ def _header_context(request: HttpRequest) -> dict[str, object]:
         'header_stats': _index_stats(),
         'header_nav_links': [
             {'label': 'request software', 'url': reverse(REQUEST_FORM_ROUTE)},
-            {'label': 'docs', 'url': DOCS_URL},
+            {'label': 'docs', 'url': docs_url()},
             {'label': 'support', 'url': f'mailto:{support_email()}'},
         ],
         'header_user': {

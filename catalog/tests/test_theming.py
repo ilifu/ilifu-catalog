@@ -20,19 +20,84 @@ from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
 from ilifu_catalog.theming import (
     DEFAULT_THEME,
     THEME_COOKIE_NAME,
+    THEME_LABELS,
+    THEME_ORDER,
     VALID_THEMES,
     resolve_theme,
     theme_for_request,
 )
 
 
-def test_should_expose_the_three_shipped_themes_as_valid() -> None:
-    assert frozenset({'dark', 'idia', 'amber'}) == VALID_THEMES
+def test_should_expose_every_shipped_theme_as_valid() -> None:
+    assert (
+        frozenset(
+            {
+                'dark',
+                'idia',
+                'amber',
+                'dracula',
+                'tokyo-night',
+                'one-dark-pro',
+                'github-dark',
+                'github-light',
+                'synthwave-84',
+                'monokai',
+                'catppuccin',
+                'atom-one-light',
+                'ayu-light',
+            }
+        )
+        == VALID_THEMES
+    )
 
 
-def test_should_default_to_the_terminal_theme() -> None:
-    assert DEFAULT_THEME == 'dark'
+def test_should_default_to_the_idia_theme() -> None:
+    assert DEFAULT_THEME == 'idia'
     assert DEFAULT_THEME in VALID_THEMES
+
+
+def test_should_keep_the_model_choices_equal_to_the_valid_themes() -> None:
+    """`accounts.Theme` documents itself as matching `VALID_THEMES` exactly.
+
+    Nothing else holds it to that: the write path is
+    `profile.save(update_fields=['theme'])`, which never runs model
+    validation, so a drifted choices list stays invisible until someone
+    opens the Django admin.
+    """
+    from ilifu_catalog.accounts.models import Theme
+
+    assert set(Theme.values) == VALID_THEMES
+
+
+def test_should_leave_data_theme_empty_when_a_view_forgets_to_pass_a_theme() -> None:
+    """`base.html` must not carry its own copy of the default theme.
+
+    An empty `data-theme` matches no `[data-theme=…]` block, so the CSS
+    `:root` default — the one copy `tokens.css` keeps aligned with
+    `DEFAULT_THEME` — applies. A literal fallback in the template was a
+    third copy of the default, drifting silently on the next change.
+    """
+    from django.template.loader import render_to_string
+
+    html = render_to_string('base.html', {})
+
+    assert 'data-theme=""' in html
+
+
+def test_should_label_and_order_exactly_the_valid_themes() -> None:
+    """`THEME_LABELS`' docstring promises this test; `THEME_ORDER` gets the
+    same guard because a stray entry there renders a menu item whose theme
+    has no CSS block — a click that silently changes nothing."""
+    assert set(THEME_LABELS) == VALID_THEMES
+    assert set(THEME_ORDER) == VALID_THEMES
+    assert len(THEME_ORDER) == len(VALID_THEMES)
+
+
+def test_should_fall_through_to_the_default_when_the_stored_preference_is_unset() -> None:
+    # A profile row that never saw the theme menu stores '' — "no explicit
+    # choice" — and must track DEFAULT_THEME rather than pin the default
+    # that happened to reign when the row was created.
+    assert resolve_theme('', None) == DEFAULT_THEME
 
 
 def test_should_name_the_theme_cookie() -> None:
@@ -80,6 +145,12 @@ _AA_NORMAL_TEXT = 4.5
 #: exists at all — see the comment at the top of tokens.css.
 _ON_CODE_TOKENS = ('--on-code', '--on-code-accent', '--on-code-warn', '--on-code-dim')
 
+#: The two body-text tokens the stylesheets draw small meta text with, and
+#: every surface they are drawn on: `--dim` alone appears 66 times across
+#: the screens' stylesheets, at 10–11.5px, on all three surfaces.
+_META_TEXT_TOKENS = ('--dim', '--fg2')
+_SURFACE_TOKENS = ('--bg', '--panel', '--panel2')
+
 
 def _theme_tokens() -> dict[str, dict[str, str]]:
     """`{theme: {token: '#rrggbb'}}`, parsed out of the shipped tokens.css."""
@@ -87,7 +158,7 @@ def _theme_tokens() -> dict[str, dict[str, str]]:
     assert located is not None
     stylesheet = Path(located).read_text()
 
-    blocks = re.findall(r"\[data-theme='(\w+)'\]\s*\{([^}]*)\}", stylesheet)
+    blocks = re.findall(r"\[data-theme='([\w-]+)'\]\s*\{([^}]*)\}", stylesheet)
     return {
         theme: dict(re.findall(r'(--[\w-]+):\s*(#[0-9a-f]{6});', body)) for theme, body in blocks
     }
@@ -111,6 +182,46 @@ def test_should_define_every_shipped_theme_as_its_own_token_block() -> None:
     assert set(_theme_tokens()) == VALID_THEMES
 
 
+def test_should_constrain_the_root_default_so_an_explicit_theme_always_wins() -> None:
+    """The default block must not use a bare `:root` selector.
+
+    Bare `:root` ties with every `[data-theme=…]` block on specificity
+    (0,1,0), so source order decides — and any theme block written *above*
+    the default block silently loses to it. That is exactly how `dark`
+    rendered idia after the default moved: `dark` was the one block sitting
+    before `:root`. Constraining the default to a missing or empty
+    `data-theme` makes block order irrelevant.
+    """
+    located = finders.find('css/tokens.css')
+    assert located is not None
+    stylesheet = Path(located).read_text()
+
+    root_selectors = [
+        line.strip() for line in stylesheet.splitlines() if line.strip().startswith(':root')
+    ]
+    assert root_selectors, 'the default block must still anchor on :root'
+    for selector in root_selectors:
+        assert selector.startswith((':root:not([data-theme])', ":root[data-theme='']")), (
+            f'unconstrained :root selector: {selector!r}'
+        )
+
+
+@pytest.mark.parametrize('theme', sorted(VALID_THEMES))
+def test_should_define_the_full_token_set_when_a_theme_ships_a_block(theme: str) -> None:
+    """Every block defines exactly the twenty tokens the default block does.
+
+    A token missing from a block is not an error anywhere else: it falls
+    through to `:root`, which carries the *light* `idia` values — so a
+    dark theme that omits, say, `--panel` paints near-white into a dark
+    UI. Before `idia` became the default the fallthrough was dark-on-dark
+    and usually invisible, which is why nothing else catches this.
+    """
+    tokens = _theme_tokens()
+    assert len(tokens[DEFAULT_THEME]) == 20
+
+    assert set(tokens[theme]) == set(tokens[DEFAULT_THEME])
+
+
 @pytest.mark.parametrize('theme', sorted(VALID_THEMES))
 @pytest.mark.parametrize('token', _ON_CODE_TOKENS)
 def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text(
@@ -119,7 +230,7 @@ def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text
     """Every `--on-code*` token must be legible on that theme's `--code`.
 
     The plain `--dim`/`--fg2`/`--accent`/`--warn` do not: in `idia` they
-    measure 2.90:1, 1.51:1, 2.60:1 and 2.14:1 against `--code`, which is why
+    measure 2.45:1, 1.51:1, 2.60:1 and 2.14:1 against `--code`, which is why
     nothing on a code surface is allowed to use them.
     """
     tokens = _theme_tokens()[theme]
@@ -127,6 +238,27 @@ def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text
     ratio = _contrast(tokens[token], tokens['--code'])
 
     assert ratio >= _AA_NORMAL_TEXT, f'{theme} {token} is {ratio:.2f}:1 on --code'
+
+
+@pytest.mark.parametrize('theme', sorted(VALID_THEMES))
+@pytest.mark.parametrize('token', _META_TEXT_TOKENS)
+@pytest.mark.parametrize('surface', _SURFACE_TOKENS)
+def test_should_pass_aa_contrast_on_every_surface_when_a_theme_draws_meta_text(
+    theme: str, token: str, surface: str
+) -> None:
+    """`--dim` and `--fg2` must be legible on every surface they sit on.
+
+    Editor palettes tune their comment colour for large code text, not for
+    10px meta text — reused verbatim as `--dim`, six of the ten measured
+    2.3–3.6:1, and even the original `idia`/`amber` values sat just under
+    the line on `--panel`. Guarded against all three surfaces because the
+    screens really do draw both tokens on all three.
+    """
+    tokens = _theme_tokens()[theme]
+
+    ratio = _contrast(tokens[token], tokens[surface])
+
+    assert ratio >= _AA_NORMAL_TEXT, f'{theme} {token} is {ratio:.2f}:1 on {surface}'
 
 
 # --------------------------------------------------------------------------

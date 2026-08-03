@@ -34,7 +34,39 @@ class TestApptainerRuntime:
             capture_output=True,
             text=True,
             check=False,
+            timeout=60.0,
         )
+
+    def test_should_pass_a_custom_timeout_when_one_is_configured(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        completed_process = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='')
+        run_mock = Mock(return_value=completed_process)
+        monkeypatch.setattr(subprocess, 'run', run_mock)
+
+        ApptainerRuntime(timeout_seconds=7.5).exec_capture(Path('/images/blast.sif'), ('true',))
+
+        assert run_mock.call_args.kwargs['timeout'] == 7.5
+
+    def test_should_raise_container_execution_error_when_the_command_times_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hung image must cost one command's budget, not the watcher's life.
+
+        `TimeoutExpired` is translated into the same `ContainerExecutionError`
+        every caller in `containers.py` already logs and skips on, so a
+        pathological image loses its own listing and the scan carries on.
+        """
+        monkeypatch.setattr(
+            subprocess,
+            'run',
+            Mock(side_effect=subprocess.TimeoutExpired(cmd=['apptainer'], timeout=60.0)),
+        )
+
+        runtime = ApptainerRuntime()
+
+        with pytest.raises(ContainerExecutionError, match='timed out after 60'):
+            runtime.exec_capture(Path('/images/blast.sif'), ('sh', '-c', 'echo $PATH'))
 
     def test_should_raise_container_execution_error_when_the_command_exits_nonzero(
         self, monkeypatch: pytest.MonkeyPatch

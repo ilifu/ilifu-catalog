@@ -127,8 +127,10 @@ changed yet. Watch the worker, or reload the screen a moment later.
 
 To try the pipeline without a cluster, point `--root` at a directory laid out the way the
 collector expects: `<root>/<name>/<version>.lua` for modules, `<root>/<name>/<version>.sif`
-for containers. A module root still needs lmod installed, since lmod is what reads it —
-whatever the modulefiles say, `module show` is the thing that resolves them.
+for containers — though container discovery is recursive, so a `.sif` at any depth is
+found, named after its parent directory (version = filename stem). A module root still
+needs lmod installed, since lmod is what reads it — whatever the modulefiles say,
+`module show` is the thing that resolves them.
 
 > **Restart the Celery containers after editing anything they run.** All three app services
 > bind-mount your working tree, so no rebuild is needed — but Celery has no autoreloader, so
@@ -233,6 +235,7 @@ boot rather than quietly running on a placeholder.
 | `DATA_UPLOAD_MAX_MEMORY_SIZE` | largest request body Django will read. Django's 2.5 MB default is far below one ingest batch — see `.env.example` | no |
 | `SITE_ADDRESS` | Caddy site address; `:80` in dev, real hostname in prod | yes |
 | `SUPPORT_EMAIL` | shown to users, and the **sole recipient** of the software-request notification email | no |
+| `DOCS_URL` | target of every screen's header `docs` link; the anonymous page's cached HTML picks up a change at the nightly regeneration | no |
 | `EMAIL_HOST` | SMTP relay for the request notification | **yes** |
 | `EMAIL_PORT` / `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | relay port and encryption mode; defaults are 587 + STARTTLS | no |
 | `EMAIL_HOST_USER` / `_PASSWORD` | relay credentials; empty for a relay in IP-allowlist mode | no |
@@ -305,48 +308,40 @@ the top of `.github/workflows/ci.yml` for why.
 Known gaps, ranked by what to fix first. Each was found by review and deliberately left
 rather than overlooked.
 
-1. **`/api/docs` and `/api/openapi.json` are anonymous in production.** They expose the
-   ingest contract's endpoint paths and payload schemas. No catalogue data leaks and the
-   endpoints themselves are bearer-token gated, so this is disclosure rather than access.
-   Fix is `docs_url=None` when `DEBUG` is off — left as a deliberate call because it changes
-   the production API surface.
-2. **The public list renders duplicate chips for same-named packages.** `Package.name` is
+1. **The public list renders duplicate chips for same-named packages.** `Package.name` is
    not unique (only `slug` is), so `blast` as a container and `blast` as a module are two
    indistinguishable chips. The catalog screen disambiguates with its `mod`/`sif` tag; the
    public page deliberately has none. Needs a product decision first — on a names-only page,
    is that one thing the cluster has, or two?
-3. **`rescan all` records an intention, not an action.** The collector runs on a cluster
+2. **`rescan all` records an intention, not an action.** The collector runs on a cluster
    node and pushes; there is no server-to-collector channel. The screen says so plainly.
    Closing it needs a poll endpoint or a queue the collector subscribes to.
-4. **`docs` and `request an account` are dead anchors** on all four screens, pending a real
-   documentation URL and an account-request flow.
-5. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
+3. **Four admin numbers are unmeasurable** under the current snapshot contract: rescan
    duration, failed jobs, job count, and live watcher liveness. Each is shown as
    `not measured` or replaced with something real rather than estimated. Closing them means
    the collector reporting durations and outcomes, so both sides of `contracts/` move.
-6. **Container roots are not scanned for libraries.** A module scan reads the R and Python
+4. **Container roots are not scanned for libraries.** A module scan reads the R and Python
    libraries installed in its prefix; the RStudio and python-ml *containers* report none,
    because reading them means listing paths inside the image. Their wrapper modulefiles
    point `PATH` at a directory of shell scripts, so the derived prefix is correctly not an
    install prefix and the scan finds nothing rather than erroring. Closing it is
    `libraries.py`'s logic again, expressed through `ContainerRuntime`.
-7. **A library never counts as "already installed" on the request form.** `check_name_exists`
+5. **A library never counts as "already installed" on the request form.** `check_name_exists`
    matches packages and binaries only, so requesting `pandas` is not told it is vendored
    inside one Python install. That is sometimes exactly the useful answer and sometimes a
    way to suppress a legitimate request for a standalone module; it needs an ops decision,
    not a code change.
-8. **Three collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
-   `apptainer exec` has no timeout, concurrent applies for one root are unserialised, and the
-   container digest-skip never engages. (The fourth, an unreadable directory aborting a whole
-   scan, is closed: `walking.py` is shared by `libraries.py` and `modules.py`, so both now log
-   and continue. What is still missing is a *count* — the admin screen has nowhere to say "47
-   directories were unreadable", so a permissions problem narrows the catalogue more quietly
-   than it should.) The concurrency one is now slightly more reachable than it was:
-   `/complete` enqueues an apply on every call rather than only the first (see the NOTE on
-   `api.complete_snapshot_view`), so a collector retrying a dropped response can put two
-   applies for one root in the queue seconds apart. Both are correct in isolation and the
-   second is a no-op, but they are still unserialised against each other.
-9. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+6. **Unreadable directories are skipped without a count.** A directory the collector cannot
+   read costs only its own subtree — `walking.py` is shared by `libraries.py`, `modules.py`
+   and `containers.py`, so all three log and continue — but the admin screen has nowhere to
+   say "47 directories were unreadable", so a permissions problem narrows the catalogue more
+   quietly than it should. (This item used to list three robustness `# TODO:`s as well — no
+   `apptainer exec` timeout, unserialised applies for one root, a digest-skip that never
+   engaged. All three are closed: each exec is bounded by `--exec-timeout` (60s default),
+   applies serialise on the `ScanRoot` row lock so a `/complete` retry's duplicate apply
+   blocks and then no-ops, and the collector caches its last uploaded scan per root to feed
+   the digest-skip.)
+7. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next

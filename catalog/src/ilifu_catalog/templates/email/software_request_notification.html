@@ -1,0 +1,55 @@
+{% comment %}
+The support notification's HTML part. Email-client CSS support is a museum:
+layout is a table, every style is inline, and nothing loads from anywhere —
+no fonts, no images, no stylesheet links (the app reaches no external
+origin, and this mail must not either). The plain-text part
+(software_request_notification.txt) is the canonical copy; this renders the
+same facts, nothing more — and, like everywhere else in the app, no email
+address appears anywhere in the body.
+
+Colours are the idia palette's hexes, hardcoded: an email cannot read
+tokens.css, and support reads this on a white-background client.
+{% endcomment %}
+<div style="margin: 0; padding: 24px; background-color: #f4f6f8; font-family: Arial, sans-serif; color: #1f2d38;">
+  <table role="presentation" cellpadding="0" cellspacing="0" style="max-width: 560px; margin: 0 auto; width: 100%; background-color: #ffffff; border: 1px solid #dde3e8; border-radius: 4px;">
+    <tr>
+      <td style="padding: 20px 24px; border-bottom: 1px solid #dde3e8;">
+        <p style="margin: 0; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 12px; letter-spacing: 1px; color: #626f7d;">[ilifu software] request</p>
+        <p style="margin: 8px 0 0; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 17px; font-weight: 700; color: #00355e;">{{ software_request.name }} {{ software_request.version }}</p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 18px 24px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" style="width: 100%; font-size: 13px; line-height: 1.5;">
+          <tr>
+            <td style="padding: 3px 16px 3px 0; color: #626f7d; white-space: nowrap; vertical-align: top;">requester</td>
+            <td style="padding: 3px 0; color: #1f2d38; font-family: 'JetBrains Mono', 'Courier New', monospace;">{{ username }}</td>
+          </tr>
+          <tr>
+            <td style="padding: 3px 16px 3px 0; color: #626f7d; white-space: nowrap; vertical-align: top;">source</td>
+            <td style="padding: 3px 0;">
+              {% if software_request.source_is_web_url %}
+                <a href="{{ software_request.source_url }}" style="color: #0079ad;">{{ software_request.source_url }}</a>
+              {% else %}
+                <span style="color: #1f2d38; font-family: 'JetBrains Mono', 'Courier New', monospace;">{{ software_request.source_url }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 3px 16px 3px 0; color: #626f7d; white-space: nowrap; vertical-align: top;">licence</td>
+            <td style="padding: 3px 0; color: #1f2d38;">{{ software_request.get_licence_display }}</td>
+          </tr>
+          <tr>
+            <td style="padding: 3px 16px 3px 0; color: #626f7d; white-space: nowrap; vertical-align: top;">delivery</td>
+            <td style="padding: 3px 0; color: #1f2d38;">{{ software_request.get_delivery_pref_display }}</td>
+          </tr>
+        </table>
+        <p style="margin: 16px 0 6px; font-size: 12px; letter-spacing: 1px; color: #626f7d;">justification</p>
+        <div style="padding: 10px 14px; border-left: 3px solid #0079ad; background-color: #eef2f5; font-size: 13px; line-height: 1.5; color: #1f2d38;">{{ software_request.justification|linebreaksbr }}</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 14px 24px; border-top: 1px solid #dde3e8; font-size: 12px; line-height: 1.5; color: #3c5063;">To contact the requester, look up the Keycloak user '{{ username }}' — the catalogue stores no email addresses.</td>
+    </tr>
+  </table>
+</div>

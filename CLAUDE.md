@@ -109,10 +109,9 @@ request form, admin).
 
 This is a **working implementation, not a finished product.** The known gaps, ranked, are
 listed under "Open" in the README — read that list before concluding something is missing by
-accident. The first is that **`/api/docs` and `/api/openapi.json` are anonymous in
-production**: the ingest endpoints themselves are bearer-gated and no catalogue data leaks,
-so it is schema disclosure rather than access, but it is left as a deliberate call because
-closing it changes the production API surface.
+accident. (`/api/docs` and `/api/openapi.json`, which used to top that list as anonymous
+schema disclosure, are now disabled outright in every environment — the collector reads
+`contracts/`, not a schema browser, so nothing needed them.)
 
 The end-to-end loop (sign in, register a scan root, issue a collector token, ingest a
 snapshot) is written out under "First run" in the README. It is not discoverable from the
@@ -209,7 +208,8 @@ which is the difference between reading the code and arguing with it.
 - **The watcher runs on the cluster, not the server.** The handoff imagined a server-side
   watchdog; a container cannot see cluster storage, so it is `ilifu-collector watch` on a
   cluster node instead, debouncing and pushing. This is why "rescan all" in the admin screen
-  records an intention rather than triggering anything (README gap 4).
+  records an intention rather than triggering anything (the README "Open"
+  list's rescan-all item).
 - **Settings are a pydantic-settings model** (`settings/base.py::Settings`), not scattered
   `os.environ` reads. Adding a config variable means adding a typed field there.
 
@@ -276,11 +276,22 @@ which is the difference between reading the code and arguing with it.
 ## Design tokens
 
 CSS custom properties on `:root`; themes override them wholesale. Full table in the handoff
-README. Three themes ship — the default is keyed `dark` in `THEMES` (the README calls it
-"terminal"), plus `idia` (light) and `amber`.
+README. Thirteen themes ship (the handoff specified three — a deviation, like the fifth
+tab): the handoff's `dark` (the README calls it "terminal"), `idia` — now the **default**,
+which also means `:root` carries *light* values, so a token omitted from a dark theme's
+block paints light into it (a test guards block completeness) — and `amber`, plus ten
+editor palettes in `tokens.css`, all from MIT-licensed themes except classic Monokai
+(the free 2006 scheme — deliberately not the proprietary "Monokai Pro" product).
+`theming.VALID_THEMES` is the canonical set; tests pin `accounts.Theme`, `THEME_LABELS`
+and `THEME_ORDER` to it. A stored preference of `''` means "never chose" and tracks
+`DEFAULT_THEME`.
 
 Keep `--code` (terminal/code surface), `--field` (input surface) and `--on-accent` (text on
-accent fills) **distinct** — collapsing them breaks contrast in the light theme.
+accent fills) **distinct** — collapsing them breaks contrast in the light theme. `--dim`
+and `--fg2` must clear WCAG AA (4.5:1) on `--bg`, `--panel` *and* `--panel2` in every
+theme — editor palettes' comment colours are tuned for large code text and mostly fail as
+10px meta text, so several are tints/shades of the published value; a parametrised test
+enforces this, so do not "correct" them back to the palette's originals.
 
 The `idia` theme derives from `https://gateway.idia.ac.za/static/idia.css`. Its accent is
 deliberately darkened to `#0079ad` so text and icons on white pass WCAG AA; brand
@@ -305,7 +316,7 @@ and knows nothing about the database; the server owns every interpretation step.
 | Enumerate | `collector/lmod.py` | `spider -o spider-json <root>` for the module list, `module show <name>/<ver>` for each one's resolved directives. **lmod is a hard requirement** — see below. |
 | Modules | `collector/modules.py` | read every `prepend_path`/`setenv` out of lmod's output, walk the PATH dirs for executables and the MANPATH dirs for `man*/**`. The install prefix is derived from the PATH entry ending in `bin`. |
 | Libraries | `collector/libraries.py` | walk the derived prefix for `lib/R/library/*/DESCRIPTION` and `lib/python*/site-packages/*.dist-info/METADATA`. Filesystem only — nothing runs `Rscript` or `pip`. Module roots only; containers are not scanned for these yet. |
-| Containers | `collector/containers.py`, `runtime.py` | `apptainer exec <sif> sh -c 'echo $PATH'` (not `singularity`), list those dirs inside the image, same man walk. |
+| Containers | `collector/containers.py`, `runtime.py` | Recursive `*.sif` walk of the root (package = parent dir, version = stem; directory symlinks not followed; first image in sorted walk order wins a `(package, version)` collision). Then `apptainer exec <sif> sh -c 'echo $PATH'` (not `singularity`), list those dirs inside the image (flat — PATH semantics), recursive man walk. |
 | Upload | `collector/client.py` → `software/api.py` | full snapshot per root, chunked; open → N package batches → complete. Every body is gzipped and each distinct man page's roff is sent once per batch (`SnapshotBatch.blobs`); the server inflates in `software/middleware.py` and re-expands in `snapshots.resolve_manpage_blobs`. Measured: 17.8 MB of JSON → a 1.4 MB largest request. |
 | Stage | `software/snapshots.py` | batches held in `INGEST_REDIS_URL` (its own logical DB) with a TTL until the apply runs. |
 | Diff & apply | `software/ingest.py` via `software/tasks.py` | off the request cycle; writes `ChangeEvent` rows (added/updated/removed). |
@@ -313,10 +324,14 @@ and knows nothing about the database; the server owns every interpretation step.
 | Categorise | `software/categories.py` | keyword/regex rule table → domain, `Uncategorised` otherwise. Never inferred. |
 | Watch | `collector/cli.py::watch` | debounced watchdog **on the cluster node**, re-running the same scan. |
 
-Two things the pipeline does *not* do, both deliberate and recorded in the README's "Open":
-the container **digest-skip never engages** (nothing persists a prior scan between runs, so
-`previous_versions` is never passed), and nothing serialises two concurrent applies for one
-root.
+Three robustness properties, each once a recorded gap: every `apptainer exec` is bounded by
+`--exec-timeout` / `ILIFU_COLLECTOR_EXEC_TIMEOUT` (60s default — a hung image costs its own
+listing, not the watcher's life); the container **digest-skip engages** via
+`collector/snapshot_cache.py`, which persists the last *accepted* upload per `(root, kind)`
+in a local JSON file (`--cache-dir` / `ILIFU_COLLECTOR_CACHE_DIR`, XDG default — a lost or
+corrupt cache is one full rescan, never a failed one); and applies for one root serialise on
+a `select_for_update` of the `ScanRoot` row, so a redelivered `/complete`'s duplicate apply
+blocks and then no-ops.
 
 **A module scan needs lmod, and will not start without it.** The collector used to parse
 `*.lua` as text and could not: lmod's language is a real language, and 173 of the 187

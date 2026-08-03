@@ -211,6 +211,29 @@ def _apply(
 # --------------------------------------------------------------------------
 
 
+def test_should_lock_the_scan_root_row_for_update_when_applying_a_snapshot() -> None:
+    """Two applies for one root must serialise on the root's row lock.
+
+    Celery is at-least-once, so a worker restart or a redelivered task can
+    run two applies for one root concurrently — both create the same package
+    slug and one dies on the unique constraint, or one's removal pass
+    deletes versions the other just wrote. Asserted via the captured SQL
+    rather than two racing threads: a threaded `transaction=True` test is
+    exactly the CI flake the original TODO refused to ship, and `FOR
+    UPDATE` on the root row *is* the behaviour — Postgres serialises the
+    second transaction on it until the first commits.
+    """
+    with CaptureQueriesContext(connection) as captured:
+        _apply(_scan_root(), [_package()])
+
+    locking_queries = [
+        query['sql']
+        for query in captured.captured_queries
+        if 'FOR UPDATE' in query['sql'] and 'scanroot' in query['sql'].lower()
+    ]
+    assert locking_queries, 'apply_snapshot took no FOR UPDATE lock on the scan root row'
+
+
 def test_should_report_no_changes_when_an_empty_snapshot_meets_an_empty_database() -> None:
     report = _apply(_scan_root(), [])
 

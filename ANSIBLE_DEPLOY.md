@@ -350,6 +350,12 @@ ILIFU_COLLECTOR_TOKEN=<token>
 # paths a login shell exports (echo $LMOD_CMD / $LMOD_DIR to find them).
 LMOD_CMD=/usr/share/lmod/lmod/libexec/lmod
 LMOD_DIR=/usr/share/lmod/lmod/libexec
+# Container roots only. The digest-skip cache defaults to the service
+# user's XDG cache dir; a system account with no usable $HOME needs it
+# pointed somewhere writable, or every rescan re-execs every image.
+#ILIFU_COLLECTOR_CACHE_DIR=/var/cache/ilifu-collector
+# Seconds before one hung `apptainer exec` is abandoned (default 60).
+#ILIFU_COLLECTOR_EXEC_TIMEOUT=60
 ```
 
 ```ini

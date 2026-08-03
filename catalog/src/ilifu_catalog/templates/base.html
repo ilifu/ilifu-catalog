@@ -16,10 +16,14 @@
     {% block extra_js %}   -- screen-specific scripts, appended after htmx/Alpine.
 
   `theme` is expected in context as one of `ilifu_catalog.theming.VALID_THEMES`
-  (resolve it with `ilifu_catalog.theming.theme_for_request` and pass it in);
-  it defaults to the shipped default theme if a view forgets to.
+  (resolve it with `ilifu_catalog.theming.theme_for_request` and pass it in).
+  If a view forgets to, `data-theme` renders empty, which matches no
+  `[data-theme=…]` block and so falls through to the `:root` declarations —
+  the one copy of the default `tokens.css` keeps aligned with
+  `theming.DEFAULT_THEME`. No literal theme name belongs here: it would be
+  a third copy of the default, drifting silently on the next change.
 {% endcomment %}
-<html lang="en" data-theme="{{ theme|default:'dark' }}">
+<html lang="en" data-theme="{{ theme|default:'' }}">
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">

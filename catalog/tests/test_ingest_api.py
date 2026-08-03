@@ -325,6 +325,22 @@ class TestSnapshotStaging:
 # ---------------------------------------------------------------------------
 
 
+class TestNoApiIntrospection:
+    """`/api/docs` and `/api/openapi.json` are disabled outright, everywhere.
+
+    They exposed the ingest contract's endpoint paths and payload schemas to
+    anonymous callers. The collector is the API's only client and it reads
+    `contracts/`, not a schema browser — so the surface is pure disclosure,
+    and the product call is that it never ships, in any environment.
+    """
+
+    def test_should_not_serve_the_interactive_docs_when_requested(self) -> None:
+        assert Client().get('/api/docs').status_code == 404
+
+    def test_should_not_serve_the_openapi_schema_when_requested(self) -> None:
+        assert Client().get('/api/openapi.json').status_code == 404
+
+
 class TestOpenSnapshotEndpoint:
     def test_should_return_a_positive_snapshot_id(self, api: _ApiHelper) -> None:
         response = api.open_snapshot()

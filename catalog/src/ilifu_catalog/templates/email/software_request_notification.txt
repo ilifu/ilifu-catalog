@@ -1,0 +1,10 @@
+{% autoescape off %}{{ username }} requested {{ software_request.name }} {{ software_request.version }}.
+
+Source: {{ software_request.source_url }}
+Licence: {{ software_request.get_licence_display }}
+Delivery preference: {{ software_request.get_delivery_pref_display }}
+
+{{ software_request.justification }}
+
+To contact the requester, look up the Keycloak user '{{ username }}' — the catalogue stores no email addresses.
+{% endautoescape %}

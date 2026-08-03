@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Literal, cast
 
@@ -36,8 +36,18 @@ from ilifu_collector.lmod import (
     find_lmod,
 )
 from ilifu_collector.modules import scan_module_root
-from ilifu_collector.runtime import ApptainerRuntime, ContainerRuntime
-from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted, SnapshotOpen
+from ilifu_collector.runtime import (
+    DEFAULT_EXEC_TIMEOUT_SECONDS,
+    ApptainerRuntime,
+    ContainerRuntime,
+)
+from ilifu_collector.snapshot_cache import load_previous_versions, save_scan
+from ilifu_contracts.snapshot import (
+    PackagePayload,
+    SnapshotAccepted,
+    SnapshotOpen,
+    VersionPayload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,18 +86,15 @@ def _validate_api_base_url(api_base_url: str) -> str:
 
 
 def _scan_root(
-    root: Path, kind: SnapshotKind, runtime: ContainerRuntime, lmod: LmodRuntime
+    root: Path,
+    kind: SnapshotKind,
+    runtime: ContainerRuntime,
+    lmod: LmodRuntime,
+    previous_versions: Mapping[str, VersionPayload] | None = None,
 ) -> list[PackagePayload]:
     if kind == 'module':
         return scan_module_root(root, lmod)
-    # TODO: pass `previous_versions` so the digest-skip actually engages. The
-    # parameter exists and is tested, but nothing persists a prior scan between
-    # runs, so every `watch`-triggered rescan re-execs apptainer for $PATH and
-    # $MANPATH, plus a find and a cat per man page, against every image on the
-    # root. Fixing it is a design choice: either the collector caches its last
-    # snapshot on the login node, or it fetches current digests from a new
-    # server endpoint. Deferred to M2 rather than picked unilaterally.
-    return scan_container_root(root, runtime)
+    return scan_container_root(root, runtime, previous_versions=previous_versions)
 
 
 def run_scan(
@@ -99,6 +106,8 @@ def run_scan(
     *,
     runtime: ContainerRuntime | None = None,
     lmod: LmodRuntime | None = None,
+    exec_timeout: float = DEFAULT_EXEC_TIMEOUT_SECONDS,
+    cache_dir: Path | None = None,
     clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(tz=dt.UTC),
     client_factory: Callable[[], SnapshotClient] | None = None,
 ) -> SnapshotAccepted:
@@ -106,9 +115,25 @@ def run_scan(
 
     The server enqueues the diff-and-apply rather than running it inline, so
     what comes back is confirmation that the snapshot was accepted, not the
-    add/update/remove counts it will eventually produce.
+    add/update/remove counts it will eventually produce. `exec_timeout`
+    bounds each `apptainer exec` and is ignored when an explicit `runtime`
+    is injected.
+
+    Container scans read the last uploaded scan from `snapshot_cache` (so
+    unchanged images skip their apptainer execs) and write it back only
+    after the server accepts the upload — module scans have no such input
+    and touch no cache. `cache_dir=None` means the XDG default.
     """
-    packages = _scan_root(root, kind, runtime or ApptainerRuntime(), lmod or RealLmodRuntime())
+    previous_versions = (
+        load_previous_versions(root, kind, cache_dir) if kind == 'container' else None
+    )
+    packages = _scan_root(
+        root,
+        kind,
+        runtime or ApptainerRuntime(timeout_seconds=exec_timeout),
+        lmod or RealLmodRuntime(),
+        previous_versions,
+    )
     snapshot_open = SnapshotOpen(
         root=str(root), kind=kind, scanned_at=clock(), collector_version=__version__
     )
@@ -117,9 +142,12 @@ def run_scan(
     )
     client = build_client()
     try:
-        return client.upload(snapshot_open, packages)
+        acceptance = client.upload(snapshot_open, packages)
     finally:
         client.close()
+    if kind == 'container':
+        save_scan(root, kind, packages, cache_dir)
+    return acceptance
 
 
 @app.command()
@@ -133,12 +161,35 @@ def scan(
     batch_size: Annotated[
         int, typer.Option(help='Packages per upload batch.')
     ] = DEFAULT_BATCH_SIZE,
+    exec_timeout: Annotated[
+        float,
+        typer.Option(
+            help='Seconds before one apptainer exec is abandoned (container roots).',
+            envvar='ILIFU_COLLECTOR_EXEC_TIMEOUT',
+        ),
+    ] = DEFAULT_EXEC_TIMEOUT_SECONDS,
+    cache_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help='Where the last uploaded scan is cached (container digest-skip). '
+            'Defaults to $XDG_CACHE_HOME/ilifu-collector.',
+            envvar='ILIFU_COLLECTOR_CACHE_DIR',
+        ),
+    ] = None,
 ) -> None:
     """Scan `root` once and upload the result."""
     snapshot_kind = _validate_kind(kind)
     _validate_api_base_url(api_base_url)
     try:
-        acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+        acceptance = run_scan(
+            root,
+            snapshot_kind,
+            api_base_url,
+            token,
+            batch_size,
+            exec_timeout=exec_timeout,
+            cache_dir=cache_dir,
+        )
     except LmodNotAvailableError as error:
         # Surfaced as a CLI error rather than a traceback: this is the failure
         # someone meets when they run the collector on the wrong machine, and
@@ -226,6 +277,21 @@ def watch(
     debounce_seconds: Annotated[
         float, typer.Option(help='Quiet period required before a rescan fires.')
     ] = 5.0,
+    exec_timeout: Annotated[
+        float,
+        typer.Option(
+            help='Seconds before one apptainer exec is abandoned (container roots).',
+            envvar='ILIFU_COLLECTOR_EXEC_TIMEOUT',
+        ),
+    ] = DEFAULT_EXEC_TIMEOUT_SECONDS,
+    cache_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help='Where the last uploaded scan is cached (container digest-skip). '
+            'Defaults to $XDG_CACHE_HOME/ilifu-collector.',
+            envvar='ILIFU_COLLECTOR_CACHE_DIR',
+        ),
+    ] = None,
 ) -> None:
     """Watch `root` for changes and rescan (debounced) whenever it settles."""
     snapshot_kind = _validate_kind(kind)
@@ -244,7 +310,15 @@ def watch(
 
     def rescan() -> None:
         logger.info('rescanning %s', root)
-        acceptance = run_scan(root, snapshot_kind, api_base_url, token, batch_size)
+        acceptance = run_scan(
+            root,
+            snapshot_kind,
+            api_base_url,
+            token,
+            batch_size,
+            exec_timeout=exec_timeout,
+            cache_dir=cache_dir,
+        )
         logger.info('rescan uploaded: snapshot %d %s', acceptance.snapshot_id, acceptance.status)
 
     handler = _DebouncedRescanHandler(rescan, debounce_seconds, time.monotonic)

@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import logging
 
-from django.core.mail import send_mail
+from django.core.mail import EmailMultiAlternatives
+from django.template.loader import render_to_string
 from django.utils import timezone
 
 from ilifu_catalog.celery import app
@@ -69,24 +70,25 @@ def notify_support_of_request(self, request_id: int) -> None:  # type: ignore[no
         return
 
     username = software_request.user.get_username()
+    # Both parts render from templates/email/ inside the `try`, so a broken
+    # template takes the same retry-then-give-up road as a broken relay
+    # instead of crashing the delivery with no log line. The text part is the
+    # canonical copy; the HTML part renders the same facts, nothing more.
+    context = {'software_request': software_request, 'username': username}
     try:
-        send_mail(
+        message = EmailMultiAlternatives(
             subject=(
                 f'[ilifu software] request: {software_request.name} {software_request.version}'
             ),
-            message=(
-                f'{username} requested {software_request.name} {software_request.version}.\n\n'
-                f'Source: {software_request.source_url}\n'
-                f'Licence: {software_request.get_licence_display()}\n'
-                f'Delivery preference: {software_request.get_delivery_pref_display()}\n\n'
-                f'{software_request.justification}\n\n'
-                f'To contact the requester, look up the Keycloak user {username!r} — '
-                f'the catalogue stores no email addresses.'
-            ),
+            body=render_to_string('email/software_request_notification.txt', context),
             from_email=None,
-            recipient_list=[support_email()],
-            fail_silently=False,
+            to=[support_email()],
         )
+        message.attach_alternative(
+            render_to_string('email/software_request_notification.html', context),
+            'text/html',
+        )
+        message.send()
     except Exception as exc:
         # Give up *before* calling retry once the budget is spent: on
         # exhaustion `Task.retry(exc=...)` re-raises the original exception

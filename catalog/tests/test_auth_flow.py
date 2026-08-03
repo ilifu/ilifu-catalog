@@ -38,7 +38,7 @@ from django.views import View
 
 from ilifu_catalog.accounts.backends import IlifuOIDCAuthenticationBackend
 from ilifu_catalog.accounts.claims import resolve_identity, username_candidates
-from ilifu_catalog.accounts.models import OIDCIdentity, Theme, UserProfile
+from ilifu_catalog.accounts.models import OIDCIdentity, UserProfile
 from ilifu_catalog.accounts.permissions import (
     ADMIN_GROUP_NAME,
     AdminRequiredMixin,
@@ -137,7 +137,9 @@ class TestBackendIdentity:
         """The `post_save` receiver runs inside `create_user`'s transaction."""
         user = self._backend().create_user(_claims())
 
-        assert user.profile.theme == Theme.DARK
+        # '' is "no explicit choice": the row tracks DEFAULT_THEME until the
+        # user picks something from the theme menu.
+        assert user.profile.theme == ''
 
     def test_should_store_no_email_address(self) -> None:
         """The whole point. Asserted on the model, not on the mapper."""
@@ -485,7 +487,7 @@ class TestUserProfileSignal:
     def test_should_create_a_default_theme_profile_for_every_new_user(self) -> None:
         user = get_user_model().objects.create_user(username='someone-new')
 
-        assert user.profile.theme == Theme.DARK
+        assert user.profile.theme == ''
 
     def test_should_not_create_a_second_profile_on_a_later_save(self) -> None:
         user = get_user_model().objects.create_user(username='someone-else')
@@ -497,7 +499,7 @@ class TestUserProfileSignal:
     def test_should_describe_itself_by_user_and_theme(self) -> None:
         user = get_user_model().objects.create_user(username='str-test-user')
 
-        assert str(user.profile) == f'{user.pk} → {Theme.DARK}'
+        assert str(user.profile) == f'{user.pk} → (default)'
 
 
 class TestUserIsSoftwareAdmin:

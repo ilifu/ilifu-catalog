@@ -1,9 +1,12 @@
 """Resolve which visual theme applies to a rendered page.
 
-Three themes ship: ``dark`` (the default — the handoff README calls it
-"terminal", the design's own ``THEMES`` table keys it ``dark``), ``idia`` and
-``amber``. Precedence, per the handoff, is: the authenticated user's stored
-theme preference, then a theme cookie, then the default.
+Three themes shipped with the handoff: ``dark`` (the handoff README calls it
+"terminal", the design's own ``THEMES`` table keys it ``dark``), ``idia`` —
+now the default — and ``amber``. Precedence, per the handoff, is: the
+authenticated user's stored theme preference, then a theme cookie, then the
+default. A stored preference of ``''`` means "never explicitly chose" and
+falls through like any other non-member of `VALID_THEMES`, which is what
+lets the default change without editing anybody's row.
 
 `resolve_theme` takes both candidates as plain arguments rather than reaching
 into an `HttpRequest` itself. The preference field it reads from is owned by
@@ -31,14 +34,30 @@ from django.http import HttpRequest
 
 #: The theme applied when neither an authenticated preference nor a cookie
 #: names a valid theme.
-DEFAULT_THEME: Final[str] = 'dark'
+DEFAULT_THEME: Final[str] = 'idia'
 
 #: Every theme name the CSS in `static/css/` actually implements. Anything
 #: else — an old cookie from a since-retired theme, a tampered value — is
 #: treated as absent rather than propagated into the template, since an
 #: unrecognised `data-theme` value would silently fall through to whatever
 #: `:root` happens to declare.
-VALID_THEMES: Final[frozenset[str]] = frozenset({'dark', 'idia', 'amber'})
+VALID_THEMES: Final[frozenset[str]] = frozenset(
+    {
+        'dark',
+        'idia',
+        'amber',
+        'dracula',
+        'tokyo-night',
+        'one-dark-pro',
+        'github-dark',
+        'github-light',
+        'synthwave-84',
+        'monokai',
+        'catppuccin',
+        'atom-one-light',
+        'ayu-light',
+    }
+)
 
 #: Name of the cookie used to remember an anonymous visitor's theme choice.
 THEME_COOKIE_NAME: Final[str] = 'ilifu_theme'
@@ -52,12 +71,37 @@ THEME_LABELS: Final[dict[str, str]] = {
     'dark': 'terminal',
     'idia': 'idia',
     'amber': 'amber',
+    'dracula': 'dracula',
+    'tokyo-night': 'tokyo night',
+    'one-dark-pro': 'one dark pro',
+    'github-dark': 'github dark',
+    'github-light': 'github light',
+    'synthwave-84': "synthwave '84",
+    'monokai': 'monokai',
+    'catppuccin': 'catppuccin',
+    'atom-one-light': 'atom one light',
+    'ayu-light': 'ayu light',
 }
 
 #: The menu's order. Explicit rather than `VALID_THEMES`' iteration order,
 #: which is a frozenset's and therefore arbitrary — a menu that reordered
-#: itself between requests would be its own bug.
-THEME_ORDER: Final[tuple[str, ...]] = ('dark', 'idia', 'amber')
+#: itself between requests would be its own bug. The default leads, then
+#: the other light themes, then the dark ones.
+THEME_ORDER: Final[tuple[str, ...]] = (
+    'idia',
+    'github-light',
+    'atom-one-light',
+    'ayu-light',
+    'dark',
+    'amber',
+    'dracula',
+    'tokyo-night',
+    'one-dark-pro',
+    'github-dark',
+    'monokai',
+    'synthwave-84',
+    'catppuccin',
+)
 
 
 @dataclass(frozen=True)

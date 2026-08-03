@@ -38,7 +38,7 @@ from django.db import models
 
 
 class Theme(models.TextChoices):
-    """The three shipped design-system themes.
+    """The shipped design-system themes.
 
     Values match `ilifu_catalog.theming.VALID_THEMES` exactly; that module
     owns the canonical set; these choices exist for admin/form display and
@@ -48,6 +48,19 @@ class Theme(models.TextChoices):
     DARK = 'dark', 'Dark (terminal)'
     IDIA = 'idia', 'IDIA'
     AMBER = 'amber', 'Amber'
+    DRACULA = 'dracula', 'Dracula'
+    TOKYO_NIGHT = 'tokyo-night', 'Tokyo Night'
+    ONE_DARK_PRO = 'one-dark-pro', 'One Dark Pro'
+    GITHUB_DARK = 'github-dark', 'GitHub Dark'
+    GITHUB_LIGHT = 'github-light', 'GitHub Light'
+    SYNTHWAVE_84 = 'synthwave-84', "Synthwave '84"
+    # Classic Monokai — the freely-reused 2006 colour scheme — not the
+    # commercial "Monokai Pro" product, whose palette and name are
+    # proprietary (monokai.pro/license).
+    MONOKAI = 'monokai', 'Monokai'
+    CATPPUCCIN = 'catppuccin', 'Catppuccin (Mocha)'
+    ATOM_ONE_LIGHT = 'atom-one-light', 'Atom One Light'
+    AYU_LIGHT = 'ayu-light', 'Ayu Light'
 
 
 class UserProfile(models.Model):
@@ -62,10 +75,15 @@ class UserProfile(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='profile'
     )
-    theme = models.CharField(max_length=10, choices=Theme.choices, default=Theme.DARK)
+    # `''` is "never explicitly chose" (hence `blank=True`), so the row
+    # tracks `theming.DEFAULT_THEME` until the user picks from the theme
+    # menu — a default stored per row would pin whatever reigned at signup
+    # forever. `set_theme` only writes members of `VALID_THEMES`, so a
+    # stored name is always a deliberate pick.
+    theme = models.CharField(max_length=20, choices=Theme.choices, default='', blank=True)
 
     def __str__(self) -> str:
-        return f'{self.user_id} → {self.theme}'
+        return f'{self.user_id} → {self.theme or "(default)"}'
 
 
 class OIDCIdentity(models.Model):

@@ -18,7 +18,7 @@ from django.test import Client
 from django.urls import reverse
 
 from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
-from ilifu_catalog.theming import DEFAULT_THEME
+from ilifu_catalog.theming import VALID_THEMES
 
 pytestmark = pytest.mark.django_db
 
@@ -106,7 +106,7 @@ class TestSetTheme:
         client.post(PREFERENCES_URL, {'theme': bad_theme, 'next': '/'})
 
         user.profile.refresh_from_db()
-        assert user.profile.theme == DEFAULT_THEME
+        assert user.profile.theme == ''
 
     def test_should_refuse_a_get(self, client: Client) -> None:
         assert client.get(PREFERENCES_URL).status_code == 405
@@ -128,7 +128,7 @@ class TestHeaderControl:
     ) -> None:
         body = client.get(url).content.decode()
 
-        for theme in ('dark', 'idia', 'amber'):
+        for theme in VALID_THEMES:
             assert f'data-theme-choice="{theme}"' in body
 
     @pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)

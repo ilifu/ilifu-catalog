@@ -1,0 +1,137 @@
+"""Tests for the collector's last-scan cache — what makes the digest-skip engage.
+
+Failure posture throughout: the cache is an optimisation, never a
+correctness input. A missing, corrupt, or unwritable cache must cost one
+full rescan (or one unsaved scan) and a log line — never the scan itself.
+Error paths are forced by stubbing, not `chmod` (the documented harness
+runs as root, where permission fixtures prove nothing).
+"""
+
+import logging
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from ilifu_collector.snapshot_cache import (
+    cache_file_for,
+    load_previous_versions,
+    save_scan,
+)
+from ilifu_contracts.snapshot import PackagePayload, VersionPayload
+
+
+def _raising(error: OSError) -> Callable[..., object]:
+    def _always_raises(*args: object, **kwargs: object) -> object:
+        raise error
+
+    return _always_raises
+
+
+def _package(name: str = 'blast', image_path: str = '/images/blast/2.15.0.sif') -> PackagePayload:
+    return PackagePayload(
+        name=name,
+        versions=[
+            VersionPayload(
+                version='2.15.0',
+                image_path=image_path,
+                image_digest='sha256:abc',
+                env={'PATH': ['/usr/bin']},
+            )
+        ],
+    )
+
+
+def test_should_round_trip_a_scan_keyed_by_image_path(tmp_path: Path) -> None:
+    packages = [_package()]
+
+    save_scan(Path('/software/containers'), 'container', packages, cache_dir=tmp_path)
+    previous = load_previous_versions(Path('/software/containers'), 'container', cache_dir=tmp_path)
+
+    assert set(previous) == {'/images/blast/2.15.0.sif'}
+    assert previous['/images/blast/2.15.0.sif'] == packages[0].versions[0]
+
+
+def test_should_return_nothing_when_no_scan_has_been_cached(tmp_path: Path) -> None:
+    assert (
+        load_previous_versions(Path('/software/containers'), 'container', cache_dir=tmp_path) == {}
+    )
+
+
+def test_should_keep_roots_and_kinds_in_separate_files(tmp_path: Path) -> None:
+    save_scan(Path('/roots/a'), 'container', [_package('a')], cache_dir=tmp_path)
+    save_scan(Path('/roots/b'), 'container', [_package('b')], cache_dir=tmp_path)
+
+    assert cache_file_for(Path('/roots/a'), 'container', tmp_path) != cache_file_for(
+        Path('/roots/b'), 'container', tmp_path
+    )
+    loaded_a = load_previous_versions(Path('/roots/a'), 'container', cache_dir=tmp_path)
+    assert len(loaded_a) == 1
+
+
+def test_should_warn_and_return_nothing_when_the_cache_is_not_json(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache_file = cache_file_for(Path('/software/containers'), 'container', tmp_path)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text('not json at all {')
+
+    with caplog.at_level(logging.WARNING):
+        previous = load_previous_versions(
+            Path('/software/containers'), 'container', cache_dir=tmp_path
+        )
+
+    assert previous == {}
+    assert 'ignoring unreadable scan cache' in caplog.text
+
+
+def test_should_warn_and_return_nothing_when_the_cache_has_the_wrong_shape(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache_file = cache_file_for(Path('/software/containers'), 'container', tmp_path)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text('{"packages": [{"unexpected": true}]}')
+
+    with caplog.at_level(logging.WARNING):
+        previous = load_previous_versions(
+            Path('/software/containers'), 'container', cache_dir=tmp_path
+        )
+
+    assert previous == {}
+    assert 'ignoring unreadable scan cache' in caplog.text
+
+
+def test_should_warn_and_return_nothing_when_the_cache_cannot_be_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_scan(Path('/software/containers'), 'container', [_package()], cache_dir=tmp_path)
+    monkeypatch.setattr(Path, 'read_text', _raising(PermissionError('no read for you')))
+
+    with caplog.at_level(logging.WARNING):
+        previous = load_previous_versions(
+            Path('/software/containers'), 'container', cache_dir=tmp_path
+        )
+
+    assert previous == {}
+    assert 'ignoring unreadable scan cache' in caplog.text
+
+
+def test_should_warn_and_carry_on_when_the_cache_cannot_be_written(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, 'mkdir', _raising(PermissionError('read-only filesystem')))
+
+    with caplog.at_level(logging.WARNING):
+        save_scan(Path('/software/containers'), 'container', [_package()], cache_dir=tmp_path)
+
+    assert 'could not write scan cache' in caplog.text
+
+
+def test_should_replace_the_previous_cache_when_a_new_scan_is_saved(tmp_path: Path) -> None:
+    save_scan(Path('/software/containers'), 'container', [_package()], cache_dir=tmp_path)
+    replacement = _package('samtools', image_path='/images/samtools/1.19.sif')
+
+    save_scan(Path('/software/containers'), 'container', [replacement], cache_dir=tmp_path)
+    previous = load_previous_versions(Path('/software/containers'), 'container', cache_dir=tmp_path)
+
+    assert set(previous) == {'/images/samtools/1.19.sif'}
