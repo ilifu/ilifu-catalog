@@ -81,7 +81,7 @@
   --line2: #c2ccd4;
   --fg: #00355e;
   --fg2: #3c5063;
-  --dim: #6c7b8a;
+  --dim: #626f7d;
   --accent: #0079ad;
   --accent2: #dcf0f9;
   --warn: #8a5b0c;
@@ -104,7 +104,7 @@
   --line2: #3d331c;
   --fg: #f0d9a7;
   --fg2: #c4ab7c;
-  --dim: #8d7a55;
+  --dim: #917f5b;
   --accent: #e8a33d;
   --accent2: #3a2a10;
   --warn: #e8c23d;
@@ -134,6 +134,12 @@
  *   catalogue's terminal identity — so their `--on-code*` values are bright
  *   editor-palette colours, not darkened ones. `ayu-light` borrows ayu
  *   dark's background for it.
+ * - `--dim` and `--fg2` must clear WCAG AA (4.5:1) on all three surfaces
+ *   (`--bg`, `--panel`, `--panel2`) — a parametrised test holds every theme
+ *   to it. Editor palettes tune their comment colour for large code text,
+ *   so most are tinted (dark themes) or shaded (light themes) from the
+ *   published value; `idia`'s and `amber`'s originals sat just under the
+ *   line too and moved the same way. Do not "correct" any of them back.
  * - Where a palette's accent/warn/err fails WCAG AA as text on that theme's
  *   light surfaces, it is darkened, exactly as `idia`'s #0079ad is:
  *   `atom-one-light` accent #3563c4 (brand #4078f2 is 3.9:1), warn #946700,
@@ -153,7 +159,7 @@
   --line2: #4d5066;
   --fg: #f8f8f2;
   --fg2: #c0c2d1;
-  --dim: #6272a4;
+  --dim: #8d99bd;
   --accent: #bd93f9;
   --accent2: #372f4d;
   --warn: #ffb86c;
@@ -176,7 +182,7 @@
   --line2: #3b4261;
   --fg: #c0caf5;
   --fg2: #9aa5ce;
-  --dim: #565f89;
+  --dim: #848aa9;
   --accent: #7aa2f7;
   --accent2: #283457;
   --warn: #e0af68;
@@ -198,8 +204,8 @@
   --line: #3a3f4b;
   --line2: #4b5263;
   --fg: #abb2bf;
-  --fg2: #9198a5;
-  --dim: #5c6370;
+  --fg2: #a1a8b2;
+  --dim: #989da5;
   --accent: #61afef;
   --accent2: #253b50;
   --warn: #e5c07b;
@@ -245,7 +251,7 @@
   --line2: #4e4379;
   --fg: #f4eee4;
   --fg2: #c7c1d6;
-  --dim: #848bbd;
+  --dim: #878ebf;
   --accent: #ff7edb;
   --accent2: #472a44;
   --warn: #fede5d;
@@ -298,7 +304,7 @@
   --line2: #45475a;
   --fg: #cdd6f4;
   --fg2: #a6adc8;
-  --dim: #6c7086;
+  --dim: #838699;
   --accent: #cba6f7;
   --accent2: #363053;
   --warn: #f9e2af;
@@ -321,7 +327,7 @@
   --line2: #afb8c1;
   --fg: #24292f;
   --fg2: #57606a;
-  --dim: #6e7781;
+  --dim: #646c75;
   --accent: #0969da;
   --accent2: #ddf4ff;
   --warn: #9a6700;
@@ -343,8 +349,8 @@
   --line: #dbdbdc;
   --line2: #c5c5c7;
   --fg: #383a42;
-  --fg2: #696c77;
-  --dim: #a0a1a7;
+  --fg2: #565962;
+  --dim: #69696d;
   --accent: #3563c4;
   --accent2: #e2eafd;
   --warn: #946700;
@@ -366,8 +372,8 @@
   --line: #dfe3e8;
   --line2: #c3cbd3;
   --fg: #5c6166;
-  --fg2: #6f747a;
-  --dim: #8a9199;
+  --fg2: #62676d;
+  --dim: #696e74;
   --accent: #a85400;
   --accent2: #ffeadd;
   --warn: #9c6a03;

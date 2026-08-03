@@ -106,6 +106,12 @@ _AA_NORMAL_TEXT = 4.5
 #: exists at all — see the comment at the top of tokens.css.
 _ON_CODE_TOKENS = ('--on-code', '--on-code-accent', '--on-code-warn', '--on-code-dim')
 
+#: The two body-text tokens the stylesheets draw small meta text with, and
+#: every surface they are drawn on: `--dim` alone appears 66 times across
+#: the screens' stylesheets, at 10–11.5px, on all three surfaces.
+_META_TEXT_TOKENS = ('--dim', '--fg2')
+_SURFACE_TOKENS = ('--bg', '--panel', '--panel2')
+
 
 def _theme_tokens() -> dict[str, dict[str, str]]:
     """`{theme: {token: '#rrggbb'}}`, parsed out of the shipped tokens.css."""
@@ -145,7 +151,7 @@ def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text
     """Every `--on-code*` token must be legible on that theme's `--code`.
 
     The plain `--dim`/`--fg2`/`--accent`/`--warn` do not: in `idia` they
-    measure 2.90:1, 1.51:1, 2.60:1 and 2.14:1 against `--code`, which is why
+    measure 2.45:1, 1.51:1, 2.60:1 and 2.14:1 against `--code`, which is why
     nothing on a code surface is allowed to use them.
     """
     tokens = _theme_tokens()[theme]
@@ -153,6 +159,27 @@ def test_should_pass_aa_contrast_on_the_code_surface_when_a_theme_draws_log_text
     ratio = _contrast(tokens[token], tokens['--code'])
 
     assert ratio >= _AA_NORMAL_TEXT, f'{theme} {token} is {ratio:.2f}:1 on --code'
+
+
+@pytest.mark.parametrize('theme', sorted(VALID_THEMES))
+@pytest.mark.parametrize('token', _META_TEXT_TOKENS)
+@pytest.mark.parametrize('surface', _SURFACE_TOKENS)
+def test_should_pass_aa_contrast_on_every_surface_when_a_theme_draws_meta_text(
+    theme: str, token: str, surface: str
+) -> None:
+    """`--dim` and `--fg2` must be legible on every surface they sit on.
+
+    Editor palettes tune their comment colour for large code text, not for
+    10px meta text — reused verbatim as `--dim`, six of the ten measured
+    2.3–3.6:1, and even the original `idia`/`amber` values sat just under
+    the line on `--panel`. Guarded against all three surfaces because the
+    screens really do draw both tokens on all three.
+    """
+    tokens = _theme_tokens()[theme]
+
+    ratio = _contrast(tokens[token], tokens[surface])
+
+    assert ratio >= _AA_NORMAL_TEXT, f'{theme} {token} is {ratio:.2f}:1 on {surface}'
 
 
 # --------------------------------------------------------------------------
