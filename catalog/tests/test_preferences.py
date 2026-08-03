@@ -18,6 +18,7 @@ from django.test import Client
 from django.urls import reverse
 
 from ilifu_catalog.accounts.permissions import ADMIN_GROUP_NAME
+from ilifu_catalog.theming import VALID_THEMES
 
 pytestmark = pytest.mark.django_db
 
@@ -127,7 +128,7 @@ class TestHeaderControl:
     ) -> None:
         body = client.get(url).content.decode()
 
-        for theme in ('dark', 'idia', 'amber'):
+        for theme in VALID_THEMES:
             assert f'data-theme-choice="{theme}"' in body
 
     @pytest.mark.parametrize('url', AUTHENTICATED_SCREENS)

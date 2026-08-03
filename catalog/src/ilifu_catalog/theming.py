@@ -41,7 +41,23 @@ DEFAULT_THEME: Final[str] = 'idia'
 #: treated as absent rather than propagated into the template, since an
 #: unrecognised `data-theme` value would silently fall through to whatever
 #: `:root` happens to declare.
-VALID_THEMES: Final[frozenset[str]] = frozenset({'dark', 'idia', 'amber'})
+VALID_THEMES: Final[frozenset[str]] = frozenset(
+    {
+        'dark',
+        'idia',
+        'amber',
+        'dracula',
+        'tokyo-night',
+        'one-dark-pro',
+        'github-dark',
+        'github-light',
+        'synthwave-84',
+        'monokai-pro',
+        'catppuccin',
+        'atom-one-light',
+        'ayu-light',
+    }
+)
 
 #: Name of the cookie used to remember an anonymous visitor's theme choice.
 THEME_COOKIE_NAME: Final[str] = 'ilifu_theme'
@@ -55,12 +71,37 @@ THEME_LABELS: Final[dict[str, str]] = {
     'dark': 'terminal',
     'idia': 'idia',
     'amber': 'amber',
+    'dracula': 'dracula',
+    'tokyo-night': 'tokyo night',
+    'one-dark-pro': 'one dark pro',
+    'github-dark': 'github dark',
+    'github-light': 'github light',
+    'synthwave-84': "synthwave '84",
+    'monokai-pro': 'monokai pro',
+    'catppuccin': 'catppuccin',
+    'atom-one-light': 'atom one light',
+    'ayu-light': 'ayu light',
 }
 
 #: The menu's order. Explicit rather than `VALID_THEMES`' iteration order,
 #: which is a frozenset's and therefore arbitrary — a menu that reordered
-#: itself between requests would be its own bug.
-THEME_ORDER: Final[tuple[str, ...]] = ('dark', 'idia', 'amber')
+#: itself between requests would be its own bug. The default leads, then
+#: the other light themes, then the dark ones.
+THEME_ORDER: Final[tuple[str, ...]] = (
+    'idia',
+    'github-light',
+    'atom-one-light',
+    'ayu-light',
+    'dark',
+    'amber',
+    'dracula',
+    'tokyo-night',
+    'one-dark-pro',
+    'github-dark',
+    'monokai-pro',
+    'synthwave-84',
+    'catppuccin',
+)
 
 
 @dataclass(frozen=True)

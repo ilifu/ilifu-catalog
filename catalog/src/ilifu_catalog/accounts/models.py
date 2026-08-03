@@ -38,7 +38,7 @@ from django.db import models
 
 
 class Theme(models.TextChoices):
-    """The three shipped design-system themes.
+    """The shipped design-system themes.
 
     Values match `ilifu_catalog.theming.VALID_THEMES` exactly; that module
     owns the canonical set; these choices exist for admin/form display and
@@ -48,6 +48,16 @@ class Theme(models.TextChoices):
     DARK = 'dark', 'Dark (terminal)'
     IDIA = 'idia', 'IDIA'
     AMBER = 'amber', 'Amber'
+    DRACULA = 'dracula', 'Dracula'
+    TOKYO_NIGHT = 'tokyo-night', 'Tokyo Night'
+    ONE_DARK_PRO = 'one-dark-pro', 'One Dark Pro'
+    GITHUB_DARK = 'github-dark', 'GitHub Dark'
+    GITHUB_LIGHT = 'github-light', 'GitHub Light'
+    SYNTHWAVE_84 = 'synthwave-84', "Synthwave '84"
+    MONOKAI_PRO = 'monokai-pro', 'Monokai Pro'
+    CATPPUCCIN = 'catppuccin', 'Catppuccin (Mocha)'
+    ATOM_ONE_LIGHT = 'atom-one-light', 'Atom One Light'
+    AYU_LIGHT = 'ayu-light', 'Ayu Light'
 
 
 class UserProfile(models.Model):

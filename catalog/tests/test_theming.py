@@ -26,8 +26,27 @@ from ilifu_catalog.theming import (
 )
 
 
-def test_should_expose_the_three_shipped_themes_as_valid() -> None:
-    assert frozenset({'dark', 'idia', 'amber'}) == VALID_THEMES
+def test_should_expose_every_shipped_theme_as_valid() -> None:
+    assert (
+        frozenset(
+            {
+                'dark',
+                'idia',
+                'amber',
+                'dracula',
+                'tokyo-night',
+                'one-dark-pro',
+                'github-dark',
+                'github-light',
+                'synthwave-84',
+                'monokai-pro',
+                'catppuccin',
+                'atom-one-light',
+                'ayu-light',
+            }
+        )
+        == VALID_THEMES
+    )
 
 
 def test_should_default_to_the_idia_theme() -> None:
@@ -94,7 +113,7 @@ def _theme_tokens() -> dict[str, dict[str, str]]:
     assert located is not None
     stylesheet = Path(located).read_text()
 
-    blocks = re.findall(r"\[data-theme='(\w+)'\]\s*\{([^}]*)\}", stylesheet)
+    blocks = re.findall(r"\[data-theme='([\w-]+)'\]\s*\{([^}]*)\}", stylesheet)
     return {
         theme: dict(re.findall(r'(--[\w-]+):\s*(#[0-9a-f]{6});', body)) for theme, body in blocks
     }

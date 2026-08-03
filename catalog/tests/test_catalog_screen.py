@@ -1093,16 +1093,17 @@ def test_should_define_an_on_code_colour_for_every_theme_in_the_token_sheet() ->
     """The load line draws its text on `--code`, which needs an on-surface pair.
 
     `idia` sets `--code` and `--fg` to the same navy, so a load line coloured
-    `--fg` is invisible there, and no other shipped token is light in all
-    three themes. `--on-code` is that pair; this asserts no theme loses it.
+    `--fg` is invisible there, and no other shipped token is light in every
+    theme. `--on-code` is that pair; this asserts no theme loses it.
     """
     from pathlib import Path
 
     import ilifu_catalog
+    from ilifu_catalog.theming import VALID_THEMES
 
     tokens = (Path(ilifu_catalog.__file__).parent / 'static' / 'css' / 'tokens.css').read_text()
 
-    assert tokens.count('--on-code:') == 3
+    assert tokens.count('--on-code:') == len(VALID_THEMES)
 
 
 def test_should_render_the_header_stats_from_the_index_when_the_screen_loads(
