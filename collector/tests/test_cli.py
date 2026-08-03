@@ -3,7 +3,7 @@
 import datetime as dt
 import shutil
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import pytest
 from typer.testing import CliRunner
@@ -404,7 +404,9 @@ class TestWatchCommand:
         )
 
         assert invocation.exit_code == 0
-        fake_observer.schedule.assert_called_once()
+        # `recursive=True` is load-bearing since discovery went recursive: it
+        # is what makes a .sif landing at depth four trigger a rescan at all.
+        fake_observer.schedule.assert_called_once_with(ANY, str(tmp_path), recursive=True)
         fake_observer.start.assert_called_once()
         fake_observer.stop.assert_called_once()
         fake_observer.join.assert_called_once()
