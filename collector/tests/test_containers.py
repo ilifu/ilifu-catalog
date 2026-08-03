@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from ilifu_collector.containers import ContainerRootNotFoundError, scan_container_root
+from ilifu_collector.libraries import python_metadata_find_command, r_metadata_find_command
 from ilifu_collector.runtime import FakeContainerRuntime
 from ilifu_contracts.snapshot import VersionPayload
 
@@ -573,3 +574,382 @@ def test_should_return_no_env_entries_when_path_and_manpath_are_both_empty(tmp_p
     packages = scan_container_root(tmp_path, runtime)
 
     assert packages[0].versions[0].env == {}
+
+
+# --------------------------------------------------------------------------
+# libraries inside the image
+# --------------------------------------------------------------------------
+
+_DPLYR_TEXT = 'Package: dplyr\nVersion: 1.1.4\n'
+_AIOHTTP_TEXT = 'Name: aiohttp\nVersion: 3.13.2\n'
+
+
+class _RecordingRuntime:
+    """A FakeContainerRuntime that also records every command it was asked.
+
+    A fake that answers identically no matter how often it is asked cannot
+    prove *how many* times, or *whether*, it was asked — and several library
+    tests are about exactly that.
+    """
+
+    def __init__(self, responses: dict[tuple[str, tuple[str, ...]], str]) -> None:
+        self._fake = FakeContainerRuntime(responses)
+        self.commands: list[tuple[str, tuple[str, ...]]] = []
+
+    def exec_capture(self, image_path: Path, command: tuple[str, ...]) -> str:
+        self.commands.append((str(image_path), tuple(command)))
+        return self._fake.exec_capture(image_path, command)
+
+
+def _library_probes(
+    image_path: Path, path_value: str = '/usr/local/bin\n'
+) -> dict[tuple[str, tuple[str, ...]], str]:
+    """Probes for a library-scan test: a PATH naming one prefix, no MANPATH,
+    and an empty binaries listing so only the library commands need canning."""
+    path_dirs = [entry for entry in path_value.strip().split(':') if entry]
+    responses = {
+        (str(image_path), ('sh', '-c', 'echo $PATH')): path_value,
+        (str(image_path), ('sh', '-c', 'echo $MANPATH')): '',
+    }
+    for directory in path_dirs:
+        responses[
+            (str(image_path), ('find', directory, '-maxdepth', '1', '-type', 'f', '-executable'))
+        ] = ''
+    return responses
+
+
+def _library_finds(
+    image_path: Path, prefix: str, r_listing: str = '', python_listing: str = ''
+) -> dict[tuple[str, tuple[str, ...]], str]:
+    return {
+        (str(image_path), r_metadata_find_command(prefix)): r_listing,
+        (str(image_path), python_metadata_find_command(prefix)): python_listing,
+    }
+
+
+def test_should_read_r_libraries_from_the_image_when_path_names_a_prefix(
+    tmp_path: Path,
+) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    description = '/usr/local/lib/R/site-library/dplyr/DESCRIPTION'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(image, '/usr/local', r_listing=f'{description}\n'),
+            (str(image), ('cat', description)): _DPLYR_TEXT,
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    (library,) = packages[0].versions[0].libraries
+    assert (library.ecosystem, library.name, library.version) == ('r', 'dplyr', '1.1.4')
+
+
+def test_should_read_python_distributions_from_the_image_when_path_names_a_prefix(
+    tmp_path: Path,
+) -> None:
+    image = _write_image(tmp_path / 'python-ml' / '2.0.sif')
+    metadata = '/usr/local/lib/python3.13/site-packages/aiohttp-3.13.2.dist-info/METADATA'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(image, '/usr/local', python_listing=f'{metadata}\n'),
+            (str(image), ('cat', metadata)): _AIOHTTP_TEXT,
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    (library,) = packages[0].versions[0].libraries
+    assert (library.ecosystem, library.name, library.version) == (
+        'python',
+        'aiohttp',
+        '3.13.2',
+    )
+
+
+def test_should_read_a_distribution_from_an_egg_info_directory_inside_the_image(
+    tmp_path: Path,
+) -> None:
+    image = _write_image(tmp_path / 'python-ml' / '2.0.sif')
+    pkg_info = '/usr/local/lib/python3.13/site-packages/legacy.egg-info/PKG-INFO'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(image, '/usr/local', python_listing=f'{pkg_info}\n'),
+            (str(image), ('cat', pkg_info)): 'Name: legacy\nVersion: 0.9\n',
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    assert packages[0].versions[0].libraries[0].name == 'legacy'
+
+
+def test_should_read_a_distribution_from_a_flat_egg_info_file_inside_the_image(
+    tmp_path: Path,
+) -> None:
+    image = _write_image(tmp_path / 'python-ml' / '2.0.sif')
+    flat = '/usr/local/lib/python3.13/site-packages/flat.egg-info'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(image, '/usr/local', python_listing=f'{flat}\n'),
+            (str(image), ('cat', flat)): 'Name: flat\nVersion: 0.1\n',
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    assert packages[0].versions[0].libraries[0].name == 'flat'
+
+
+def test_should_read_a_distribution_from_dist_packages_inside_the_image(tmp_path: Path) -> None:
+    """Debian renames site-packages; Debian-based images are the common case."""
+    image = _write_image(tmp_path / 'python-ml' / '2.0.sif')
+    metadata = '/usr/lib/python3/dist-packages/numpy-1.26.4.dist-info/METADATA'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image, path_value='/usr/bin\n'),
+            **_library_finds(image, '/usr', python_listing=f'{metadata}\n'),
+            (str(image), ('cat', metadata)): 'Name: numpy\nVersion: 1.26.4\n',
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    assert packages[0].versions[0].libraries[0].name == 'numpy'
+
+
+def test_should_prefer_site_library_over_library_when_the_image_carries_both(
+    tmp_path: Path,
+) -> None:
+    """find lists in readdir order — `library` may come first — but R loads
+    site-library's copy, so that is the version the catalogue must show."""
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    bundled = '/usr/local/lib/R/library/dplyr/DESCRIPTION'
+    site = '/usr/local/lib/R/site-library/dplyr/DESCRIPTION'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(image, '/usr/local', r_listing=f'{bundled}\n{site}\n'),
+            (str(image), ('cat', bundled)): 'Package: dplyr\nVersion: 0.8.0\n',
+            (str(image), ('cat', site)): _DPLYR_TEXT,
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    (library,) = packages[0].versions[0].libraries
+    assert library.version == '1.1.4'
+
+
+def test_should_report_one_entry_when_two_prefixes_carry_the_same_distribution(
+    tmp_path: Path,
+) -> None:
+    """PATH order is the precedence order: conda's numpy is what the image's
+    `python` imports, so it beats the distro's."""
+    image = _write_image(tmp_path / 'python-ml' / '2.0.sif')
+    conda = '/opt/conda/lib/python3.12/site-packages/numpy-2.1.0.dist-info/METADATA'
+    distro = '/usr/lib/python3/dist-packages/numpy-1.26.4.dist-info/METADATA'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image, path_value='/opt/conda/bin:/usr/bin\n'),
+            **_library_finds(image, '/opt/conda', python_listing=f'{conda}\n'),
+            **_library_finds(image, '/usr', python_listing=f'{distro}\n'),
+            (str(image), ('cat', conda)): 'Name: numpy\nVersion: 2.1.0\n',
+            (str(image), ('cat', distro)): 'Name: numpy\nVersion: 1.26.4\n',
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    (library,) = packages[0].versions[0].libraries
+    assert library.version == '2.1.0'
+
+
+def test_should_ignore_a_path_entry_that_is_not_a_bin_directory(tmp_path: Path) -> None:
+    image = _write_image(tmp_path / 'tools' / '1.0.sif')
+    runtime = _RecordingRuntime(_library_probes(image, path_value='/opt/tools\n'))
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    assert packages[0].versions[0].libraries == []
+    assert r_metadata_find_command('/opt') not in [command for _, command in runtime.commands]
+
+
+def test_should_probe_a_prefix_once_when_two_path_entries_share_it(tmp_path: Path) -> None:
+    image = _write_image(tmp_path / 'tools' / '1.0.sif')
+    responses = {
+        **_library_probes(image, path_value='/usr/bin:/usr/sbin\n'),
+        **_library_finds(image, '/usr'),
+        (str(image), ('find', '/usr/sbin', '-maxdepth', '1', '-type', 'f', '-executable')): '',
+    }
+    runtime = _RecordingRuntime(responses)
+
+    scan_container_root(tmp_path, runtime)
+
+    commands = [command for _, command in runtime.commands]
+    assert commands.count(r_metadata_find_command('/usr')) == 1
+
+
+def test_should_derive_a_prefix_from_an_sbin_entry_when_path_names_no_bin_directory(
+    tmp_path: Path,
+) -> None:
+    """The same rule as modules.py's _BIN_DIR_NAMES: bin or sbin."""
+    image = _write_image(tmp_path / 'tools' / '1.0.sif')
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '/usr/sbin\n',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '',
+        (str(image), ('find', '/usr/sbin', '-maxdepth', '1', '-type', 'f', '-executable')): '',
+        **_library_finds(image, '/usr'),
+    }
+    runtime = _RecordingRuntime(responses)
+
+    scan_container_root(tmp_path, runtime)
+
+    assert r_metadata_find_command('/usr') in [command for _, command in runtime.commands]
+
+
+def test_should_log_and_report_no_libraries_when_the_r_find_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    responses = {
+        **_library_probes(image),
+        (str(image), python_metadata_find_command('/usr/local')): '',
+        # deliberately no response for the R find
+    }
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    assert packages[0].versions[0].libraries == []
+    assert 'could not list libraries' in caplog.text
+
+
+def test_should_log_and_report_no_libraries_when_the_python_find_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    image = _write_image(tmp_path / 'python-ml' / '2.0.sif')
+    responses = {
+        **_library_probes(image),
+        (str(image), r_metadata_find_command('/usr/local')): '',
+        # deliberately no response for the python find
+    }
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    assert packages[0].versions[0].libraries == []
+    assert 'could not list libraries' in caplog.text
+
+
+def test_should_log_and_skip_a_library_whose_metadata_cannot_be_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    readable = '/usr/local/lib/R/site-library/dplyr/DESCRIPTION'
+    unreadable = '/usr/local/lib/R/site-library/broken/DESCRIPTION'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(image, '/usr/local', r_listing=f'{readable}\n{unreadable}\n'),
+            (str(image), ('cat', readable)): _DPLYR_TEXT,
+            # deliberately no cat response for the unreadable one
+        }
+    )
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, runtime)
+
+    (library,) = packages[0].versions[0].libraries
+    assert library.name == 'dplyr'
+    assert 'could not read library metadata' in caplog.text
+
+
+def test_should_log_and_skip_a_library_whose_metadata_is_incomplete(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    complete = '/usr/local/lib/R/site-library/dplyr/DESCRIPTION'
+    incomplete = '/usr/local/lib/R/site-library/broken/DESCRIPTION'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(image, '/usr/local', r_listing=f'{complete}\n{incomplete}\n'),
+            (str(image), ('cat', complete)): _DPLYR_TEXT,
+            (str(image), ('cat', incomplete)): 'Package: broken\n',
+        }
+    )
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, runtime)
+
+    (library,) = packages[0].versions[0].libraries
+    assert library.name == 'dplyr'
+    assert 'incomplete library metadata' in caplog.text
+
+
+def test_should_return_libraries_sorted_by_ecosystem_and_name(tmp_path: Path) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    ggplot = '/usr/local/lib/R/site-library/ggplot2/DESCRIPTION'
+    dplyr = '/usr/local/lib/R/site-library/dplyr/DESCRIPTION'
+    aiohttp = '/usr/local/lib/python3.13/site-packages/aiohttp-3.13.2.dist-info/METADATA'
+    runtime = FakeContainerRuntime(
+        {
+            **_library_probes(image),
+            **_library_finds(
+                image,
+                '/usr/local',
+                r_listing=f'{ggplot}\n{dplyr}\n',
+                python_listing=f'{aiohttp}\n',
+            ),
+            (str(image), ('cat', ggplot)): 'Package: ggplot2\nVersion: 3.5.1\n',
+            (str(image), ('cat', dplyr)): _DPLYR_TEXT,
+            (str(image), ('cat', aiohttp)): _AIOHTTP_TEXT,
+        }
+    )
+
+    packages = scan_container_root(tmp_path, runtime)
+
+    assert [(library.ecosystem, library.name) for library in packages[0].versions[0].libraries] == [
+        ('python', 'aiohttp'),
+        ('r', 'dplyr'),
+        ('r', 'ggplot2'),
+    ]
+
+
+def test_should_return_the_same_libraries_on_every_scan_when_find_lists_them_out_of_order(
+    tmp_path: Path,
+) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    ggplot = '/usr/local/lib/R/site-library/ggplot2/DESCRIPTION'
+    dplyr = '/usr/local/lib/R/site-library/dplyr/DESCRIPTION'
+    responses = {
+        **_library_probes(image),
+        **_library_finds(image, '/usr/local', r_listing=f'{ggplot}\n{dplyr}\n'),
+        (str(image), ('cat', ggplot)): 'Package: ggplot2\nVersion: 3.5.1\n',
+        (str(image), ('cat', dplyr)): _DPLYR_TEXT,
+    }
+
+    first = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+    second = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    assert first == second
+    assert [library.name for library in first[0].versions[0].libraries] == ['dplyr', 'ggplot2']
+
+
+def test_should_not_probe_for_libraries_when_the_image_has_an_empty_path(tmp_path: Path) -> None:
+    """The guard for every pre-library test in this file: an empty PATH must
+    issue exactly the two env probes and nothing else."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    runtime = _RecordingRuntime(_env_probes(image))
+
+    scan_container_root(tmp_path, runtime)
+
+    assert [command for _, command in runtime.commands] == [
+        ('sh', '-c', 'echo $PATH'),
+        ('sh', '-c', 'echo $MANPATH'),
+    ]

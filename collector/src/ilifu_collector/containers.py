@@ -33,14 +33,28 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Mapping, Sequence
+from pathlib import Path, PurePosixPath
 from typing import Final
 
+from ilifu_collector.libraries import (
+    ECOSYSTEM_PYTHON,
+    ECOSYSTEM_R,
+    Ecosystem,
+    library_from_metadata_text,
+    python_metadata_find_command,
+    r_metadata_find_command,
+)
 from ilifu_collector.manpage_naming import parse_manpage_filename
 from ilifu_collector.runtime import ContainerExecutionError, ContainerRuntime
 from ilifu_collector.walking import sorted_descendant_files
-from ilifu_contracts.snapshot import BinaryPayload, ManPagePayload, PackagePayload, VersionPayload
+from ilifu_contracts.snapshot import (
+    BinaryPayload,
+    LibraryPayload,
+    ManPagePayload,
+    PackagePayload,
+    VersionPayload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +225,116 @@ def _scan_image(
         env=env,
         binaries=binaries,
         manpages=manpages,
+        libraries=_scan_libraries(image_path, runtime, path_dirs),
     )
+
+
+#: The same rule as `modules.py`'s prefix derivation: an install prefix is
+#: whatever a PATH entry named `bin` or `sbin` hangs off.
+_PREFIX_BIN_DIR_NAMES: Final = frozenset({'bin', 'sbin'})
+
+
+def _install_prefixes(path_dirs: list[str]) -> list[str]:
+    """Install prefixes named by the image's own PATH, in PATH order, deduped.
+
+    Deliberately *without* `modules.py`'s system-prefix exclusion, and this
+    is the difference that makes container library scanning work at all:
+    that exclusion stops a module claiming the *host's* libraries, but
+    inside an image `/usr/local` IS the payload — rocker images put R at
+    `/usr/local/lib/R/site-library`, conda images at
+    `/opt/conda/lib/python3.x/site-packages`. PATH order is kept because it
+    is the precedence order: when two prefixes carry the same distribution,
+    the first on PATH is the copy the image's own interpreter imports, and
+    `_scan_libraries`' first-seen-wins dedup turns that into the answer.
+    """
+    return list(
+        dict.fromkeys(
+            str(PurePosixPath(directory).parent)
+            for directory in path_dirs
+            if PurePosixPath(directory).name in _PREFIX_BIN_DIR_NAMES
+        )
+    )
+
+
+def _scan_libraries(
+    image_path: Path, runtime: ContainerRuntime, path_dirs: list[str]
+) -> list[LibraryPayload]:
+    """Every R library and Python distribution installed inside `image_path`.
+
+    The container half of `libraries.py`: the same layouts, rendered as two
+    bounded in-image `find`s per prefix by the builders that live beside the
+    layout constants, then one `cat` per metadata file — the same per-file
+    cost profile as the man walk, absorbed after the first scan by the
+    digest-skip. (Batching every `cat` into one delimited `sh` loop was
+    measured at ~100× fewer execs and rejected: a metadata body containing
+    the delimiter line would silently shift every following library's
+    version onto the wrong name — the exact corruption class `libraries.py`
+    exists to prevent.)
+
+    find lists in readdir order, so hits are sorted before reading: python
+    by path for determinism alone, R by `_r_metadata_sort_key` so
+    `site-library` precedes `library` — the copy `library(x)` actually
+    loads — before first-seen-wins dedup turns order into the answer.
+    """
+    found: dict[tuple[str, str], LibraryPayload] = {}
+    for prefix in _install_prefixes(path_dirs):
+        r_files = sorted(
+            _find_metadata_files(image_path, runtime, prefix, r_metadata_find_command(prefix)),
+            key=_r_metadata_sort_key,
+        )
+        python_files = sorted(
+            _find_metadata_files(image_path, runtime, prefix, python_metadata_find_command(prefix))
+        )
+        ecosystems: tuple[tuple[Ecosystem, list[str]], ...] = (
+            (ECOSYSTEM_R, r_files),
+            (ECOSYSTEM_PYTHON, python_files),
+        )
+        for ecosystem, metadata_files in ecosystems:
+            for file_path in metadata_files:
+                text = _read_metadata_text(image_path, runtime, file_path)
+                if text is None:
+                    continue
+                library = library_from_metadata_text(
+                    text, ecosystem, source=f'{file_path} inside {image_path}'
+                )
+                if library is not None:
+                    found.setdefault((library.ecosystem, library.name), library)
+    return sorted(found.values(), key=lambda library: (library.ecosystem, library.name))
+
+
+def _find_metadata_files(
+    image_path: Path, runtime: ContainerRuntime, prefix: str, command: Sequence[str]
+) -> list[str]:
+    """The metadata paths `command` lists inside the image, or nothing.
+
+    The command itself already hides *missing* directories (`2>/dev/null ||
+    true`); an error here means the exec — sh, find, the image — broke, and
+    costs this prefix's listing with a warning, not the scan.
+    """
+    try:
+        listing = runtime.exec_capture(image_path, command)
+    except ContainerExecutionError:
+        logger.warning('could not list libraries under %s inside %s', prefix, image_path)
+        return []
+    return [line for line in (raw_line.strip() for raw_line in listing.splitlines()) if line]
+
+
+def _r_metadata_sort_key(file_path: str) -> tuple[int, str]:
+    """`site-library` hits before `library` hits, then by path.
+
+    A plain path sort would invert R's precedence — `library` sorts before
+    `site-library` lexically — and hand the dedup the bundled copy of a
+    package that `library(x)` would actually load from `site-library`.
+    """
+    return (0 if '/site-library/' in file_path else 1, file_path)
+
+
+def _read_metadata_text(image_path: Path, runtime: ContainerRuntime, file_path: str) -> str | None:
+    try:
+        return runtime.exec_capture(image_path, ('cat', file_path))
+    except ContainerExecutionError:
+        logger.warning('could not read library metadata %s inside %s', file_path, image_path)
+        return None
 
 
 def _compute_digest(image_path: Path) -> str:
