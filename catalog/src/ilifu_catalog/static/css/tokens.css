@@ -2,13 +2,16 @@
  * Design tokens — colour.
  *
  * Values are the exact hex table from
- * design_handoff_ilifu_software_catalog/README.md ("Design Tokens"). `:root`
- * carries the `idia` theme — the default, `theming.DEFAULT_THEME` — so the
- * page has sane colours even before `[data-theme]` is set.
- * `[data-theme="idia"]` repeats the same values explicitly so switching
- * *back* to idia from another theme is a plain attribute-selector match
- * rather than "falls through to :root", which would silently break if a
- * future theme were ever nested inside another selector.
+ * design_handoff_ilifu_software_catalog/README.md ("Design Tokens"). The
+ * default block carries the `idia` theme — `theming.DEFAULT_THEME` — for a
+ * missing or empty `data-theme`, so the page has sane colours before any
+ * theme is set; it is constrained to exactly those cases (see the comment
+ * on the block itself) so an explicitly-set theme wins regardless of where
+ * its block sits in this file. `[data-theme="idia"]` repeats the same
+ * values explicitly so switching *back* to idia from another theme is a
+ * plain attribute-selector match rather than "falls through to the
+ * default", which would silently break if a future theme were ever nested
+ * inside another selector.
  *
  * `--code` (terminal/code surface), `--field` (input surface) and
  * `--on-accent` (text drawn on accent fills) are kept distinct on purpose —
@@ -72,7 +75,16 @@
   --sel: #1c2b25;
 }
 
-:root,
+/*
+ * The default block anchors on `:root` *constrained to a missing or empty
+ * `data-theme`* — never bare `:root`, which ties with every
+ * `[data-theme=…]` block on specificity and beats any block written above
+ * it in source order (that is how `dark` briefly rendered idia). The
+ * constrained forms are (0,2,0), but they apply only when no theme is set,
+ * so no explicit selection ever has to out-rank them. A test pins this.
+ */
+:root:not([data-theme]),
+:root[data-theme=''],
 [data-theme='idia'] {
   --bg: #f4f6f8;
   --panel: #ffffff;

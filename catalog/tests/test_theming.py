@@ -182,6 +182,30 @@ def test_should_define_every_shipped_theme_as_its_own_token_block() -> None:
     assert set(_theme_tokens()) == VALID_THEMES
 
 
+def test_should_constrain_the_root_default_so_an_explicit_theme_always_wins() -> None:
+    """The default block must not use a bare `:root` selector.
+
+    Bare `:root` ties with every `[data-theme=…]` block on specificity
+    (0,1,0), so source order decides — and any theme block written *above*
+    the default block silently loses to it. That is exactly how `dark`
+    rendered idia after the default moved: `dark` was the one block sitting
+    before `:root`. Constraining the default to a missing or empty
+    `data-theme` makes block order irrelevant.
+    """
+    located = finders.find('css/tokens.css')
+    assert located is not None
+    stylesheet = Path(located).read_text()
+
+    root_selectors = [
+        line.strip() for line in stylesheet.splitlines() if line.strip().startswith(':root')
+    ]
+    assert root_selectors, 'the default block must still anchor on :root'
+    for selector in root_selectors:
+        assert selector.startswith((':root:not([data-theme])', ":root[data-theme='']")), (
+            f'unconstrained :root selector: {selector!r}'
+        )
+
+
 @pytest.mark.parametrize('theme', sorted(VALID_THEMES))
 def test_should_define_the_full_token_set_when_a_theme_ships_a_block(theme: str) -> None:
     """Every block defines exactly the twenty tokens the default block does.
