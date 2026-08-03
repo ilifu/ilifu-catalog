@@ -159,6 +159,12 @@ def _package_name_for(image_path: Path, root: Path) -> str:
 #: path, deliberately not an allowlist requiring SIF magic: an unrecognised
 #: file fails its probes fast and is recorded with empty listings, which is
 #: honest, while conversion burns minutes of CPU per exec and needs /tmp.
+#: The SIF magic *is* still checked, but in the other direction — a file
+#: that carries it is a SIF regardless of what its descriptor region holds
+#: at offset 1080, where UUIDs and free-form descriptor names can collide
+#: with the two ext bytes on a valid image.
+_SIF_MAGIC_OFFSET: Final = 32
+_SIF_MAGIC: Final = b'SIF_MAGIC'
 _SQUASHFS_MAGIC: Final = b'hsqs'
 _EXT_SUPERBLOCK_MAGIC_OFFSET: Final = 1080
 _EXT_SUPERBLOCK_MAGIC: Final = b'\x53\xef'
@@ -174,6 +180,8 @@ def _is_legacy_image_format(image_path: Path) -> bool:
     """
     with image_path.open('rb') as image_file:
         head = image_file.read(_SNIFF_LENGTH)
+    if head[_SIF_MAGIC_OFFSET : _SIF_MAGIC_OFFSET + len(_SIF_MAGIC)] == _SIF_MAGIC:
+        return False
     if head[: len(_SQUASHFS_MAGIC)] == _SQUASHFS_MAGIC:
         return True
     return head[_EXT_SUPERBLOCK_MAGIC_OFFSET:_SNIFF_LENGTH] == _EXT_SUPERBLOCK_MAGIC

@@ -362,6 +362,26 @@ def test_should_skip_an_ext_filesystem_image_when_discovery_sniffs_its_magic(
     assert 'legacy Singularity image' in caplog.text
 
 
+def test_should_scan_a_sif_whose_descriptor_bytes_collide_with_the_ext_magic(
+    tmp_path: Path,
+) -> None:
+    """A real SIF is a SIF, whatever sits at offset 1080.
+
+    SIF carries UUIDs, timestamps and free-form descriptor names in the range
+    the ext-superblock sniff reads, so a valid image can legitimately hold
+    0x53 0xEF at offset 1080 (~1 in 65536 of them will). The SIF magic at
+    offset 32 is checked first, so such an image is scanned, not silently
+    removed from the catalogue as 'legacy'.
+    """
+    sif_header = b'#!/usr/bin/env run-singularity\n\x00' + b'SIF_MAGIC'
+    collision = sif_header + b'\x00' * (1080 - len(sif_header)) + b'\x53\xef' + b'\x00' * 8
+    image_path = _write_image(tmp_path / 'blast' / '2.15.0.sif', collision)
+
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+
+    assert [package.name for package in packages] == ['blast']
+
+
 def test_should_scan_the_other_images_when_one_is_a_legacy_format(tmp_path: Path) -> None:
     _write_image(tmp_path / 'blast' / 'legacy.sif', b'hsqs' + b'\x00' * 64)
     good = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'a real image')
