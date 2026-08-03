@@ -331,6 +331,131 @@ def test_should_not_descend_into_a_directory_symlink_that_duplicates_a_package(
     assert [package.name for package in packages] == ['blast']
 
 
+def test_should_skip_a_squashfs_image_when_discovery_sniffs_its_magic(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A legacy Singularity image (squashfs, the 2.4+ default) renamed to
+    `.sif` makes apptainer convert it to a sandbox under /tmp on every exec —
+    36 minutes of CPU and a permission-denied FATAL, measured in production.
+    Sniffed and skipped at discovery instead."""
+    _write_image(tmp_path / 'legacy' / '1.0.sif', b'hsqs' + b'\x00' * 64)
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime({}))
+
+    assert packages == []
+    assert 'legacy Singularity image' in caplog.text
+
+
+def test_should_skip_an_ext_filesystem_image_when_discovery_sniffs_its_magic(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The other legacy shape: a raw ext2/3 filesystem image (Singularity
+    2.x's original format). Magic 0xEF53 at superblock offset 1080."""
+    _write_image(tmp_path / 'older' / '0.9.sif', b'\x00' * 1080 + b'\x53\xef' + b'\x00' * 8)
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime({}))
+
+    assert packages == []
+    assert 'legacy Singularity image' in caplog.text
+
+
+def test_should_scan_the_other_images_when_one_is_a_legacy_format(tmp_path: Path) -> None:
+    _write_image(tmp_path / 'blast' / 'legacy.sif', b'hsqs' + b'\x00' * 64)
+    good = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'a real image')
+
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(good)))
+
+    assert [version.version for version in packages[0].versions] == ['2.15.0']
+
+
+def test_should_warn_and_skip_an_image_that_cannot_be_sniffed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that vanishes (or turns unreadable) between the walk and the
+    sniff costs itself, never the scan."""
+    _write_image(tmp_path / 'gone' / '1.0.sif')
+    survivor = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    real_open = Path.open
+
+    def _open_unless_gone(self: Path, *args: object, **kwargs: object) -> object:
+        if 'gone' in self.parts:
+            raise PermissionError(f'permission denied: {self}')
+        return real_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, 'open', _open_unless_gone)
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(survivor)))
+
+    assert [package.name for package in packages] == ['blast']
+    assert 'could not read container image' in caplog.text
+
+
+def test_should_record_an_image_with_no_listings_when_its_probes_fail(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One broken image must cost its own listings, never the root's scan.
+
+    Production shape: apptainer exits FATAL on an image it cannot enter, the
+    unwrapped \\$PATH probe raised, and the whole scan died with exit 1 —
+    every other image on the root went unreported. The image is real (it has
+    a digest); what is unavailable is its contents, so it is recorded with
+    empty listings rather than dropped — dropping would remove it from the
+    catalogue under full-snapshot semantics.
+    """
+    _write_image(tmp_path / 'broken' / '1.0.sif', b'enterable by nothing')
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime({}))
+
+    (version,) = packages[0].versions
+    assert version.image_digest == _sha256_digest(b'enterable by nothing')
+    assert version.env == {}
+    assert version.binaries == []
+    assert version.manpages == []
+    assert 'could not probe' in caplog.text
+
+
+def test_should_scan_the_other_images_when_one_images_probes_fail(tmp_path: Path) -> None:
+    _write_image(tmp_path / 'broken' / '1.0.sif', b'enterable by nothing')
+    good = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'fine')
+
+    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(good)))
+
+    assert [package.name for package in packages] == ['blast', 'broken']
+    assert packages[0].versions[0].image_digest == _sha256_digest(b'fine')
+    assert packages[1].versions[0].binaries == []
+
+
+def test_should_skip_an_image_whose_bytes_vanish_before_hashing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sniffed fine, then unreadable at hashing (a deploy replacing images
+    mid-scan): the image is skipped — with no digest there is nothing
+    truthful to record — and its package vanishes with it when empty."""
+    _write_image(tmp_path / 'flaky' / '1.0.sif')
+    survivor = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    real_open = Path.open
+    calls = {'count': 0}
+
+    def _open_second_read_fails(self: Path, *args: object, **kwargs: object) -> object:
+        if 'flaky' in self.parts:
+            calls['count'] += 1
+            if calls['count'] > 1:
+                raise FileNotFoundError(f'vanished: {self}')
+        return real_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, 'open', _open_second_read_fails)
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(survivor)))
+
+    assert [package.name for package in packages] == ['blast']
+    assert 'could not read container image' in caplog.text
+
+
 def test_should_ignore_a_directory_named_like_an_image(tmp_path: Path) -> None:
     """A directory called `broken.sif` used to reach _compute_digest and
     crash the scan with IsADirectoryError."""
