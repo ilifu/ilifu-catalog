@@ -161,6 +161,10 @@ jobs:
             walking.py
             client.py
             cli.py
+            # The module that decides whether a container rescan happens at
+            # all: a bug here silently reuses stale payloads or silently
+            # rescans everything, and neither errors anywhere.
+            snapshot_cache.py
             # Matches BOTH tasks.py files (find matches by basename): the
             # ingest apply and the support notification. Same silent-failure
             # profile as the rest of this list — a bug in either loses work

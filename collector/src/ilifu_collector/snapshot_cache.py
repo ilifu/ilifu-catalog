@@ -27,12 +27,24 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Final
 
 from pydantic import ValidationError
 
 from ilifu_contracts.snapshot import PackagePayload, VersionPayload
 
 logger = logging.getLogger(__name__)
+
+#: Bumped whenever the scanner records something older payloads lack, so the
+#: digest-skip cannot reuse them. A cached payload from an older collector
+#: validates perfectly — that is exactly the trap: when library scanning
+#: landed, every pre-upgrade payload carried `libraries=[]`, and without this
+#: marker an unchanged image would have reused it forever, producing nothing
+#: on exactly the roots the feature was built for, with no error anywhere.
+#: The cost of a bump is one full rescan per container root. (1 = the
+#: unmarked, pre-library-scan file.)
+CACHE_FORMAT: Final = 2
+_FORMAT_KEY: Final = 'format'
 
 
 def default_cache_dir() -> Path:
@@ -65,10 +77,20 @@ def load_previous_versions(
     cache_file = cache_file_for(root, kind, cache_dir)
     try:
         raw = json.loads(cache_file.read_text())
+        if raw.get(_FORMAT_KEY) != CACHE_FORMAT:
+            # INFO, not WARNING: this is the expected event once per
+            # collector upgrade, and the cost is one full rescan.
+            logger.info(
+                'ignoring scan cache %s: cache format %r, this collector writes %r',
+                cache_file,
+                raw.get(_FORMAT_KEY),
+                CACHE_FORMAT,
+            )
+            return {}
         packages = [PackagePayload.model_validate(entry) for entry in raw['packages']]
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError, KeyError, TypeError, ValidationError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ValidationError) as error:
         logger.warning('ignoring unreadable scan cache %s: %s', cache_file, error)
         return {}
     return {
@@ -90,6 +112,7 @@ def save_scan(
     """
     cache_file = cache_file_for(root, kind, cache_dir)
     payload = {
+        _FORMAT_KEY: CACHE_FORMAT,
         'root': str(root),
         'kind': kind,
         'packages': [package.model_dump(mode='json') for package in packages],

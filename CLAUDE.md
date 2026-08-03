@@ -83,7 +83,8 @@ that lacks it silently tests the renderer only against a fake.
 **100%** on `ingest.py`, `manpages.py`, `search.py`, `categories.py`, `claims.py`,
 `backends.py`, `permissions.py`, `modules.py`, `containers.py`, `middleware.py`, `lmod.py`,
 `libraries.py`, `walking.py`, `client.py`, `cli.py` (the last two are the collector's
-transport — the code that carries the bearer token) and `tasks.py` (matched by basename, so
+transport — the code that carries the bearer token), `snapshot_cache.py` (what decides
+whether a container rescan happens at all) and `tasks.py` (matched by basename, so
 both of them: the ingest apply and the support notification). Reaching that with assertion-free tests
 defeats the purpose; the gate exists to make those modules trustworthy — they are the ones
 whose bugs are silent, losing most of a scan without erroring, or quietly granting or
