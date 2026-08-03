@@ -246,14 +246,19 @@ def apply_snapshot(
     """
     _require_declaration_matches_root(scan_root, declaration)
     application = _SnapshotApplication(scan_root, declaration, clock, render)
-    # TODO: serialise applies per root with `ScanRoot.objects.select_for_update()`
-    # inside this block. Celery is at-least-once, so a worker restart or a
-    # redelivered task can run two applies for one root concurrently: both create
-    # the same package slug and one fails on the unique constraint, or one's
-    # removal pass deletes versions the other just wrote. Left undone because
-    # proving a lock works needs a threaded transaction=True test that would be
-    # flaky in CI, and an untested locking change is how deadlocks arrive.
     with transaction.atomic():
+        # Serialise applies per root. Celery is at-least-once, so a worker
+        # restart or a redelivered task can run two applies for one root
+        # concurrently: both create the same package slug and one dies on the
+        # unique constraint, or one's removal pass deletes versions the other
+        # just wrote. The second transaction blocks on this row lock until
+        # the first commits, then diffs against the applied state — for the
+        # duplicate-delivery case, a no-op. One single-row lock taken as the
+        # transaction's first statement, so there is no second lock anywhere
+        # for it to deadlock against; a captured-queries test pins its
+        # presence (the threaded race test the original TODO feared would
+        # flake in CI is exactly what this design makes unnecessary).
+        ScanRoot.objects.select_for_update().get(pk=scan_root.pk)
         return application.run(packages)
 
 
