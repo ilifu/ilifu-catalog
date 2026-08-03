@@ -361,6 +361,32 @@ def test_should_tell_support_where_to_find_the_requester(client: Client) -> None
     assert 'Keycloak' in mail.outbox[0].body
 
 
+def test_should_attach_an_html_alternative_when_the_notification_sends(client: Client) -> None:
+    """The HTML part is a rendering of the same facts, not extra content."""
+    client.post(REQUEST_URL, _valid_payload())
+
+    sent = mail.outbox[0]
+    assert len(sent.alternatives) == 1
+    html_body, mimetype = sent.alternatives[0]
+    assert mimetype == 'text/html'
+    for marker in ('bwa-meth', '0.2.7', 'n.mokoena', 'Keycloak'):
+        assert marker in html_body
+
+
+def test_should_escape_markup_in_the_html_part_when_the_justification_contains_html(
+    client: Client,
+) -> None:
+    """The justification is the requester's own text; the HTML part must not
+    execute it, and the plain part must not mangle it."""
+    client.post(REQUEST_URL, _valid_payload(justification='<b>need & want</b>'))
+
+    sent = mail.outbox[0]
+    assert '<b>need & want</b>' in sent.body
+    html_body = sent.alternatives[0][0]
+    assert '<b>need & want</b>' not in html_body
+    assert '&lt;b&gt;need &amp; want&lt;/b&gt;' in html_body
+
+
 def test_should_not_promise_the_requester_an_email(client: Client, user: User) -> None:
     """The app has never been able to email a user, and now never will be.
 
@@ -395,7 +421,8 @@ def test_should_still_show_the_requester_success_when_the_notification_email_fai
     surfaces on the admin queue instead.
     """
     with mock.patch(
-        'ilifu_catalog.requests_app.tasks.send_mail', side_effect=RuntimeError('smtp is down')
+        'ilifu_catalog.requests_app.tasks.EmailMultiAlternatives',
+        side_effect=RuntimeError('smtp is down'),
     ):
         response = client.post(REQUEST_URL, _valid_payload())
 
@@ -415,7 +442,8 @@ def test_should_leave_support_notified_at_null_when_the_send_fails(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
     with mock.patch(
-        'ilifu_catalog.requests_app.tasks.send_mail', side_effect=RuntimeError('smtp is down')
+        'ilifu_catalog.requests_app.tasks.EmailMultiAlternatives',
+        side_effect=RuntimeError('smtp is down'),
     ):
         response = client.post(REQUEST_URL, _valid_payload())
 
@@ -456,11 +484,13 @@ def test_should_retry_and_notify_when_the_relay_fails_once_then_recovers(
     request = SoftwareRequest.objects.create(
         user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
     )
-    send_mail = mock.patch(
-        'ilifu_catalog.requests_app.tasks.send_mail',
-        side_effect=[SMTPException('greeting refused'), 1],
+    # `mock.DEFAULT` on the second construction: the task goes on to call
+    # `.attach_alternative()` and `.send()` on what the constructor returns.
+    email = mock.patch(
+        'ilifu_catalog.requests_app.tasks.EmailMultiAlternatives',
+        side_effect=[SMTPException('greeting refused'), mock.DEFAULT],
     )
-    with send_mail as patched:
+    with email as patched:
         notify_support_of_request.apply(args=[request.pk])
 
     assert patched.call_count == 2
@@ -475,11 +505,11 @@ def test_should_give_up_and_log_when_the_relay_never_recovers(
     request = SoftwareRequest.objects.create(
         user=user, name='bwa-meth', version='0.2.7', source_url='https://example.org'
     )
-    send_mail = mock.patch(
-        'ilifu_catalog.requests_app.tasks.send_mail',
+    email = mock.patch(
+        'ilifu_catalog.requests_app.tasks.EmailMultiAlternatives',
         side_effect=SMTPException('relay is gone'),
     )
-    with send_mail as patched:
+    with email as patched:
         notify_support_of_request.apply(args=[request.pk])
 
     # the first attempt plus max_retries=3
