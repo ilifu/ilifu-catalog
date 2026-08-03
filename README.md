@@ -127,8 +127,10 @@ changed yet. Watch the worker, or reload the screen a moment later.
 
 To try the pipeline without a cluster, point `--root` at a directory laid out the way the
 collector expects: `<root>/<name>/<version>.lua` for modules, `<root>/<name>/<version>.sif`
-for containers. A module root still needs lmod installed, since lmod is what reads it —
-whatever the modulefiles say, `module show` is the thing that resolves them.
+for containers — though container discovery is recursive, so a `.sif` at any depth is
+found, named after its parent directory (version = filename stem). A module root still
+needs lmod installed, since lmod is what reads it — whatever the modulefiles say,
+`module show` is the thing that resolves them.
 
 > **Restart the Celery containers after editing anything they run.** All three app services
 > bind-mount your working tree, so no rebuild is needed — but Celery has no autoreloader, so
@@ -338,7 +340,8 @@ rather than overlooked.
 8. **Three collector/ingest robustness defects** are recorded as `# TODO:` at their sites —
    `apptainer exec` has no timeout, concurrent applies for one root are unserialised, and the
    container digest-skip never engages. (The fourth, an unreadable directory aborting a whole
-   scan, is closed: `walking.py` is shared by `libraries.py` and `modules.py`, so both now log
+   scan, is closed: `walking.py` is shared by `libraries.py`, `modules.py` and
+   `containers.py`, so all three now log
    and continue. What is still missing is a *count* — the admin screen has nowhere to say "47
    directories were unreadable", so a permissions problem narrows the catalogue more quietly
    than it should.) The concurrency one is now slightly more reachable than it was:
