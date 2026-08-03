@@ -316,8 +316,8 @@ and knows nothing about the database; the server owns every interpretation step.
 |---|---|---|
 | Enumerate | `collector/lmod.py` | `spider -o spider-json <root>` for the module list, `module show <name>/<ver>` for each one's resolved directives. **lmod is a hard requirement** — see below. |
 | Modules | `collector/modules.py` | read every `prepend_path`/`setenv` out of lmod's output, walk the PATH dirs for executables and the MANPATH dirs for `man*/**`. The install prefix is derived from the PATH entry ending in `bin`. |
-| Libraries | `collector/libraries.py` | walk the derived prefix for `lib/R/library/*/DESCRIPTION` and `lib/python*/site-packages/*.dist-info/METADATA`. Filesystem only — nothing runs `Rscript` or `pip`. Module roots only; containers are not scanned for these yet. |
-| Containers | `collector/containers.py`, `runtime.py` | Recursive `*.sif` walk of the root (package = parent dir, version = stem; directory symlinks not followed; first image in sorted walk order wins a `(package, version)` collision). Then `apptainer exec <sif> sh -c 'echo $PATH'` (not `singularity`), list those dirs inside the image (flat — PATH semantics), recursive man walk. |
+| Libraries | `collector/libraries.py` (+ `containers.py` for images) | Module roots: walk the derived prefix for `lib{,64}/R/{site-,}library/*/DESCRIPTION` and `lib{,64}/python*/site-packages/*` metadata. Container images: the same layouts through `ContainerRuntime` — two bounded in-image `find`s per PATH-derived prefix (the command builders live in `libraries.py` beside the layout constants) plus one `cat` per metadata file, same parser, same `(ecosystem, name)` dedup. The system-prefix exclusion is **module-only** — inside an image `/usr/local` is the payload — and prefixes come from the image's own `PATH` in PATH order, so a conda install outranks the distro's. `dist-packages` (Debian) is read container-side only. Filesystem/`cat` only — nothing runs `Rscript` or `pip`, on either side. |
+| Containers | `collector/containers.py`, `runtime.py` | Recursive `*.sif` walk of the root (package = parent dir, version = stem; directory symlinks not followed; first image in sorted walk order wins a `(package, version)` collision). Legacy-format files (squashfs/ext magic — pre-SIF Singularity, whatever their extension) are skipped at discovery with a warning: apptainer would convert them to a /tmp sandbox per exec. Then `apptainer exec <sif> sh -c 'echo $PATH'` (not `singularity`), list those dirs inside the image (flat — PATH semantics), recursive man walk, and the library scan (see the Libraries row). An image whose probes fail is recorded with its digest and empty listings rather than dropped — absence means removal — and never kills the root's scan. |
 | Upload | `collector/client.py` → `software/api.py` | full snapshot per root, chunked; open → N package batches → complete. Every body is gzipped and each distinct man page's roff is sent once per batch (`SnapshotBatch.blobs`); the server inflates in `software/middleware.py` and re-expands in `snapshots.resolve_manpage_blobs`. Measured: 17.8 MB of JSON → a 1.4 MB largest request. |
 | Stage | `software/snapshots.py` | batches held in `INGEST_REDIS_URL` (its own logical DB) with a TTL until the apply runs. |
 | Diff & apply | `software/ingest.py` via `software/tasks.py` | off the request cycle; writes `ChangeEvent` rows (added/updated/removed). |
@@ -330,7 +330,9 @@ Three robustness properties, each once a recorded gap: every `apptainer exec` is
 listing, not the watcher's life); the container **digest-skip engages** via
 `collector/snapshot_cache.py`, which persists the last *accepted* upload per `(root, kind)`
 in a local JSON file (`--cache-dir` / `ILIFU_COLLECTOR_CACHE_DIR`, XDG default — a lost or
-corrupt cache is one full rescan, never a failed one); and applies for one root serialise on
+corrupt cache is one full rescan, never a failed one; the file carries a `CACHE_FORMAT`
+marker, so a collector upgrade that records new payload content ignores the old cache and
+rescans once, at INFO); and applies for one root serialise on
 a `select_for_update` of the `ScanRoot` row, so a redelivered `/complete`'s duplicate apply
 blocks and then no-ops.
 

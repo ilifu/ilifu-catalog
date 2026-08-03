@@ -353,6 +353,9 @@ LMOD_DIR=/usr/share/lmod/lmod/libexec
 # Container roots only. The digest-skip cache defaults to the service
 # user's XDG cache dir; a system account with no usable $HOME needs it
 # pointed somewhere writable, or every rescan re-execs every image.
+# The first container scan after a collector upgrade may ignore the
+# cache (its format marker changed) and re-enter every image — expect
+# one long run per container root after a deploy, then normal speed.
 #ILIFU_COLLECTOR_CACHE_DIR=/var/cache/ilifu-collector
 # Seconds before one hung `apptainer exec` is abandoned (default 60).
 #ILIFU_COLLECTOR_EXEC_TIMEOUT=60

@@ -10,7 +10,7 @@ R libraries and Python distributions installed alongside them.
 
 That last one is why searching for `ggplot2` or `numpy` works. Nothing on the cluster is
 *named* either — they live inside `R/4.4.1` and `python/3.13.2` — so they are first-class
-search results that tell you which module provides them.
+search results that tell you which module or container provides them.
 
 Signed-in users get search, version detail, man pages and a software-request form. Anonymous
 visitors get a names-only public list. Administrators configure which filesystem roots are
@@ -321,18 +321,12 @@ rather than overlooked.
    duration, failed jobs, job count, and live watcher liveness. Each is shown as
    `not measured` or replaced with something real rather than estimated. Closing them means
    the collector reporting durations and outcomes, so both sides of `contracts/` move.
-4. **Container roots are not scanned for libraries.** A module scan reads the R and Python
-   libraries installed in its prefix; the RStudio and python-ml *containers* report none,
-   because reading them means listing paths inside the image. Their wrapper modulefiles
-   point `PATH` at a directory of shell scripts, so the derived prefix is correctly not an
-   install prefix and the scan finds nothing rather than erroring. Closing it is
-   `libraries.py`'s logic again, expressed through `ContainerRuntime`.
-5. **A library never counts as "already installed" on the request form.** `check_name_exists`
+4. **A library never counts as "already installed" on the request form.** `check_name_exists`
    matches packages and binaries only, so requesting `pandas` is not told it is vendored
    inside one Python install. That is sometimes exactly the useful answer and sometimes a
    way to suppress a legitimate request for a standalone module; it needs an ops decision,
    not a code change.
-6. **Unreadable directories are skipped without a count.** A directory the collector cannot
+5. **Unreadable directories are skipped without a count.** A directory the collector cannot
    read costs only its own subtree — `walking.py` is shared by `libraries.py`, `modules.py`
    and `containers.py`, so all three log and continue — but the admin screen has nowhere to
    say "47 directories were unreadable", so a permissions problem narrows the catalogue more
@@ -342,7 +336,7 @@ rather than overlooked.
    applies serialise on the `ScanRoot` row lock so a `/complete` retry's duplicate apply
    blocks and then no-ops, and the collector caches its last uploaded scan per root to feed
    the digest-skip.)
-7. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+6. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next
