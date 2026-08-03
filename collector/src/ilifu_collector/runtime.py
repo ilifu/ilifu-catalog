@@ -20,6 +20,15 @@ class ContainerExecutionError(Exception):
     """Raised when a command executed inside a container image fails."""
 
 
+#: How long one `apptainer exec` may take before it is abandoned. Chosen as
+#: the tighter of the two candidates offered against real ilifu usage: a
+#: pathological root with many hung images wastes at most a minute per
+#: command, and a legitimately cold multi-GB .sif on shared storage that
+#: needs longer is what `--exec-timeout` exists for — an operator decision,
+#: not a release.
+DEFAULT_EXEC_TIMEOUT_SECONDS: float = 60.0
+
+
 class ContainerRuntime(Protocol):
     """Anything that can run a command inside a `.sif` image and capture stdout."""
 
@@ -37,18 +46,28 @@ class ApptainerRuntime:
     # what this collector shells out to.
     """
 
+    def __init__(self, timeout_seconds: float = DEFAULT_EXEC_TIMEOUT_SECONDS) -> None:
+        self.timeout_seconds = timeout_seconds
+
     def exec_capture(self, image_path: Path, command: Sequence[str]) -> str:
-        # TODO: pass a timeout. Without one a single hung or pathological image
-        # blocks the collector indefinitely, and `watch` never scans again.
-        # Needs a sensible value chosen against real ilifu images rather than
-        # guessed, since a cold .sif on shared storage can legitimately take a
-        # while to start.
-        completed = subprocess.run(
-            ['apptainer', 'exec', str(image_path), *command],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        # A timeout, so a single hung or pathological image cannot block the
+        # collector indefinitely and stop `watch` from ever scanning again.
+        # `TimeoutExpired` becomes the same `ContainerExecutionError` every
+        # caller already logs and skips on: the image loses its own listing,
+        # the scan carries on.
+        try:
+            completed = subprocess.run(
+                ['apptainer', 'exec', str(image_path), *command],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ContainerExecutionError(
+                f'apptainer exec {image_path} {list(command)!r} timed out '
+                f'after {self.timeout_seconds}s'
+            ) from error
         if completed.returncode != 0:
             raise ContainerExecutionError(
                 f'apptainer exec {image_path} {list(command)!r} failed '

@@ -68,6 +68,62 @@ class TestRunScan:
         assert len(calls) == 1
         assert calls[0][0] == tmp_path
 
+    def test_should_build_the_runtime_with_the_exec_timeout_when_kind_is_container(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_runtimes = []
+
+        def _fake_scan_container_root(root: Path, runtime: object) -> list[PackagePayload]:
+            captured_runtimes.append(runtime)
+            return []
+
+        monkeypatch.setattr('ilifu_collector.cli.scan_container_root', _fake_scan_container_root)
+        fake_client = Mock()
+        fake_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
+
+        run_scan(
+            tmp_path,
+            'container',
+            'https://api.test',
+            'token',
+            50,
+            exec_timeout=7.5,
+            client_factory=lambda: fake_client,
+        )
+
+        assert captured_runtimes[0].timeout_seconds == 7.5
+
+    def test_should_pass_the_exec_timeout_through_when_scan_is_invoked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_kwargs = {}
+
+        def _fake_run_scan(*args: object, **kwargs: object) -> SnapshotAccepted:
+            captured_kwargs.update(kwargs)
+            return SnapshotAccepted(snapshot_id=7)
+
+        monkeypatch.setattr('ilifu_collector.cli.run_scan', _fake_run_scan)
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'module',
+                '--api-base-url',
+                'https://api.test',
+                '--token',
+                'secret',
+                '--exec-timeout',
+                '7.5',
+            ],
+        )
+
+        assert invocation.exit_code == 0
+        assert captured_kwargs['exec_timeout'] == 7.5
+
     def test_should_pass_the_scanned_packages_to_the_client(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
