@@ -69,6 +69,21 @@ def test_should_keep_the_model_choices_equal_to_the_valid_themes() -> None:
     assert set(Theme.values) == VALID_THEMES
 
 
+def test_should_leave_data_theme_empty_when_a_view_forgets_to_pass_a_theme() -> None:
+    """`base.html` must not carry its own copy of the default theme.
+
+    An empty `data-theme` matches no `[data-theme=…]` block, so the CSS
+    `:root` default — the one copy `tokens.css` keeps aligned with
+    `DEFAULT_THEME` — applies. A literal fallback in the template was a
+    third copy of the default, drifting silently on the next change.
+    """
+    from django.template.loader import render_to_string
+
+    html = render_to_string('base.html', {})
+
+    assert 'data-theme=""' in html
+
+
 def test_should_label_and_order_exactly_the_valid_themes() -> None:
     """`THEME_LABELS`' docstring promises this test; `THEME_ORDER` gets the
     same guard because a stray entry there renders a menu item whose theme
