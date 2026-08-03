@@ -48,7 +48,9 @@ class TestRunScan:
     ) -> None:
         calls = []
 
-        def _fake_scan_container_root(root: Path, runtime: object) -> list[PackagePayload]:
+        def _fake_scan_container_root(
+            root: Path, runtime: object, previous_versions: object = None
+        ) -> list[PackagePayload]:
             calls.append((root, runtime))
             return []
 
@@ -73,7 +75,9 @@ class TestRunScan:
     ) -> None:
         captured_runtimes = []
 
-        def _fake_scan_container_root(root: Path, runtime: object) -> list[PackagePayload]:
+        def _fake_scan_container_root(
+            root: Path, runtime: object, previous_versions: object = None
+        ) -> list[PackagePayload]:
             captured_runtimes.append(runtime)
             return []
 
@@ -92,6 +96,159 @@ class TestRunScan:
         )
 
         assert captured_runtimes[0].timeout_seconds == 7.5
+
+    def test_should_pass_the_cached_previous_scan_when_rescanning_a_container_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The digest-skip only engages if a prior scan reaches the scanner."""
+        from ilifu_collector.snapshot_cache import save_scan
+        from ilifu_contracts.snapshot import VersionPayload
+
+        cached_version = VersionPayload(
+            version='2.15.0',
+            image_path='/images/blast/2.15.0.sif',
+            image_digest='sha256:abc',
+            env={},
+        )
+        cache_dir = tmp_path / 'cache'
+        save_scan(
+            tmp_path,
+            'container',
+            [PackagePayload(name='blast', versions=[cached_version])],
+            cache_dir=cache_dir,
+        )
+        captured = {}
+
+        def _fake_scan_container_root(
+            root: Path, runtime: object, previous_versions: object = None
+        ) -> list[PackagePayload]:
+            captured['previous_versions'] = previous_versions
+            return []
+
+        monkeypatch.setattr('ilifu_collector.cli.scan_container_root', _fake_scan_container_root)
+        fake_client = Mock()
+        fake_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
+
+        run_scan(
+            tmp_path,
+            'container',
+            'https://api.test',
+            'token',
+            50,
+            cache_dir=cache_dir,
+            client_factory=lambda: fake_client,
+        )
+
+        assert captured['previous_versions'] == {'/images/blast/2.15.0.sif': cached_version}
+
+    def test_should_cache_the_scan_only_after_the_upload_is_accepted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An upload the server refused must not poison the next scan's
+        previous-versions with payloads the server never received."""
+        from ilifu_collector.snapshot_cache import load_previous_versions
+        from ilifu_contracts.snapshot import VersionPayload
+
+        scanned = [
+            PackagePayload(
+                name='blast',
+                versions=[
+                    VersionPayload(
+                        version='2.15.0',
+                        image_path='/images/blast/2.15.0.sif',
+                        image_digest='sha256:abc',
+                        env={},
+                    )
+                ],
+            )
+        ]
+        monkeypatch.setattr(
+            'ilifu_collector.cli.scan_container_root', lambda root, runtime, **kwargs: scanned
+        )
+        cache_dir = tmp_path / 'cache'
+        failing_client = Mock()
+        failing_client.upload.side_effect = RuntimeError('server said no')
+
+        with pytest.raises(RuntimeError, match='server said no'):
+            run_scan(
+                tmp_path,
+                'container',
+                'https://api.test',
+                'token',
+                50,
+                cache_dir=cache_dir,
+                client_factory=lambda: failing_client,
+            )
+
+        assert load_previous_versions(tmp_path, 'container', cache_dir=cache_dir) == {}
+
+        accepting_client = Mock()
+        accepting_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
+        run_scan(
+            tmp_path,
+            'container',
+            'https://api.test',
+            'token',
+            50,
+            cache_dir=cache_dir,
+            client_factory=lambda: accepting_client,
+        )
+
+        cached = load_previous_versions(tmp_path, 'container', cache_dir=cache_dir)
+        assert set(cached) == {'/images/blast/2.15.0.sif'}
+
+    def test_should_not_touch_the_cache_when_scanning_a_module_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`scan_module_root` takes no previous scan, so a module scan must
+        neither read nor write cache files."""
+        monkeypatch.setattr('ilifu_collector.cli.scan_module_root', lambda root, lmod: [])
+        cache_dir = tmp_path / 'cache'
+        fake_client = Mock()
+        fake_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
+
+        run_scan(
+            tmp_path,
+            'module',
+            'https://api.test',
+            'token',
+            50,
+            cache_dir=cache_dir,
+            client_factory=lambda: fake_client,
+        )
+
+        assert not cache_dir.exists()
+
+    def test_should_pass_the_cache_dir_through_when_scan_is_invoked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_kwargs = {}
+
+        def _fake_run_scan(*args: object, **kwargs: object) -> SnapshotAccepted:
+            captured_kwargs.update(kwargs)
+            return SnapshotAccepted(snapshot_id=7)
+
+        monkeypatch.setattr('ilifu_collector.cli.run_scan', _fake_run_scan)
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'module',
+                '--api-base-url',
+                'https://api.test',
+                '--token',
+                'secret',
+                '--cache-dir',
+                str(tmp_path / 'somewhere'),
+            ],
+        )
+
+        assert invocation.exit_code == 0
+        assert captured_kwargs['cache_dir'] == tmp_path / 'somewhere'
 
     def test_should_pass_the_exec_timeout_through_when_scan_is_invoked(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
