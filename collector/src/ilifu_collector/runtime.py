@@ -20,6 +20,19 @@ class ContainerExecutionError(Exception):
     """Raised when a command executed inside a container image fails."""
 
 
+class ApptainerNotAvailableError(Exception):
+    """Raised when the `apptainer` binary itself cannot be run at all.
+
+    Deliberately neither a `ContainerExecutionError` nor an `OSError`: the
+    first is "this image lost its own listing, carry on", and `containers.py`
+    treats the second as "this image file is unreadable, skip it" — both
+    per-image degradations. A runtime that cannot exec *anything* has to
+    abort the scan loudly instead, the way `LmodNotAvailableError` does for
+    module roots, or a node missing apptainer uploads an empty snapshot and
+    reports success.
+    """
+
+
 #: How long one `apptainer exec` may take before it is abandoned. Chosen as
 #: the tighter of the two candidates offered against real ilifu usage: a
 #: pathological root with many hung images wastes at most a minute per
@@ -55,11 +68,18 @@ class ApptainerRuntime:
         # `TimeoutExpired` becomes the same `ContainerExecutionError` every
         # caller already logs and skips on: the image loses its own listing,
         # the scan carries on.
+        # `encoding=` and `errors=` are not optional (the same rule as
+        # `libraries._read_metadata_headers`): without them the codec is
+        # strict and locale-dependent, and one latin-1 byte in a `cat`-ed
+        # DESCRIPTION raises `UnicodeDecodeError` — a `ValueError` no caller
+        # catches, so a single accented author name inside one image would
+        # abort the whole root's scan.
         try:
             completed = subprocess.run(
                 ['apptainer', 'exec', str(image_path), *command],
                 capture_output=True,
-                text=True,
+                encoding='utf-8',
+                errors='replace',
                 check=False,
                 timeout=self.timeout_seconds,
             )
@@ -68,6 +88,10 @@ class ApptainerRuntime:
                 f'apptainer exec {image_path} {list(command)!r} timed out '
                 f'after {self.timeout_seconds}s'
             ) from error
+        except OSError as error:
+            # The spawn itself failed — apptainer missing from PATH, or not
+            # executable. Nothing about the image can be concluded from that.
+            raise ApptainerNotAvailableError(f'cannot run apptainer: {error}') from error
         if completed.returncode != 0:
             raise ContainerExecutionError(
                 f'apptainer exec {image_path} {list(command)!r} failed '

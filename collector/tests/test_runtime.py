@@ -12,7 +12,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from ilifu_collector.runtime import ApptainerRuntime, ContainerExecutionError, FakeContainerRuntime
+from ilifu_collector.runtime import (
+    ApptainerNotAvailableError,
+    ApptainerRuntime,
+    ContainerExecutionError,
+    FakeContainerRuntime,
+)
 
 
 class TestApptainerRuntime:
@@ -32,10 +37,70 @@ class TestApptainerRuntime:
         run_mock.assert_called_once_with(
             ['apptainer', 'exec', '/images/blast.sif', 'sh', '-c', 'echo $PATH'],
             capture_output=True,
-            text=True,
+            encoding='utf-8',
+            errors='replace',
             check=False,
             timeout=60.0,
         )
+
+    def test_should_replace_invalid_bytes_when_the_image_emits_non_utf8_output(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A latin-1 DESCRIPTION inside an image must not abort the root's scan.
+
+        Real subprocess, fake `apptainer`: a script on PATH emitting byte 0xE9
+        (a latin-1 `é`, common in CRAN Author fields). Strict decoding would
+        raise `UnicodeDecodeError` — a `ValueError` no caller catches, so one
+        accented author name would kill the whole container root's scan.
+        """
+        fake_bin = tmp_path / 'bin'
+        fake_bin.mkdir()
+        fake_apptainer = fake_bin / 'apptainer'
+        fake_apptainer.write_text('#!/bin/sh\nprintf "Auth\\351or"\n')
+        fake_apptainer.chmod(0o755)
+        monkeypatch.setenv('PATH', str(fake_bin))
+
+        output = ApptainerRuntime().exec_capture(Path('/images/rocker.sif'), ('cat', '/x'))
+
+        assert output == 'Auth�or'
+
+    def test_should_raise_apptainer_not_available_when_the_binary_is_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A missing apptainer binary is a misconfiguration, not a bad image.
+
+        `FileNotFoundError` is an `OSError`, and `containers.py` skips images
+        on `OSError` — so without this translation a collector run on a node
+        without apptainer silently uploads an empty snapshot and exits 0.
+        """
+        monkeypatch.setattr(
+            subprocess, 'run', Mock(side_effect=FileNotFoundError(2, 'No such file or directory'))
+        )
+
+        with pytest.raises(ApptainerNotAvailableError, match='cannot run apptainer'):
+            ApptainerRuntime().exec_capture(Path('/images/blast.sif'), ('true',))
+
+    def test_should_raise_apptainer_not_available_when_the_binary_is_not_executable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            subprocess, 'run', Mock(side_effect=PermissionError(13, 'Permission denied'))
+        )
+
+        with pytest.raises(ApptainerNotAvailableError, match='cannot run apptainer'):
+            ApptainerRuntime().exec_capture(Path('/images/blast.sif'), ('true',))
+
+    def test_should_not_raise_apptainer_not_available_as_a_container_execution_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The two failures must stay distinguishable: an execution error costs
+        one image its listing; an unavailable runtime must abort the scan."""
+        monkeypatch.setattr(subprocess, 'run', Mock(side_effect=FileNotFoundError(2, 'nope')))
+
+        with pytest.raises(ApptainerNotAvailableError) as caught:
+            ApptainerRuntime().exec_capture(Path('/images/blast.sif'), ('true',))
+        assert not isinstance(caught.value, ContainerExecutionError)
+        assert not isinstance(caught.value, OSError)
 
     def test_should_pass_a_custom_timeout_when_one_is_configured(
         self, monkeypatch: pytest.MonkeyPatch
