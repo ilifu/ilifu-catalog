@@ -38,8 +38,10 @@ from ilifu_collector.lmod import (
 from ilifu_collector.modules import scan_module_root
 from ilifu_collector.runtime import (
     DEFAULT_EXEC_TIMEOUT_SECONDS,
+    ApptainerNotAvailableError,
     ApptainerRuntime,
     ContainerRuntime,
+    find_apptainer,
 )
 from ilifu_collector.snapshot_cache import load_previous_versions, save_scan
 from ilifu_contracts.snapshot import SnapshotAccepted, SnapshotOpen
@@ -190,10 +192,11 @@ def scan(
             exec_timeout=exec_timeout,
             cache_dir=cache_dir,
         )
-    except LmodNotAvailableError as error:
-        # Surfaced as a CLI error rather than a traceback: this is the failure
-        # someone meets when they run the collector on the wrong machine, and
-        # the fix (run it on a node that has the modules) is a sentence.
+    except (LmodNotAvailableError, ApptainerNotAvailableError) as error:
+        # Surfaced as a CLI error rather than a traceback: both are the
+        # failure someone meets when they run the collector on the wrong
+        # machine, and the fix (run it on a node that has the tool) is a
+        # sentence.
         raise typer.BadParameter(str(error)) from error
     typer.echo(f'snapshot {acceptance.snapshot_id} {acceptance.status}')
 
@@ -297,16 +300,16 @@ def watch(
     snapshot_kind = _validate_kind(kind)
     _validate_api_base_url(api_base_url)
     # Checked up front, the same way `scan` does, so running the watcher on a
-    # machine without lmod fails immediately with a sentence rather than at
-    # the first filesystem event with a traceback — by which time it is a
-    # systemd unit nobody is watching. `_watch_loop` deliberately swallows
-    # errors from a *rescan*, which would otherwise turn this permanent
-    # misconfiguration into a silent loop that never scans anything.
-    if snapshot_kind == 'module':
-        try:
-            find_lmod()
-        except LmodNotAvailableError as error:
-            raise typer.BadParameter(str(error)) from error
+    # machine without its kind's tool fails immediately with a sentence rather
+    # than at the first filesystem event with a traceback — by which time it
+    # is a systemd unit nobody is watching. `_watch_loop` deliberately
+    # swallows errors from a *rescan*, which would otherwise turn this
+    # permanent misconfiguration into a silent loop that never scans anything.
+    required_tool_check = find_lmod if snapshot_kind == 'module' else find_apptainer
+    try:
+        required_tool_check()
+    except (LmodNotAvailableError, ApptainerNotAvailableError) as error:
+        raise typer.BadParameter(str(error)) from error
 
     def rescan() -> None:
         logger.info('rescanning %s', root)

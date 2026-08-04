@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from ilifu_collector.cli import _DebouncedRescanHandler, _watch_loop, app, run_scan
 from ilifu_collector.containers import ContainerScanResult
 from ilifu_collector.lmod import LmodNotAvailableError
+from ilifu_collector.runtime import ApptainerNotAvailableError
 from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted
 
 runner = CliRunner()
@@ -546,6 +547,37 @@ class TestScanCommand:
 
         assert invocation.exit_code != 0
 
+    def test_should_explain_itself_when_apptainer_is_not_installed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The container-kind twin of the lmod message: a node that cannot
+        run apptainer is a misconfiguration answered in a sentence, not a
+        traceback — and, since the OSError-swallowing fix, not a silently
+        empty snapshot either."""
+
+        def _no_apptainer(*args: object, **kwargs: object) -> None:
+            raise ApptainerNotAvailableError('cannot run apptainer: [Errno 2] No such file')
+
+        monkeypatch.setattr('ilifu_collector.cli.run_scan', _no_apptainer)
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'container',
+                '--api-base-url',
+                'https://api.test',
+                '--token',
+                'secret',
+            ],
+        )
+
+        assert invocation.exit_code != 0
+        assert 'cannot run apptainer' in invocation.output
+
 
 class TestDebouncedRescanHandler:
     def test_should_not_be_settled_before_any_event(self) -> None:
@@ -777,12 +809,14 @@ def test_should_refuse_to_start_watching_a_module_root_without_lmod(
 def test_should_start_watching_a_container_root_without_lmod(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The guard is scoped to module roots: container scanning never touches
-    # lmod, and refusing there would break the one kind that works on a host
-    # with only apptainer.
+    # The lmod guard is scoped to module roots: container scanning never
+    # touches lmod, and refusing there would break the one kind that works on
+    # a host with only apptainer — which is exactly what `which` fakes here.
     monkeypatch.delenv('LMOD_CMD', raising=False)
     monkeypatch.delenv('LMOD_DIR', raising=False)
-    monkeypatch.setattr(shutil, 'which', lambda _name: None)
+    monkeypatch.setattr(
+        shutil, 'which', lambda name: '/usr/bin/apptainer' if name == 'apptainer' else None
+    )
     monkeypatch.setattr('ilifu_collector.cli.Observer', Mock())
     monkeypatch.setattr('ilifu_collector.cli._watch_loop', Mock())
 
@@ -802,3 +836,31 @@ def test_should_start_watching_a_container_root_without_lmod(
     )
 
     assert invocation.exit_code == 0
+
+
+def test_should_refuse_to_start_watching_a_container_root_without_apptainer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The container twin of the up-front lmod check, for the same reason:
+    `_watch_loop` swallows rescan errors to survive transient failures, so
+    without this a missing apptainer is a watcher that logs the same failure
+    forever from a systemd unit nobody is reading."""
+    monkeypatch.setattr(shutil, 'which', lambda _name: None)
+
+    invocation = runner.invoke(
+        app,
+        [
+            'watch',
+            '--root',
+            str(tmp_path),
+            '--kind',
+            'container',
+            '--api-base-url',
+            'https://api.test',
+            '--token',
+            'secret',
+        ],
+    )
+
+    assert invocation.exit_code != 0
+    assert 'apptainer was not found' in invocation.output

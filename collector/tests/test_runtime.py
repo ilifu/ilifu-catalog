@@ -6,6 +6,7 @@ stub `subprocess.run` so they never require apptainer to be installed.
 tests use instead.
 """
 
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock
@@ -17,6 +18,7 @@ from ilifu_collector.runtime import (
     ApptainerRuntime,
     ContainerExecutionError,
     FakeContainerRuntime,
+    find_apptainer,
 )
 
 
@@ -145,6 +147,23 @@ class TestApptainerRuntime:
 
         with pytest.raises(ContainerExecutionError, match='no such file or directory'):
             runtime.exec_capture(Path('/images/blast.sif'), ('cat', '/missing'))
+
+
+class TestFindApptainer:
+    def test_should_return_the_binary_path_when_apptainer_is_on_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/apptainer')
+
+        assert find_apptainer() == '/usr/bin/apptainer'
+
+    def test_should_raise_apptainer_not_available_when_nothing_is_on_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(shutil, 'which', lambda name: None)
+
+        with pytest.raises(ApptainerNotAvailableError, match='apptainer was not found'):
+            find_apptainer()
 
 
 class TestFakeContainerRuntime:

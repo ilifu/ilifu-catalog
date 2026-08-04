@@ -10,6 +10,7 @@ tests can run in plain CI containers where apptainer is not installed, while
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -40,6 +41,23 @@ class ApptainerNotAvailableError(Exception):
 #: needs longer is what `--exec-timeout` exists for — an operator decision,
 #: not a release.
 DEFAULT_EXEC_TIMEOUT_SECONDS: float = 60.0
+
+
+def find_apptainer() -> str:
+    """The apptainer binary's path, or `ApptainerNotAvailableError`.
+
+    The up-front form of the check `exec_capture` performs implicitly, for
+    the same reason `watch` checks lmod before starting its observer: the
+    watch loop deliberately survives rescan failures, so a missing binary
+    found *there* is a daemon logging the same failure forever rather than
+    a sentence at start-up.
+    """
+    apptainer_path = shutil.which('apptainer')
+    if apptainer_path is None:
+        raise ApptainerNotAvailableError(
+            'apptainer was not found on PATH; run the collector on a node with apptainer installed'
+        )
+    return apptainer_path
 
 
 class ContainerRuntime(Protocol):
