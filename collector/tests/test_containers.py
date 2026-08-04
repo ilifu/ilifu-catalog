@@ -797,13 +797,25 @@ def test_should_report_one_entry_when_two_prefixes_carry_the_same_distribution(
     assert library.version == '2.1.0'
 
 
-def test_should_ignore_a_path_entry_that_is_not_a_bin_directory(tmp_path: Path) -> None:
+def test_should_treat_a_non_bin_path_entry_as_its_own_prefix(tmp_path: Path) -> None:
+    """`modules._derive_prefix`'s documented fallback, mirrored: real installs
+    (git-lfs, gocryptfs) drop executables at the top of their prefix, so a
+    PATH entry that is not a bin directory *is* the prefix. Ignoring such
+    entries scanned an image installing R under `/opt/tools/lib` as having
+    no libraries at all — silently, on every rescan."""
     image = _write_image(tmp_path / 'tools' / '1.0.sif')
-    runtime = _RecordingRuntime(_library_probes(image, path_value='/opt/tools\n'))
+    description = '/opt/tools/lib/R/site-library/dplyr/DESCRIPTION'
+    responses = {
+        **_library_probes(image, path_value='/opt/tools\n'),
+        **_library_finds(image, '/opt/tools', r_listing=f'{description}\n'),
+        (str(image), ('cat', description)): _DPLYR_TEXT,
+    }
+    runtime = _RecordingRuntime(responses)
 
     packages = _scan(tmp_path, runtime)
 
-    assert packages[0].versions[0].libraries == []
+    (library,) = packages[0].versions[0].libraries
+    assert library.name == 'dplyr'
     assert r_metadata_find_command('/opt') not in [command for _, command in runtime.commands]
 
 

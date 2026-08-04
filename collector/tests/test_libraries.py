@@ -19,11 +19,23 @@ import pytest
 from ilifu_collector.libraries import (
     ECOSYSTEM_PYTHON,
     ECOSYSTEM_R,
+    PREFIX_BIN_DIR_NAMES,
     library_from_metadata_text,
     python_metadata_find_command,
     r_metadata_find_command,
     scan_libraries,
 )
+
+
+def test_should_share_one_bin_dir_rule_between_the_two_scanners() -> None:
+    """A copy that drifts makes module and container roots derive different
+    prefixes from the same PATH — one side silently reporting no libraries,
+    the exact failure the shared-constants arrangement exists to prevent."""
+    from ilifu_collector import containers, modules
+
+    assert modules.PREFIX_BIN_DIR_NAMES is PREFIX_BIN_DIR_NAMES
+    assert containers.PREFIX_BIN_DIR_NAMES is PREFIX_BIN_DIR_NAMES
+
 
 # `/software/common/R/4.4.1/lib/R/library/dplyr/DESCRIPTION`, abridged. Note
 # the continuation lines and the `Description:` field, which a naive

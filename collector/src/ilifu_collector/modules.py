@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-from ilifu_collector.libraries import scan_libraries
+from ilifu_collector.libraries import PREFIX_BIN_DIR_NAMES, scan_libraries
 from ilifu_collector.lmod import LmodQueryError, LmodRuntime, ModuleRecord
 from ilifu_collector.manpage_naming import parse_manpage_filename
 from ilifu_collector.walking import is_executable_file, is_readable_file, sorted_children
@@ -78,8 +78,6 @@ _HELP_BLOCK_OPEN = 'help(['
 _HELP_BLOCK_CLOSE = ']])'
 
 #: Directory names that sit *inside* an install prefix rather than being it.
-_BIN_DIR_NAMES: Final = frozenset({'bin', 'sbin'})
-
 #: Prefixes that are the machine, not an install. A modulefile putting
 #: `/usr/local/bin` on `PATH` derives `/usr/local`, under which sits the
 #: host's own Python and R — so a library scan there reports hundreds of the
@@ -225,7 +223,7 @@ def _derive_prefix(path_dirs: list[str], record: ModuleRecord) -> str:
     """
     for directory in path_dirs:
         candidate = PurePosixPath(directory)
-        if candidate.name in _BIN_DIR_NAMES:
+        if candidate.name in PREFIX_BIN_DIR_NAMES:
             return str(candidate.parent)
     if path_dirs:
         return path_dirs[0]

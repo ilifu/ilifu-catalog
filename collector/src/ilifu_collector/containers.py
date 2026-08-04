@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -41,6 +41,7 @@ from typing import Final
 from ilifu_collector.libraries import (
     ECOSYSTEM_PYTHON,
     ECOSYSTEM_R,
+    PREFIX_BIN_DIR_NAMES,
     Ecosystem,
     library_from_metadata_text,
     python_metadata_find_command,
@@ -317,13 +318,15 @@ def _scan_image(
     )
 
 
-#: The same rule as `modules.py`'s prefix derivation: an install prefix is
-#: whatever a PATH entry named `bin` or `sbin` hangs off.
-_PREFIX_BIN_DIR_NAMES: Final = frozenset({'bin', 'sbin'})
-
-
 def _install_prefixes(path_dirs: list[str]) -> list[str]:
     """Install prefixes named by the image's own PATH, in PATH order, deduped.
+
+    Per entry, the same rule as `modules._derive_prefix` (via the shared
+    `PREFIX_BIN_DIR_NAMES`): an entry named `bin` or `sbin` is
+    `<prefix>/bin`-shaped, so its parent is the prefix; any other entry is
+    treated as a prefix itself — real installs (`git-lfs`, `gocryptfs`) drop
+    executables at the top of their prefix, and a wrapper-script directory
+    simply has nothing under it for a library scan to find.
 
     Deliberately *without* `modules.py`'s system-prefix exclusion, and this
     is the difference that makes container library scanning work at all:
@@ -335,13 +338,11 @@ def _install_prefixes(path_dirs: list[str]) -> list[str]:
     the first on PATH is the copy the image's own interpreter imports, and
     `_scan_libraries`' first-seen-wins dedup turns that into the answer.
     """
-    return list(
-        dict.fromkeys(
-            str(PurePosixPath(directory).parent)
-            for directory in path_dirs
-            if PurePosixPath(directory).name in _PREFIX_BIN_DIR_NAMES
-        )
-    )
+    prefixes = []
+    for directory in path_dirs:
+        entry = PurePosixPath(directory)
+        prefixes.append(str(entry.parent) if entry.name in PREFIX_BIN_DIR_NAMES else str(entry))
+    return list(dict.fromkeys(prefixes))
 
 
 def _scan_libraries(
@@ -362,6 +363,12 @@ def _scan_libraries(
     version onto the wrong name — the exact corruption class `libraries.py`
     exists to prevent.)
 
+    TODO: revisit that rejection with a per-scan random nonce as the
+    delimiter — unguessable by image content, which dissolves the corruption
+    objection — and fold the two per-prefix finds into one. Its own PR: it
+    changes the in-image protocol and deserves its own tests, and the cost
+    it addresses is the one-off full rescan a CACHE_FORMAT bump forces.
+
     find lists in readdir order, so hits are sorted before reading: python
     by path for determinism alone, R by `_r_metadata_sort_key` so
     `site-library` precedes `library` — the copy `library(x)` actually
@@ -369,24 +376,21 @@ def _scan_libraries(
     """
     found: dict[tuple[str, str], LibraryPayload] = {}
     for prefix in _install_prefixes(path_dirs):
-        r_files = sorted(
-            _find_metadata_files(
-                image_path, runtime, prefix, r_metadata_find_command(prefix), failures
-            ),
-            key=_r_metadata_sort_key,
-        )
-        python_files = sorted(
-            _find_metadata_files(
-                image_path, runtime, prefix, python_metadata_find_command(prefix), failures
+        for ecosystem, build_find_command, sort_key in _ECOSYSTEM_FINDS:
+            metadata_files = sorted(
+                _find_metadata_files(
+                    image_path, runtime, prefix, build_find_command(prefix), failures
+                ),
+                key=sort_key,
             )
-        )
-        ecosystems: tuple[tuple[Ecosystem, list[str]], ...] = (
-            (ECOSYSTEM_R, r_files),
-            (ECOSYSTEM_PYTHON, python_files),
-        )
-        for ecosystem, metadata_files in ecosystems:
             for file_path in metadata_files:
-                text = _read_metadata_text(image_path, runtime, file_path, failures)
+                text = _read_file_text(
+                    image_path,
+                    runtime,
+                    file_path,
+                    failures,
+                    'could not read library metadata %s inside %s',
+                )
                 if text is None:
                     continue
                 library = library_from_metadata_text(
@@ -406,17 +410,21 @@ def _find_metadata_files(
 ) -> list[str]:
     """The metadata paths `command` lists inside the image, or nothing.
 
-    The command itself already hides *missing* directories (`2>/dev/null`);
-    an error here means the exec — sh, find, the image — broke, and costs
-    this prefix's listing with a warning, not the scan.
+    The command itself already hides *missing* directories (`2>/dev/null`
+    with find's partial-error exit tolerated); an error here means the exec
+    — sh, find, the image — broke, and costs this prefix's listing with a
+    warning, not the scan.
     """
-    try:
-        listing = runtime.exec_capture(image_path, command)
-    except ContainerExecutionError:
-        logger.warning('could not list libraries under %s inside %s', prefix, image_path)
-        failures.mark()
-        return []
-    return [line for line in (raw_line.strip() for raw_line in listing.splitlines()) if line]
+    lines = _exec_lines(
+        image_path,
+        runtime,
+        command,
+        failures,
+        'could not list libraries under %s inside %s',
+        prefix,
+        image_path,
+    )
+    return lines if lines is not None else []
 
 
 def _r_metadata_sort_key(file_path: str) -> tuple[int, str]:
@@ -429,13 +437,62 @@ def _r_metadata_sort_key(file_path: str) -> tuple[int, str]:
     return (0 if '/site-library/' in file_path else 1, file_path)
 
 
-def _read_metadata_text(
-    image_path: Path, runtime: ContainerRuntime, file_path: str, failures: _ProbeFailures
-) -> str | None:
+_FindCommandBuilder = Callable[[str], tuple[str, str, str]]
+_MetadataSortKey = Callable[[str], tuple[int, str]]
+_EcosystemFind = tuple[Ecosystem, _FindCommandBuilder, _MetadataSortKey | None]
+
+#: One row per ecosystem — the find builder and the hit-ordering rule —
+#: so `_scan_libraries` grows a third ecosystem by adding a row, not by
+#: threading a fourth name through its nested loops. `None` sorts by path.
+_ECOSYSTEM_FINDS: Final[tuple[_EcosystemFind, ...]] = (
+    (ECOSYSTEM_R, r_metadata_find_command, _r_metadata_sort_key),
+    (ECOSYSTEM_PYTHON, python_metadata_find_command, None),
+)
+
+
+def _exec_lines(
+    image_path: Path,
+    runtime: ContainerRuntime,
+    command: Sequence[str],
+    failures: _ProbeFailures,
+    failure_message: str,
+    *failure_args: object,
+) -> list[str] | None:
+    """`command`'s stdout as stripped, non-empty lines — or None on failure.
+
+    Every in-image listing tokenises through here, so handling a new output
+    shape (CRLF images, a move to `find -print0`) is one edit rather than
+    one per listing, where a missed copy silently loses that listing's
+    entries. Failure warns with `failure_message`, marks the payload
+    degraded, and returns None so callers can distinguish it from an empty
+    listing.
+    """
     try:
-        return runtime.exec_capture(image_path, ('cat', file_path))
+        listing = runtime.exec_capture(image_path, command)
     except ContainerExecutionError:
-        logger.warning('could not read library metadata %s inside %s', file_path, image_path)
+        logger.warning(failure_message, *failure_args)
+        failures.mark()
+        return None
+    return [line for line in (raw_line.strip() for raw_line in listing.splitlines()) if line]
+
+
+def _read_file_text(
+    image_path: Path,
+    runtime: ContainerRuntime,
+    file_path: str,
+    failures: _ProbeFailures,
+    failure_message: str,
+) -> str | None:
+    """One in-image file's text via `cat` — `zcat` for `.gz` — or None.
+
+    Failure warns with `failure_message` (formatted with the file and image
+    paths) and marks the payload degraded: the next scan re-reads.
+    """
+    read_command = ('zcat', file_path) if file_path.endswith('.gz') else ('cat', file_path)
+    try:
+        return runtime.exec_capture(image_path, read_command)
+    except ContainerExecutionError:
+        logger.warning(failure_message, file_path, image_path)
         failures.mark()
         return None
 
@@ -456,36 +513,34 @@ def _split_colon_path(raw_value: str) -> list[str]:
 def _list_executables(
     image_path: Path, runtime: ContainerRuntime, directory: str, failures: _ProbeFailures
 ) -> list[BinaryPayload]:
-    try:
-        listing = runtime.exec_capture(
-            image_path, ('find', directory, '-maxdepth', '1', '-type', 'f', '-executable')
-        )
-    except ContainerExecutionError:
-        logger.warning('could not list %s inside %s', directory, image_path)
-        failures.mark()
-        return []
-
-    return [
-        BinaryPayload(name=Path(line).name, path=line)
-        for line in (raw_line.strip() for raw_line in listing.splitlines())
-        if line
-    ]
+    lines = _exec_lines(
+        image_path,
+        runtime,
+        ('find', directory, '-maxdepth', '1', '-type', 'f', '-executable'),
+        failures,
+        'could not list %s inside %s',
+        directory,
+        image_path,
+    )
+    return [BinaryPayload(name=Path(line).name, path=line) for line in lines or []]
 
 
 def _read_manpages(
     image_path: Path, runtime: ContainerRuntime, directory: str, failures: _ProbeFailures
 ) -> list[ManPagePayload]:
-    try:
-        listing = runtime.exec_capture(image_path, ('find', directory, '-type', 'f'))
-    except ContainerExecutionError:
-        logger.warning('could not list man pages under %s inside %s', directory, image_path)
-        failures.mark()
-        return []
+    lines = _exec_lines(
+        image_path,
+        runtime,
+        ('find', directory, '-type', 'f'),
+        failures,
+        'could not list man pages under %s inside %s',
+        directory,
+        image_path,
+    )
 
     manpages = []
-    for raw_line in listing.splitlines():
-        file_path = raw_line.strip()
-        if not file_path or not Path(file_path).parent.name.startswith('man'):
+    for file_path in lines or []:
+        if not Path(file_path).parent.name.startswith('man'):
             continue
 
         parsed_name = parse_manpage_filename(Path(file_path).name)
@@ -494,20 +549,10 @@ def _read_manpages(
             continue
         name, section = parsed_name
 
-        roff = _read_manpage_text(image_path, runtime, file_path, failures)
+        roff = _read_file_text(
+            image_path, runtime, file_path, failures, 'could not read man page %s inside %s'
+        )
         if roff is None:
             continue
         manpages.append(ManPagePayload(name=name, section=section, roff=roff))
     return manpages
-
-
-def _read_manpage_text(
-    image_path: Path, runtime: ContainerRuntime, file_path: str, failures: _ProbeFailures
-) -> str | None:
-    read_command = ('zcat', file_path) if file_path.endswith('.gz') else ('cat', file_path)
-    try:
-        return runtime.exec_capture(image_path, read_command)
-    except ContainerExecutionError:
-        logger.warning('could not read man page %s inside %s', file_path, image_path)
-        failures.mark()
-        return None

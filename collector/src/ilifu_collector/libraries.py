@@ -13,9 +13,13 @@ metadata parser are shared with the container scanner (`containers.py`),
 which reaches the same files *inside* an image: the `*_metadata_find_command`
 builders render the layouts as in-image `find` commands, and
 `library_from_metadata_text` parses what an in-image `cat` returned. Keeping
-the builders here, beside the constants they render, means a new layout is
-one edit — forgetting the second file would silently under-report, which is
-the failure this module exists to prevent.
+the builders here, beside the constants they render, keeps every layout
+change in this one file — forgetting a second *file* would silently
+under-report, which is the failure this module exists to prevent. It is
+still two *forms* in this file, though: the walk and the find patterns each
+encode the layouts, and they deliberately disagree about `dist-packages`
+(see `_PYTHON_PACKAGES_DIR_NAMES`) — so a layout edit means touching the
+walk functions and the constants both, and deciding for each side.
 
 ## Filesystem only
 
@@ -72,6 +76,14 @@ Ecosystem = Literal['r', 'python']
 
 ECOSYSTEM_R: Final[Ecosystem] = 'r'
 ECOSYSTEM_PYTHON: Final[Ecosystem] = 'python'
+
+#: A PATH entry named one of these is `<prefix>/bin`-shaped, so its parent
+#: is the install prefix. One constant because both scanners derive prefixes
+#: with the same rule (`modules._derive_prefix`,
+#: `containers._install_prefixes`) — as separate copies, editing one made
+#: module and container roots derive different prefixes from the same PATH,
+#: which surfaces as one side silently reporting no libraries.
+PREFIX_BIN_DIR_NAMES: Final = frozenset({'bin', 'sbin'})
 
 #: Both, because the RHEL family — the usual HPC base — installs 64-bit
 #: Python and R under `lib64`. Where `lib` is a symlink to `lib64` the same
