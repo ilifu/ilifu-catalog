@@ -310,6 +310,14 @@ cd /opt/ilifu-catalog && git checkout <git-sha>
 uv sync --frozen --package ilifu-catalog-collector
 ```
 
+**On a release that changes the ingest contract, deploy the web stack first.** The
+contract is `extra='forbid'`: a collector checked out ahead of the server sends fields the
+server doesn't recognise yet, and every upload 422s until the web stack catches up. Deploy
+and migrate the web stack, restart `worker` and `beat`, *then* check out the new SHA here
+— pinning both sides to the same SHA (above) only works if the web side got there first.
+The failure is loud and recoverable (the systemd unit fails, nothing is applied), never
+silent data loss, but there is no reason to hit it.
+
 `--package ilifu-catalog-collector` installs the collector and its dependencies only — no
 Django, no Postgres driver — from the workspace lockfile. Keep the flag on `uv run` too: a
 bare `uv run` re-syncs the environment against the workspace root instead, quietly
