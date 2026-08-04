@@ -17,7 +17,10 @@ Every read or write error is a warning and an empty answer — a lost cache
 costs one full rescan; an unwritable one costs the *next* scan its skip —
 and the scan itself never fails on it. Saving happens only after the
 server accepts the upload, so a refused snapshot cannot poison the next
-scan's previous-versions with payloads the server never received.
+scan's previous-versions with payloads the server never received — and
+acceptance is not application, so `cli.run_scan` additionally declines to
+save a scan that found nothing, which the server accepts up front and
+refuses later, in the background apply this collector never observes.
 """
 
 from __future__ import annotations

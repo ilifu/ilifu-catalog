@@ -109,8 +109,9 @@ def run_scan(
     after the server accepts the upload — module scans have no such input
     and touch no cache. Only *cleanly* scanned payloads are written back:
     a degraded payload in the cache would satisfy the digest-skip forever,
-    so the image it blanked could never heal. `cache_dir=None` means the
-    XDG default.
+    so the image it blanked could never heal. A scan that found nothing
+    writes nothing back at all, because the server accepts such a snapshot
+    and only refuses it later. `cache_dir=None` means the XDG default.
     """
     container_result: ContainerScanResult | None = None
     if kind == 'module':
@@ -148,7 +149,20 @@ def run_scan(
     finally:
         client.close()
     if container_result is not None:
-        save_scan(root, kind, container_result.cacheable_packages(), cache_dir)
+        if packages:
+            save_scan(root, kind, container_result.cacheable_packages(), cache_dir)
+        else:
+            # `acceptance` is the API's answer, not the apply's: the server
+            # refuses an empty snapshot for a populated root in its background
+            # apply, which this collector never sees. Saving here would throw
+            # away every payload the digest-skip needs on behalf of a snapshot
+            # about to be discarded, so the one scan that already found
+            # nothing would also cost the next one a full re-probe of the root.
+            logger.warning(
+                'not caching the empty scan of %s; the previous scan cache stands, '
+                'so unchanged images can still be skipped next time',
+                root,
+            )
     return acceptance
 
 

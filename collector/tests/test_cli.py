@@ -252,6 +252,52 @@ class TestRunScan:
         cached = load_previous_versions(tmp_path, 'container', cache_dir=cache_dir)
         assert set(cached) == {'/images/blast/2.15.0.sif'}
 
+    def test_should_keep_the_previous_scan_cache_when_a_container_scan_finds_no_packages(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The server accepts an empty upload and refuses it later, in the
+        background apply — so caching it would discard every payload the
+        digest-skip needs on behalf of a snapshot that is about to be thrown
+        away, and the next scan would re-probe the whole root."""
+        from ilifu_collector.snapshot_cache import load_previous_versions, save_scan
+        from ilifu_contracts.snapshot import VersionPayload
+
+        cached_version = VersionPayload(
+            version='2.15.0',
+            image_path='/images/blast/2.15.0.sif',
+            image_digest='sha256:abc',
+            env={},
+        )
+        cache_dir = tmp_path / 'cache'
+        save_scan(
+            tmp_path,
+            'container',
+            [PackagePayload(name='blast', versions=[cached_version])],
+            cache_dir=cache_dir,
+        )
+        monkeypatch.setattr(
+            'ilifu_collector.cli.scan_container_root',
+            lambda root, runtime, **kwargs: _container_result(),
+        )
+        fake_client = Mock()
+        fake_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
+
+        with caplog.at_level('WARNING'):
+            run_scan(
+                tmp_path,
+                'container',
+                'https://api.test',
+                'token',
+                50,
+                cache_dir=cache_dir,
+                client_factory=lambda: fake_client,
+            )
+
+        assert load_previous_versions(tmp_path, 'container', cache_dir=cache_dir) == {
+            '/images/blast/2.15.0.sif': cached_version
+        }
+        assert 'not caching the empty scan' in caplog.text
+
     def test_should_warn_when_a_scan_finds_no_packages(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
