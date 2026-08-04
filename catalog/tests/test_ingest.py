@@ -955,6 +955,32 @@ def test_should_keep_the_stored_definition_file_when_a_scan_does_not_report_one(
     assert (report.added, report.updated, report.removed) == (0, 0, 0)
 
 
+def test_should_clear_the_definition_file_when_the_image_is_rebuilt_and_its_inspect_fails() -> None:
+    """The keep-on-None rule is justified by "the digest is unchanged, so no
+    later scan re-reads it" — which does not hold when the digest changes in
+    the same update. A rebuilt image (new digest) whose own inspect failed
+    must not go on showing the replaced image's recipe as its provenance.
+    """
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+    _apply(
+        scan_root, [_package('casa', [_container_version(deffile='Bootstrap: docker')], blurb=None)]
+    )
+
+    report = _apply(
+        scan_root,
+        [_package('casa', [_container_version(digest='sha256:bbbb', deffile=None)], blurb=None)],
+    )
+
+    version = Version.objects.get()
+    assert version.image_digest == 'sha256:bbbb'
+    assert version.deffile is None
+    assert (report.added, report.updated, report.removed) == (0, 1, 0)
+    assert (
+        'definition file'
+        in ChangeEvent.objects.get(kind=ChangeEventKind.UPDATED).target_description
+    )
+
+
 def test_should_not_report_a_change_when_the_definition_file_is_unchanged() -> None:
     scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
     _apply(
