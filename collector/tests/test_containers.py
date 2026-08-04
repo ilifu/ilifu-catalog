@@ -1153,6 +1153,40 @@ def test_should_reuse_the_cached_payload_when_an_image_cannot_be_hashed(
     assert 'reusing its last uploaded scan' in caplog.text
 
 
+def test_should_reuse_the_cached_payload_when_an_image_cannot_be_sniffed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The legacy sniff is the *first* read of every image, so a read blip
+    reaches it before the hash — and dropping the image there would remove it
+    from the catalogue with its last complete payload sitting in the cache.
+    An unreadable file gets one answer, whichever read notices first."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    cached = VersionPayload(
+        version='2.15.0',
+        image_path=str(image),
+        image_digest='sha256:previously-uploaded',
+        env={'PATH': ['/opt/blast/bin']},
+    )
+    real_open = Path.open
+
+    def _open_fails_for_the_image(self: Path, *args: object, **kwargs: object) -> object:
+        if self == image:
+            raise OSError(f'stale NFS handle: {self}')
+        return real_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, 'open', _open_fails_for_the_image)
+
+    with caplog.at_level(logging.WARNING):
+        result = scan_container_root(
+            tmp_path, FakeContainerRuntime({}), previous_versions={str(image): cached}
+        )
+
+    assert [package.name for package in result.packages] == ['blast']
+    assert result.packages[0].versions == [cached]
+    assert result.degraded_image_paths == frozenset()
+    assert 'reusing its last uploaded scan' in caplog.text
+
+
 def test_should_propagate_an_unavailable_runtime_instead_of_skipping_every_image(
     tmp_path: Path,
 ) -> None:

@@ -187,9 +187,15 @@ def _discover_images(root: Path) -> dict[str, dict[str, Path]]:
     for image_path in sorted_descendant_files(root, _IMAGE_NAME_PATTERN):
         try:
             legacy = _is_legacy_image_format(image_path)
-        except OSError as error:
-            logger.warning('could not read container image %s: %s', image_path, error)
-            continue
+        except OSError:
+            # An unreadable image is discovered anyway. This is the first
+            # read of the file, so a blip (EIO, a stale NFS handle) lands
+            # here before the hash — and skipping would silently drop the
+            # image, which full-snapshot semantics turn into a *removal*.
+            # The hash a moment later reads the same file and routes it to
+            # the one rule for an image that cannot be read: reuse its
+            # cached payload, or skip with a warning when there is none.
+            legacy = False
         if legacy:
             logger.warning(
                 'skipping legacy Singularity image %s: apptainer would convert it to a '
