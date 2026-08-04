@@ -79,6 +79,13 @@ def load_previous_versions(
     cache_file = cache_file_for(root, kind, cache_dir)
     try:
         raw = json.loads(cache_file.read_text())
+        if not isinstance(raw, dict):
+            # An explicit check rather than letting `.get` raise
+            # `AttributeError`: widening the except tuple to cover that would
+            # also silence a genuine collector bug (an `AttributeError` out
+            # of payload construction) as "unreadable cache" — a permanent
+            # full-rescan-per-scan with nothing to debug from.
+            raise ValueError(f'cache root is a JSON {type(raw).__name__}, not an object')
         if raw.get(_FORMAT_KEY) != CACHE_FORMAT:
             # INFO, not WARNING: this is the expected event once per
             # collector upgrade, and the cost is one full rescan.
@@ -92,7 +99,7 @@ def load_previous_versions(
         packages = [PackagePayload.model_validate(entry) for entry in raw['packages']]
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, ValidationError) as error:
+    except (OSError, ValueError, KeyError, TypeError, ValidationError) as error:
         logger.warning('ignoring unreadable scan cache %s: %s', cache_file, error)
         return {}
     return {

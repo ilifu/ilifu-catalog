@@ -202,3 +202,28 @@ def test_should_warn_and_return_nothing_when_the_cache_is_not_an_object(
 
     assert previous == {}
     assert 'ignoring unreadable scan cache' in caplog.text
+
+
+def test_should_let_a_code_bug_escape_rather_than_masking_it_as_an_unreadable_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The except tuple guards against cache *content*, not collector bugs.
+
+    `AttributeError` was in the tuple only to stand in for a type check on
+    the parsed JSON — which also silenced any future `AttributeError` from
+    payload construction as 'ignoring unreadable scan cache', answered with
+    a full rescan on every scan, forever, with nothing to debug from. On a
+    module whose coverage gate exists because its bugs are silent, a code
+    bug must stay a traceback.
+    """
+    save_scan(Path('/software/containers'), 'container', [_package()], cache_dir=tmp_path)
+
+    def _renamed_field_bug(entry: object) -> None:
+        raise AttributeError("'PackagePayload' object has no attribute 'versions'")
+
+    monkeypatch.setattr(
+        'ilifu_collector.snapshot_cache.PackagePayload.model_validate', _renamed_field_bug
+    )
+
+    with pytest.raises(AttributeError, match='has no attribute'):
+        load_previous_versions(Path('/software/containers'), 'container', cache_dir=tmp_path)
