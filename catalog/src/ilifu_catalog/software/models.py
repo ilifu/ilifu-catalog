@@ -309,6 +309,13 @@ class Version(models.Model):
     modulefile = models.CharField(max_length=500, blank=True, default='')
     image_path = models.CharField(max_length=500, blank=True, default='')
     image_digest = models.CharField(max_length=200, blank=True, default='')
+    # NOTE: nullable, which Django discourages on a text field, because here
+    # NULL and '' are different claims and the provenance tab says which:
+    # NULL means no scan has ever recorded a definition file for this image
+    # (an older collector, or an inspect that failed), '' means a scan looked
+    # and the image records none. Collapsing them would turn "we don't know"
+    # into "there is none", on the one tab whose entire purpose is being true.
+    deffile = models.TextField(null=True, blank=True, default=None)
 
     record_type = models.CharField(max_length=10, choices=SoftwareKind.choices)
     binaries_discovered_via = models.CharField(max_length=32, choices=BinaryDiscoveryMethod.choices)
@@ -347,6 +354,11 @@ class Version(models.Model):
             raise ValidationError(
                 'a version must set exactly one of {prefix, modulefile} (module) or '
                 '{image_path, image_digest} (container); got neither, or a partial set'
+            )
+        if self.deffile is not None and not is_container:
+            raise ValidationError(
+                'a definition file belongs to a container version; a module version '
+                'must leave it unset'
             )
 
     def save(self, *args: Any, **kwargs: Any) -> None:
@@ -402,7 +414,7 @@ class Library(models.Model):
     # NOTE: trigger-maintained, same as `Binary.search_vector` and for the
     # same reason — ingest writes these with `bulk_create`, for which Django
     # sends no `post_save`. It depends on `name` alone, its own row, so the
-    # 0006 migration uses Postgres' built-in `tsvector_update_trigger` rather
+    # 0004 migration uses Postgres' built-in `tsvector_update_trigger` rather
     # than the statement-level machinery `Package.search_vector` needs.
     search_vector = SearchVectorField(editable=False, null=True)
 
@@ -418,7 +430,7 @@ class Library(models.Model):
             GinIndex(fields=['search_vector'], name='lib_search_vector_gin'),
             # See the identical `# NOTE:` on `Package.Meta.indexes` — the
             # trigram index on `lower(name)` is created by hand-written SQL
-            # in the 0006 migration instead of `GinIndex(OpClass(...))`.
+            # in the 0004 migration instead of `GinIndex(OpClass(...))`.
         ]
 
     def __str__(self) -> str:
