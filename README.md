@@ -172,12 +172,14 @@ dependencies of its own, so a bare `uv sync` installs nothing at all.
 
 **Coverage is gated twice in CI.** The project as a whole must stay above 95%. A second,
 narrower gate requires **100%** on the modules where a bug is silent rather than loud — the
-ingest diff engine, the man renderer, search, the category mapper, the OIDC claim mapping,
-the request-body middleware, and the collector's parsers and scan cache (`ingest.py`,
-`manpages.py`, `search.py`, `categories.py`, `claims.py`, `middleware.py`, `modules.py`,
-`containers.py`, `lmod.py`, `libraries.py`, `snapshot_cache.py`). Reaching that number with
-assertion-free tests defeats the point;
-the gate exists to make those modules trustworthy, not to produce a badge.
+ingest diff engine, the man renderer, search, the category mapper, the OIDC claim mapping
+and auth backends, the request-body middleware, the collector's parsers, shared directory
+walker and scan cache, the collector's transport (the code that carries the bearer token),
+and the async tasks that apply an ingest or notify support (`ingest.py`, `manpages.py`,
+`search.py`, `categories.py`, `claims.py`, `backends.py`, `permissions.py`, `middleware.py`,
+`modules.py`, `containers.py`, `lmod.py`, `libraries.py`, `walking.py`, `snapshot_cache.py`,
+`client.py`, `cli.py`, `tasks.py`). Reaching that number with assertion-free tests defeats
+the point; the gate exists to make those modules trustworthy, not to produce a badge.
 
 The suite needs a real Postgres — SQLite cannot run the FTS or trigram code — and
 `settings/test.py` deliberately hardcodes `localhost:5432` so an exported `DATABASE_URL`
