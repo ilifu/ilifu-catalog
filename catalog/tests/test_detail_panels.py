@@ -126,6 +126,7 @@ def make_version(
     image_path: str = '/idia/software/containers/casa-6.6.4.sif',
     digest: str = 'sha256:4f1c9ae73b',
     digest_changed_at: Any = None,
+    deffile: str | None = None,
 ) -> Version:
     is_module = source == SoftwareKind.MODULE
     package = Package.objects.create(
@@ -156,6 +157,7 @@ def make_version(
         ),
         last_scanned=timezone.now(),
         digest_changed_at=digest_changed_at,
+        deffile=None if is_module else deffile,
     )
 
 
@@ -677,6 +679,40 @@ class TestProvenancePanel:
         assert panel.report_url.startswith('mailto:')
         assert 'casa' in panel.report_url
 
+    def test_should_show_the_stored_definition_file_when_a_container_records_one(self) -> None:
+        deffile = 'Bootstrap: docker\nFrom: ubuntu:22.04'
+        version = make_version(source=SoftwareKind.CONTAINER, deffile=deffile)
+
+        panel = build(version, tab='prov')
+
+        assert panel.definition is not None
+        assert panel.definition.text == deffile
+        assert panel.definition.note == ''
+
+    def test_should_say_the_image_records_none_when_the_definition_file_is_empty(self) -> None:
+        version = make_version(source=SoftwareKind.CONTAINER, deffile='')
+
+        panel = build(version, tab='prov')
+
+        assert panel.definition is not None
+        assert panel.definition.text == ''
+        assert 'No definition file is recorded in this image' in panel.definition.note
+
+    def test_should_say_it_has_not_been_collected_when_the_definition_file_is_null(self) -> None:
+        version = make_version(source=SoftwareKind.CONTAINER, deffile=None)
+
+        panel = build(version, tab='prov')
+
+        assert panel.definition is not None
+        assert panel.definition.text == ''
+        assert 'not' in panel.definition.note
+        assert 'No definition file is recorded' not in panel.definition.note
+
+    def test_should_offer_no_definition_block_when_the_version_is_a_module(self) -> None:
+        panel = build(make_version(), tab='prov')
+
+        assert panel.definition is None
+
 
 # --------------------------------------------------------------------------
 # the dispatcher
@@ -838,6 +874,29 @@ class TestRenderedPanels:
         assert 'data-panel="prov"' in body
         assert '/idia/modules/casa/6.6.4.lua' in body
         assert 'report a problem with this entry' in body
+
+    def test_should_render_the_definition_file_when_the_provenance_tab_is_selected(
+        self, client: Client
+    ) -> None:
+        make_version(source=SoftwareKind.CONTAINER, deffile='Bootstrap: docker\nFrom: ubuntu:22.04')
+
+        body = client.get(DETAIL_URL, {'pkg': 'casa', 'tab': 'prov'}).content.decode()
+
+        assert 'data-prov-deffile' in body
+        assert 'DEFINITION FILE' in body
+        assert 'Bootstrap: docker' in body
+
+    def test_should_escape_markup_when_a_definition_file_mentions_it(self, client: Client) -> None:
+        """A def file is arbitrary text off cluster storage: `%post` lines
+        full of shell and the odd `<tag>` must render as text, never parse."""
+        make_version(
+            source=SoftwareKind.CONTAINER, deffile='%post\n  echo "<script>alert(1)</script>"'
+        )
+
+        body = client.get(DETAIL_URL, {'pkg': 'casa', 'tab': 'prov'}).content.decode()
+
+        assert '&lt;script&gt;' in body
+        assert '<script>alert(1)</script>' not in body
 
     def test_should_offer_the_raw_roff_link_when_a_man_page_is_selected(
         self, client: Client

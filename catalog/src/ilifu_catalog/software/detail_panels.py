@@ -32,7 +32,9 @@ of the database to display one. Two small queries beat one large one here.
 
 The provenance tab exists to let a user verify the record themselves, so
 every value on it is read from the stored row — `Version.modulefile`,
-`Version.image_digest`, the `*_discovered_via` labels the collector chose.
+`Version.image_digest`, the `*_discovered_via` labels the collector chose,
+and for a container the definition file block, whose three states are
+`Version.deffile`'s three values verbatim (see `DefinitionFile`).
 The same rule governs the environment tab: variables come from the `EnvVar`
 rows ingest wrote, never from a plausible-looking f-string. A container's
 `SIF` row is the one synthesised entry and it is still a stored value
@@ -162,6 +164,12 @@ _NO_LIBRARIES: Final[str] = (
     'This version’s scan found no R library or Python site-packages tree in its prefix.'
 )
 _PROVENANCE_INTRO: Final[str] = 'Where this record came from, so you can verify it yourself.'
+_NO_DEFFILE_RECORDED: Final[str] = 'No definition file is recorded in this image.'
+_DEFFILE_NOT_COLLECTED: Final[str] = (
+    'This image’s definition file has not been collected — the image has not been '
+    'rescanned since the collector began reading definition files, or the last scan '
+    'could not read it.'
+)
 
 
 # --------------------------------------------------------------------------
@@ -262,10 +270,36 @@ class ProvenanceRow:
     value: str
 
 
+# NOTE: a deviation from the handoff, whose provenance tab (README §1, "Tab:
+# provenance") is key/value rows and the report line only. A definition file
+# is not a key/value — it is the build recipe, and it is the strongest
+# provenance a container version has. Flagged for design sign-off, like the
+# fifth tab in `views_catalog.TABS`.
+@dataclass(frozen=True)
+class DefinitionFile:
+    """The image's `apptainer inspect --deffile` output, or why there is none.
+
+    Exactly one of `text` and `note` is non-empty — the same "nothing to
+    show, and here is which kind of nothing" shape as `LibrariesPanel`'s
+    `empty_note` and `EnvironmentPanel`'s `variables_note`. The two notes
+    this distinguishes are the stored column's `''` and `NULL`, and the
+    distinction is the point: "the image records none" is a finding, "nothing
+    has been collected" is an admission, and a provenance tab that renders
+    them alike claims the first when it only knows the second.
+    """
+
+    text: str
+    note: str
+
+
 @dataclass(frozen=True)
 class ProvenancePanel:
     intro: str
     rows: tuple[ProvenanceRow, ...]
+    #: None for a module version — it has no image to inspect, so it gets no
+    #: block at all rather than an empty one explaining an absence nobody
+    #: expected.
+    definition: DefinitionFile | None
     report_url: str
 
 
@@ -646,8 +680,20 @@ def _provenance_panel(package: Package, version: Version) -> ProvenancePanel:
     return ProvenancePanel(
         intro=_PROVENANCE_INTRO,
         rows=tuple(ProvenanceRow(key=key, value=value) for key, value in rows),
+        definition=_definition_file(version),
         report_url=_report_url(package, version),
     )
+
+
+def _definition_file(version: Version) -> DefinitionFile | None:
+    """The def-file block's three container states, or None for a module."""
+    if version.record_type != SoftwareKind.CONTAINER:
+        return None
+    if version.deffile is None:
+        return DefinitionFile(text='', note=_DEFFILE_NOT_COLLECTED)
+    if not version.deffile:
+        return DefinitionFile(text='', note=_NO_DEFFILE_RECORDED)
+    return DefinitionFile(text=version.deffile, note='')
 
 
 def _report_url(package: Package, version: Version) -> str:
