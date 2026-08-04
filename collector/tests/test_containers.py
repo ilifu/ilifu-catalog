@@ -26,7 +26,9 @@ from ilifu_collector.containers import (
 )
 from ilifu_collector.libraries import python_metadata_find_command, r_metadata_find_command
 from ilifu_collector.runtime import (
+    DEFFILE_COMMAND,
     ApptainerNotAvailableError,
+    ContainerExecutionError,
     ContainerRuntime,
     FakeContainerRuntime,
 )
@@ -756,6 +758,28 @@ class _RecordingRuntime:
         self.commands.append((str(image_path), tuple(command)))
         return self._fake.exec_capture(image_path, command)
 
+    def inspect_deffile(self, image_path: Path) -> str:
+        self.commands.append((str(image_path), DEFFILE_COMMAND))
+        return self._fake.inspect_deffile(image_path)
+
+
+class _FailingInspectRuntime:
+    """Answers every exec, but cannot read the image's definition file.
+
+    `FakeContainerRuntime.inspect_deffile` deliberately never fails (an
+    unmapped image answers '', a healthy def-less image's reply), so the
+    failure path needs its own double.
+    """
+
+    def __init__(self, responses: dict[tuple[str, tuple[str, ...]], str]) -> None:
+        self._fake = FakeContainerRuntime(responses)
+
+    def exec_capture(self, image_path: Path, command: tuple[str, ...]) -> str:
+        return self._fake.exec_capture(image_path, command)
+
+    def inspect_deffile(self, image_path: Path) -> str:
+        raise ContainerExecutionError(f'apptainer inspect --deffile {image_path} timed out')
+
 
 def _library_probes(
     image_path: Path, path_value: str = '/usr/local/bin\n'
@@ -1126,6 +1150,7 @@ def test_should_not_probe_for_libraries_when_the_image_has_an_empty_path(tmp_pat
     assert [command for _, command in runtime.commands] == [
         ('sh', '-c', 'echo $PATH'),
         ('sh', '-c', 'echo $MANPATH'),
+        DEFFILE_COMMAND,
     ]
 
 
@@ -1862,6 +1887,7 @@ def test_should_not_derive_a_library_prefix_from_a_relative_path_entry(tmp_path:
     assert [command for _, command in runtime.commands] == [
         ('sh', '-c', 'echo $PATH'),
         ('sh', '-c', 'echo $MANPATH'),
+        DEFFILE_COMMAND,
     ]
 
 
@@ -2044,3 +2070,134 @@ def test_should_log_why_a_file_could_not_be_read_not_only_that_it_failed(
     assert packages.packages[0].versions[0].manpages == []
     assert f'could not read man page {man_page}' in caplog.text
     assert 'no fake response configured' in caplog.text
+
+
+# --------------------------------------------------------------------------
+# the definition file
+# --------------------------------------------------------------------------
+
+
+def test_should_record_the_definition_file_when_the_image_carries_one(tmp_path: Path) -> None:
+    """Stripped, because apptainer's own two code paths disagree about
+    trailing newlines — and a value that differs by one between scans of an
+    unchanged image would write an "updated: definition file" change event
+    every night, for ever."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    responses = {
+        **_env_probes(image),
+        (str(image), DEFFILE_COMMAND): 'Bootstrap: docker\nFrom: ubuntu:22.04\n\n',
+    }
+
+    packages = _scan(tmp_path, FakeContainerRuntime(responses))
+
+    assert packages[0].versions[0].deffile == 'Bootstrap: docker\nFrom: ubuntu:22.04'
+
+
+def test_should_record_an_empty_definition_file_when_the_image_records_none(
+    tmp_path: Path,
+) -> None:
+    """'' is a finding — apptainer looked and the image records nothing — and
+    must stay distinct from None, the admission that this scan does not know."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image)))
+
+    version = packages[0].versions[0]
+    assert version.deffile is not None
+    assert version.deffile == ''
+
+
+def test_should_record_no_definition_file_when_the_inspect_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One unreadable def file costs exactly that item, never the payload:
+    every binary, man page and library the listings named is still sound."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '/opt/blast/bin\n',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '',
+        (str(image), executables_find_command('/opt/blast/bin')): '/opt/blast/bin/blastn\n',
+        **_library_finds(image, '/opt/blast'),
+    }
+
+    with caplog.at_level(logging.WARNING):
+        result = scan_container_root(tmp_path, _FailingInspectRuntime(responses))
+
+    (version,) = result.packages[0].versions
+    assert version.deffile is None
+    assert [binary.name for binary in version.binaries] == ['blastn']
+
+
+def test_should_mark_the_image_degraded_when_the_definition_file_cannot_be_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A `.sif`'s bytes never change, so a payload cached with this hole would
+    satisfy the digest-skip forever; kept out of the cache, the next scan
+    re-probes and can fill it."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+
+    with caplog.at_level(logging.WARNING):
+        result = scan_container_root(tmp_path, _FailingInspectRuntime(_env_probes(image)))
+
+    assert result.degraded_image_paths == frozenset({str(image)})
+    assert result.cacheable_packages == []
+    assert f'could not read the definition file of {image}' in caplog.text
+    assert 'timed out' in caplog.text
+
+
+def test_should_not_inspect_the_definition_file_when_a_listing_has_already_failed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The payload is already certain to be discarded for the cached one, so
+    the inspect — an exec of its own on many images — is money not spent."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    cached = _cached_scan_of(image)
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '/opt/blast/bin\n',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '',
+        # deliberately no binaries listing response, so that listing fails
+    }
+    runtime = _RecordingRuntime(responses)
+
+    with caplog.at_level(logging.WARNING):
+        result = scan_container_root(tmp_path, runtime, previous_versions={str(image): cached})
+
+    assert (str(image), DEFFILE_COMMAND) not in runtime.commands
+    assert result.packages[0].versions[0] is cached
+
+
+def test_should_not_inspect_the_definition_file_when_the_digest_is_unchanged(
+    tmp_path: Path,
+) -> None:
+    image_path = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'unchanged contents')
+    previous_version = VersionPayload(
+        version='2.15.0',
+        image_path=str(image_path),
+        image_digest=_sha256_digest(b'unchanged contents'),
+        env={'PATH': ['/usr/local/bin']},
+    )
+    runtime = _RecordingRuntime({})
+
+    packages = _scan(tmp_path, runtime, previous_versions={str(image_path): previous_version})
+
+    assert runtime.commands == []
+    assert packages[0].versions[0] is previous_version
+
+
+def test_should_reuse_the_cached_definition_file_when_the_digest_is_unchanged(
+    tmp_path: Path,
+) -> None:
+    image_path = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'unchanged contents')
+    previous_version = VersionPayload(
+        version='2.15.0',
+        image_path=str(image_path),
+        image_digest=_sha256_digest(b'unchanged contents'),
+        env={'PATH': ['/usr/local/bin']},
+        deffile='Bootstrap: docker\nFrom: ubuntu:22.04',
+    )
+
+    packages = _scan(
+        tmp_path, FakeContainerRuntime({}), previous_versions={str(image_path): previous_version}
+    )
+
+    assert packages[0].versions[0].deffile == 'Bootstrap: docker\nFrom: ubuntu:22.04'

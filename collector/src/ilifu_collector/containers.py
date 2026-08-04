@@ -15,10 +15,12 @@ file.
 
 Unlike modules, nothing here is readable
 straight off disk except the image file itself (hashed for its digest) —
-`$PATH`, `$MANPATH`, directory listings and man page text all live *inside*
-the image, so every one of those goes through the injected `ContainerRuntime`
-rather than a filesystem call. That is what lets this module's tests run
-without apptainer installed: they pass a `FakeContainerRuntime` instead.
+`$PATH`, `$MANPATH`, directory listings, man page text and the image's own
+definition file (`apptainer inspect --deffile`, read last, once every listing
+has succeeded) all live *inside* the image, so every one of those goes
+through the injected `ContainerRuntime` rather than a filesystem call. That
+is what lets this module's tests run without apptainer installed: they pass
+a `FakeContainerRuntime` instead.
 
 An image whose digest has not changed since the last scan is not re-entered
 at all — its previously-produced `VersionPayload` is reused verbatim. This
@@ -528,6 +530,15 @@ def _probe_image(
         if failures.listing_failed:
             return None
 
+    libraries = _scan_libraries(image_path, runtime, path_dirs, failures)
+    if failures.listing_failed:
+        # Hoisted out of the constructor call below so the def file is read
+        # only once every listing has succeeded: `apptainer inspect` costs a
+        # container exec of its own on an image whose SIF carries no
+        # inspect-metadata descriptor, and this payload is already certain
+        # to be discarded for the last trusted scan.
+        return None
+
     return VersionPayload(
         version=image_path.stem,
         image_path=str(image_path),
@@ -535,8 +546,41 @@ def _probe_image(
         env=env,
         binaries=binaries,
         manpages=manpages,
-        libraries=_scan_libraries(image_path, runtime, path_dirs, failures),
+        libraries=libraries,
+        deffile=_read_deffile(image_path, runtime, failures),
     )
+
+
+def _read_deffile(
+    image_path: Path, runtime: ContainerRuntime, failures: _ProbeFailures
+) -> str | None:
+    """The image's definition file, '' when it has none, None when unreadable.
+
+    The three values are the contract's (`VersionPayload.deffile`), and the
+    difference between the last two is the whole point: '' is a fact the
+    catalogue states — apptainer looked and the image records nothing — while
+    None is an admission that this scan does not know, on which the server
+    keeps whatever it already had rather than erasing it.
+
+    A failure here is an *item* failure, not a listing one. Nothing else in
+    the payload depends on it and no inventory entry is missing because of
+    it, so discarding a complete scan over it would cost far more than it
+    saves — but it must still degrade the payload, because a `.sif`'s bytes
+    never change: cached with a hole here, the digest-skip would replay that
+    hole forever.
+
+    Stripped because apptainer's two lookup paths disagree about trailing
+    newlines (the SIF descriptor is printed with one appended, the in-image
+    `cat` is right-trimmed first), and a value that flapped between scans of
+    an unchanged image would write an "updated: definition file" change event
+    every night, for ever.
+    """
+    try:
+        return runtime.inspect_deffile(image_path).strip()
+    except ContainerExecutionError as error:
+        logger.warning('could not read the definition file of %s: %s', image_path, error)
+        failures.mark_unreadable_item()
+        return None
 
 
 def _install_prefixes(path_dirs: list[str]) -> list[str]:
