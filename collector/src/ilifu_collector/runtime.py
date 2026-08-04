@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 
 class ContainerExecutionError(Exception):
@@ -49,6 +49,12 @@ class ApptainerNotAvailableError(Exception):
 #: not a release.
 DEFAULT_EXEC_TIMEOUT_SECONDS: float = 60.0
 
+#: The key `FakeContainerRuntime` looks `inspect_deffile` responses up under,
+#: in the same `(image path, command tuple)` map `exec_capture` uses. A
+#: pseudo-command, not a real one: no shell inside the image ever runs
+#: `inspect --deffile` — the real runtime passes it to apptainer itself.
+DEFFILE_COMMAND: Final[tuple[str, str]] = ('inspect', '--deffile')
+
 
 def require_apptainer() -> None:
     """Raise `ApptainerNotAvailableError` unless apptainer is runnable here.
@@ -75,10 +81,23 @@ def require_apptainer() -> None:
 
 
 class ContainerRuntime(Protocol):
-    """Anything that can run a command inside a `.sif` image and capture stdout."""
+    """Anything that can run a command inside a `.sif` image and read its def file."""
 
     def exec_capture(self, image_path: Path, command: Sequence[str]) -> str:
         """Run `command` inside `image_path`; return its captured, decoded stdout."""
+        ...
+
+    def inspect_deffile(self, image_path: Path) -> str:
+        """The image's definition file, or '' when it records none.
+
+        A second primitive rather than a command passed to `exec_capture`,
+        because it is not an exec *inside* the image: `apptainer inspect
+        --deffile` reads the SIF's own deffile descriptor, and only falls back
+        to entering the image (`apptainer exec --contain …` under the hood)
+        when the image carries no `inspect-metadata.json` descriptor.
+        Modelling it as an exec would put a command in the fake's map that no
+        shell ever runs.
+        """
         ...
 
 
@@ -95,6 +114,24 @@ class ApptainerRuntime:
         self.timeout_seconds = timeout_seconds
 
     def exec_capture(self, image_path: Path, command: Sequence[str]) -> str:
+        return self._run(
+            ['apptainer', 'exec', str(image_path), *command],
+            f'apptainer exec {image_path} {list(command)!r}',
+        )
+
+    def inspect_deffile(self, image_path: Path) -> str:
+        # Empty stdout with exit 0 is the *answer* "this image records no
+        # definition file", not a failure: apptainer prints the def file only
+        # when it found one, and both of its lookups (the SIF deffile
+        # descriptor, then `/.singularity.d/Singularity` inside the image)
+        # are guarded. Any real failure exits non-zero and lands in `_run`'s
+        # non-zero branch.
+        return self._run(
+            ['apptainer', 'inspect', '--deffile', str(image_path)],
+            f'apptainer inspect --deffile {image_path}',
+        )
+
+    def _run(self, argv: list[str], description: str) -> str:
         # A timeout, so a single hung or pathological image cannot block the
         # collector indefinitely and stop `watch` from ever scanning again.
         # `TimeoutExpired` becomes the same `ContainerExecutionError` every
@@ -108,7 +145,7 @@ class ApptainerRuntime:
         # abort the whole root's scan.
         try:
             completed = subprocess.run(
-                ['apptainer', 'exec', str(image_path), *command],
+                argv,
                 capture_output=True,
                 encoding='utf-8',
                 errors='replace',
@@ -117,8 +154,7 @@ class ApptainerRuntime:
             )
         except subprocess.TimeoutExpired as error:
             raise ContainerExecutionError(
-                f'apptainer exec {image_path} {list(command)!r} timed out '
-                f'after {self.timeout_seconds}s'
+                f'{description} timed out after {self.timeout_seconds}s'
             ) from error
         except (FileNotFoundError, PermissionError) as error:
             # The binary itself cannot be run — missing from PATH, or not
@@ -139,13 +175,10 @@ class ApptainerRuntime:
             # already does: the caller in `containers.py` marks the payload
             # degraded, which also keeps it out of the digest cache so the
             # next scan re-probes.
-            raise ContainerExecutionError(
-                f'apptainer exec {image_path} {list(command)!r} could not be started: {error}'
-            ) from error
+            raise ContainerExecutionError(f'{description} could not be started: {error}') from error
         if completed.returncode != 0:
             raise ContainerExecutionError(
-                f'apptainer exec {image_path} {list(command)!r} failed '
-                f'(exit {completed.returncode}): {completed.stderr.strip()}'
+                f'{description} failed (exit {completed.returncode}): {completed.stderr.strip()}'
             )
         return completed.stdout
 
@@ -173,3 +206,17 @@ class FakeContainerRuntime:
             raise ContainerExecutionError(
                 f'no fake response configured for {image_path} {tuple(command)!r}'
             ) from None
+
+    def inspect_deffile(self, image_path: Path) -> str:
+        """The mapped definition file, or '' — the answer, not a failure.
+
+        Unlike `exec_capture`, an unmapped image does not raise here: real
+        apptainer answers exit 0 with empty stdout for an image built without
+        a def file, so '' is a healthy image's reply — and the default every
+        response map written before def files were collected should get,
+        rather than every such test suddenly exercising the failure path. The
+        failure path is reachable through a purpose-built double
+        (`_FailingInspectRuntime` in `tests/test_containers.py`), the same way
+        `_RecordingRuntime` already extends this class for what it cannot say.
+        """
+        return self._responses.get((str(image_path), DEFFILE_COMMAND), '')

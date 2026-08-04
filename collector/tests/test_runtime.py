@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import pytest
 
 from ilifu_collector.runtime import (
+    DEFFILE_COMMAND,
     ApptainerNotAvailableError,
     ApptainerRuntime,
     ContainerExecutionError,
@@ -182,6 +183,102 @@ class TestApptainerRuntime:
             runtime.exec_capture(Path('/images/blast.sif'), ('cat', '/missing'))
 
 
+class TestApptainerRuntimeInspectDeffile:
+    def test_should_return_the_definition_file_when_inspect_succeeds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        completed_process = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout='Bootstrap: docker\nFrom: ubuntu:22.04\n', stderr=''
+        )
+        run_mock = Mock(return_value=completed_process)
+        monkeypatch.setattr(subprocess, 'run', run_mock)
+
+        output = ApptainerRuntime().inspect_deffile(Path('/images/blast.sif'))
+
+        assert output == 'Bootstrap: docker\nFrom: ubuntu:22.04\n'
+        run_mock.assert_called_once_with(
+            ['apptainer', 'inspect', '--deffile', '/images/blast.sif'],
+            capture_output=True,
+            encoding='utf-8',
+            errors='replace',
+            check=False,
+            timeout=60.0,
+        )
+
+    def test_should_return_empty_output_when_the_image_records_no_definition_file(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exit 0 with empty stdout is apptainer's answer, not a failure.
+
+        `apptainer inspect --deffile` prints the def file only when it finds
+        one — the SIF deffile descriptor, else `/.singularity.d/Singularity`
+        inside the image, both guarded — and exits 0 either way. Absence must
+        come back as '' so the catalogue can state it as a fact.
+        """
+        completed_process = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout='', stderr='WARNING: No SIF metadata partition\n'
+        )
+        monkeypatch.setattr(subprocess, 'run', Mock(return_value=completed_process))
+
+        assert ApptainerRuntime().inspect_deffile(Path('/images/blast.sif')) == ''
+
+    def test_should_raise_container_execution_error_when_inspect_exits_nonzero(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        completed_process = subprocess.CompletedProcess(
+            args=[], returncode=255, stdout='', stderr='FATAL: Failed to open image'
+        )
+        monkeypatch.setattr(subprocess, 'run', Mock(return_value=completed_process))
+
+        with pytest.raises(ContainerExecutionError, match='Failed to open image'):
+            ApptainerRuntime().inspect_deffile(Path('/images/blast.sif'))
+
+    def test_should_raise_container_execution_error_when_inspect_times_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            subprocess,
+            'run',
+            Mock(side_effect=subprocess.TimeoutExpired(cmd=['apptainer'], timeout=60.0)),
+        )
+
+        with pytest.raises(ContainerExecutionError, match='timed out after 60'):
+            ApptainerRuntime().inspect_deffile(Path('/images/blast.sif'))
+
+    def test_should_raise_apptainer_not_available_when_the_binary_is_missing_for_inspect(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            subprocess, 'run', Mock(side_effect=FileNotFoundError(2, 'No such file or directory'))
+        )
+
+        with pytest.raises(ApptainerNotAvailableError, match='cannot run apptainer'):
+            ApptainerRuntime().inspect_deffile(Path('/images/blast.sif'))
+
+    def test_should_raise_container_execution_error_when_the_inspect_spawn_fails_transiently(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            subprocess,
+            'run',
+            Mock(side_effect=BlockingIOError(11, 'Resource temporarily unavailable')),
+        )
+
+        with pytest.raises(ContainerExecutionError, match='could not be started'):
+            ApptainerRuntime().inspect_deffile(Path('/images/blast.sif'))
+
+    def test_should_pass_the_configured_timeout_when_inspecting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        completed_process = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='')
+        run_mock = Mock(return_value=completed_process)
+        monkeypatch.setattr(subprocess, 'run', run_mock)
+
+        ApptainerRuntime(timeout_seconds=7.5).inspect_deffile(Path('/images/blast.sif'))
+
+        assert run_mock.call_args.kwargs['timeout'] == 7.5
+
+
 class TestRequireApptainer:
     def test_should_return_quietly_when_apptainer_is_on_path(
         self, monkeypatch: pytest.MonkeyPatch
@@ -217,3 +314,20 @@ class TestFakeContainerRuntime:
 
         with pytest.raises(ContainerExecutionError, match='no fake response configured'):
             runtime.exec_capture(Path('/images/blast.sif'), ('sh', '-c', 'echo $PATH'))
+
+    def test_should_return_the_configured_definition_file_when_one_is_mapped(self) -> None:
+        runtime = FakeContainerRuntime(
+            {('/images/blast.sif', DEFFILE_COMMAND): 'Bootstrap: docker\n'}
+        )
+
+        assert runtime.inspect_deffile(Path('/images/blast.sif')) == 'Bootstrap: docker\n'
+
+    def test_should_answer_no_definition_file_when_none_is_mapped(self) -> None:
+        """Unlike `exec_capture`, an unmapped image answers '', not an error.
+
+        Real apptainer answers exit 0 with empty stdout for an image built
+        without a def file, so '' is a healthy image's reply — and the default
+        every existing test map, written before def files were collected,
+        should get without being marked degraded.
+        """
+        assert FakeContainerRuntime({}).inspect_deffile(Path('/images/blast.sif')) == ''
