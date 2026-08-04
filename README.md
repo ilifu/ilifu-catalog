@@ -105,7 +105,9 @@ snapshot's id. A token scoped to nothing can ingest nothing.
 **4. Scan.** On a cluster node that mounts the trees being scanned (usually a login node)
 — not in the container, which cannot see cluster storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
 `lmod` on `PATH`): the collector reads modulefiles through `module show` rather than parsing
-Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`.
+Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`, and
+say so just as plainly — a missing binary is refused up front rather than scanned around,
+because every image failing its exec looks identical to an empty root.
 
 ```bash
 uv tool install ./collector
@@ -335,7 +337,8 @@ rather than overlooked.
    engaged. All three are closed: each exec is bounded by `--exec-timeout` (60s default),
    applies serialise on the `ScanRoot` row lock so a `/complete` retry's duplicate apply
    blocks and then no-ops, and the collector caches its last uploaded scan per root to feed
-   the digest-skip.)
+   the digest-skip — clean payloads only, so an image that scanned degraded is re-probed
+   on the next scan rather than replayed from the cache forever.)
 6. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been

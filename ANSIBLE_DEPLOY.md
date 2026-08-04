@@ -293,7 +293,10 @@ Prerequisites on the chosen node:
   both `scan --kind module` and `watch --kind module` refuse to start and say so — `watch`
   checks up front rather than at the first filesystem event, because its loop deliberately
   swallows rescan errors and would otherwise run forever without ever scanning anything;
-- `apptainer` on `PATH` for container roots;
+- **`apptainer` on `PATH`, for container roots** — held to the same standard as lmod:
+  `scan --kind container` fails with a sentence if the binary cannot run, and
+  `watch --kind container` checks up front, because a node that cannot exec any image
+  would otherwise report a successful scan of nothing;
 - `$ILIFU_COLLECTOR_TOKEN` set to the plaintext from §6.3, and network reach to the site.
 
 ### Installing it
