@@ -112,6 +112,34 @@ class TestVersionPayloadDiscriminator:
             VersionPayload(**_container_version(image_path=None))
 
 
+class TestVersionPayloadDeffile:
+    def test_should_default_the_deffile_to_none_when_a_collector_omits_it(self) -> None:
+        version = VersionPayload(**_container_version())
+
+        assert version.deffile is None
+
+    def test_should_carry_the_definition_file_when_a_container_version_records_one(self) -> None:
+        deffile = 'Bootstrap: docker\nFrom: ubuntu:22.04'
+
+        version = VersionPayload(**_container_version(deffile=deffile))
+
+        assert version.deffile == deffile
+
+    def test_should_accept_an_empty_deffile_when_the_image_records_none(self) -> None:
+        version = VersionPayload(**_container_version(deffile=''))
+
+        assert version.deffile == ''
+        assert version.deffile is not None
+
+    def test_should_reject_a_deffile_on_a_module_version(self) -> None:
+        with pytest.raises(ValidationError, match='definition file'):
+            VersionPayload(**_module_version(deffile='Bootstrap: docker'))
+
+    def test_should_reject_an_empty_deffile_on_a_module_version(self) -> None:
+        with pytest.raises(ValidationError, match='definition file'):
+            VersionPayload(**_module_version(deffile=''))
+
+
 class TestVersionPayloadVersionString:
     def test_should_reject_version_when_version_string_is_empty(self) -> None:
         with pytest.raises(ValidationError, match='version must not be empty'):
