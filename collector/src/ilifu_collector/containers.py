@@ -187,7 +187,7 @@ def _discover_images(root: Path) -> dict[str, dict[str, Path]]:
     for image_path in sorted_descendant_files(root, _IMAGE_NAME_PATTERN):
         try:
             legacy = _is_legacy_image_format(image_path)
-        except OSError:
+        except OSError as error:
             # An unreadable image is discovered anyway. This is the first
             # read of the file, so a blip (EIO, a stale NFS handle) lands
             # here before the hash — and skipping would silently drop the
@@ -195,6 +195,10 @@ def _discover_images(root: Path) -> dict[str, dict[str, Path]]:
             # The hash a moment later reads the same file and routes it to
             # the one rule for an image that cannot be read: reuse its
             # cached payload, or skip with a warning when there is none.
+            # Still warned here: when the blip heals before the hash this is
+            # the only trace it left — and the one case where a legacy file
+            # gets exec'd unsniffed.
+            logger.warning('could not sniff container image %s: %s', image_path, error)
             legacy = False
         if legacy:
             logger.warning(
@@ -251,8 +255,9 @@ def _is_legacy_image_format(image_path: Path) -> bool:
     """Whether `image_path` is a pre-SIF Singularity image, whatever its name.
 
     Sniffed by content because the production case is exactly a legacy image
-    *renamed* `.sif`. Raises `OSError` (handled by the caller's skip) rather
-    than guessing when the file cannot be read.
+    *renamed* `.sif`. Raises `OSError` rather than guessing when the file
+    cannot be read; the caller warns, assumes SIF, and leaves the unreadable
+    file to the digest read's one rule — reuse the cached payload, or skip.
     """
     with image_path.open('rb') as image_file:
         head = image_file.read(_SNIFF_LENGTH)

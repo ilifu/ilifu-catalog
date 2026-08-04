@@ -1187,6 +1187,32 @@ def test_should_reuse_the_cached_payload_when_an_image_cannot_be_sniffed(
     assert 'reusing its last uploaded scan' in caplog.text
 
 
+def test_should_warn_about_a_failed_sniff_when_the_image_scans_anyway(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sniff-time read blip that heals before the hash costs nothing — the
+    image scans normally — but it must leave a trace: it is the only signal
+    an operator chasing intermittent storage gets, and the one case where a
+    legacy file would be exec'd unsniffed."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    real_open = Path.open
+    sniffed = []
+
+    def _open_fails_once(self: Path, *args: object, **kwargs: object) -> object:
+        if self == image and not sniffed:
+            sniffed.append(self)
+            raise OSError(f'stale NFS handle: {self}')
+        return real_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, 'open', _open_fails_once)
+
+    with caplog.at_level(logging.WARNING):
+        packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image)))
+
+    assert [package.name for package in packages] == ['blast']
+    assert 'could not sniff container image' in caplog.text
+
+
 def test_should_propagate_an_unavailable_runtime_instead_of_skipping_every_image(
     tmp_path: Path,
 ) -> None:
