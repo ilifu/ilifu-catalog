@@ -55,8 +55,10 @@ from __future__ import annotations
 import logging
 import shlex
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final, Literal
+
+from pydantic import ValidationError
 
 from ilifu_collector.walking import is_readable_file, sorted_children
 from ilifu_contracts.snapshot import LibraryPayload
@@ -235,7 +237,16 @@ def _library_from_fields(
         # purpose is answering exactly that.
         logger.warning('incomplete library metadata in %s', source)
         return None
-    return LibraryPayload(ecosystem=ecosystem, name=name, version=version)
+    try:
+        return LibraryPayload(ecosystem=ecosystem, name=name, version=version)
+    except ValidationError as error:
+        # The contract bounds these fields precisely because they come from
+        # files nobody in this project wrote; an over-long value is that
+        # file's problem, and must cost that one library — unguarded, the
+        # `ValidationError` escaped both scan paths and killed the whole
+        # root's scan on one absurd metadata file.
+        logger.warning('invalid library metadata in %s: %s', source, error)
+        return None
 
 
 def _read_metadata_headers(path: Path) -> dict[str, str]:
@@ -259,26 +270,34 @@ def _read_metadata_headers(path: Path) -> dict[str, str]:
     `METADATA` files are megabytes of markdown, and a scan of a real root
     opens thousands of these off shared storage.
     """
+    fields: dict[str, str] = {}
     try:
         # `encoding=` is not optional next to `errors=`: without it the codec
         # is the machine's locale, so under `LANG=C` a library whose name or
         # version carries a non-ASCII byte is stored mangled rather than
         # refused — and stably mangled, so no rescan ever corrects it.
         with path.open('rt', encoding='utf-8', errors='replace') as stream:
-            return _parse_metadata_headers(stream)
+            _parse_metadata_headers(stream, into=fields)
     except OSError as error:
+        # `fields` keeps whatever parsed before the failure: Name and Version
+        # usually arrive in the first buffered read, and an EIO later in a
+        # megabytes-long header block must not discard them — the library
+        # vanishing from the snapshot is a *removal* on the server.
         logger.warning('could not read library metadata %s: %s', path, error)
-        return {}
+    return fields
 
 
-def _parse_metadata_headers(lines: Iterable[str]) -> dict[str, str]:
+def _parse_metadata_headers(
+    lines: Iterable[str], into: dict[str, str] | None = None
+) -> dict[str, str]:
     """The three line rules from the docstring above, over any line source.
 
     An iterable of lines rather than a string, so `_read_metadata_headers`
     keeps streaming (MB-sized `METADATA` off shared storage) while
-    `library_from_metadata_text` passes `str.splitlines()`.
+    `library_from_metadata_text` passes `str.splitlines()`. `into` lets the
+    streaming caller keep the fields parsed before a mid-read `OSError`.
     """
-    fields: dict[str, str] = {}
+    fields: dict[str, str] = {} if into is None else into
     for raw_line in lines:
         line = raw_line.rstrip('\n')
         if not line.strip():
@@ -291,31 +310,45 @@ def _parse_metadata_headers(lines: Iterable[str]) -> dict[str, str]:
     return fields
 
 
+#: Appended to both find commands. Exit 1 is find's "some start points had
+#: problems" — a missing library tree is the normal case, and find has
+#: already printed every hit from the dirs that do exist — so it is
+#: rewritten to success. Anything *else* (127/126: `find` missing or not
+#: runnable, the shape a distroless or stripped image takes) fails the
+#: exec, so the scanner warns and marks the image degraded. A plain
+#: `|| true` made a broken `find` indistinguishable from "no libraries
+#: installed" — silently, for images whose whole value is their inventory.
+_TOLERATE_FIND_PARTIAL_ERRORS: Final = '|| [ $? -eq 1 ]'
+
+
 def r_metadata_find_command(prefix: str) -> tuple[str, str, str]:
     """The in-image `find` that lists every R `DESCRIPTION` under `prefix`.
 
     Built here, beside the layout constants it renders, so adding a layout
     means one edit — the container scanner executes it verbatim, and its
-    tests pin the exact string. `sh -c` with `2>/dev/null || true` because a
-    missing start dir is the normal case, not a failure: find still prints
-    hits for the dirs that do exist, and the exit stays zero. Start-point
-    order mirrors `_r_library_roots` (site-library before library), though
-    the scanner re-sorts — see `containers._r_metadata_sort_key`.
+    tests pin the exact string. Missing start dirs are discarded with their
+    other complaints (`2>/dev/null`, and the exit-status rule above).
+    Start-point order mirrors `_r_library_roots` (site-library before
+    library), though the scanner re-sorts — see
+    `containers._r_metadata_sort_key`.
 
     `shlex.quote` is not optional: the prefix comes from the image's own
     `$PATH`, and this is the collector's one shell interpolation of
     image-controlled data. A quoted path reaches find as a filename; an
     unquoted backquote would reach the shell as a command substitution.
+    Paths are joined with `PurePosixPath` so the root prefix `/` (derived
+    from `/bin` on an image's PATH) renders `/lib`, not `//lib`.
     """
     roots = ' '.join(
-        shlex.quote(f'{prefix}/{lib_dir}/{_R_SUBDIR}/{library_dir}')
+        shlex.quote(str(PurePosixPath(prefix) / lib_dir / _R_SUBDIR / library_dir))
         for lib_dir in _LIB_DIR_NAMES
         for library_dir in _R_LIBRARY_DIR_NAMES
     )
     return (
         'sh',
         '-c',
-        f'find {roots} -maxdepth 2 -name {_R_METADATA_FILE} -type f 2>/dev/null || true',
+        f'find {roots} -maxdepth 2 -name {_R_METADATA_FILE} -type f 2>/dev/null '
+        f'{_TOLERATE_FIND_PARTIAL_ERRORS}',
     )
 
 
@@ -327,11 +360,13 @@ def python_metadata_find_command(prefix: str) -> tuple[str, str, str]:
     stops the bare `*.egg-info` pattern (the flat-file form) matching the
     `.egg-info` *directory*, whose `PKG-INFO` its own pattern handles.
     """
-    roots = ' '.join(shlex.quote(f'{prefix}/{lib_dir}') for lib_dir in _LIB_DIR_NAMES)
+    roots = ' '.join(
+        shlex.quote(str(PurePosixPath(prefix) / lib_dir)) for lib_dir in _LIB_DIR_NAMES
+    )
     patterns = ' -o '.join(f"-path '{pattern}'" for pattern in _PYTHON_METADATA_PATTERNS)
     return (
         'sh',
         '-c',
         f"find {roots} -maxdepth {_PYTHON_METADATA_MAX_DEPTH} -type f '(' {patterns} ')' "
-        '2>/dev/null || true',
+        f'2>/dev/null {_TOLERATE_FIND_PARTIAL_ERRORS}',
     )

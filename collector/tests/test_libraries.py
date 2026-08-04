@@ -7,8 +7,10 @@ cluster; where a case looks contrived it is usually not (see the two
 `site-packages` trees under one prefix, which `mamba` really ships).
 """
 
+import logging
 import os
 import stat
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -489,6 +491,63 @@ class TestMetadataText:
         assert 'incomplete library metadata' in caplog.text
         assert '/images/r.sif!/broken/DESCRIPTION' in caplog.text
 
+    def test_should_skip_a_library_whose_metadata_overflows_the_contract(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The contract bounds name/version because they come from files
+        nobody in this project wrote. An over-long value raised
+        `ValidationError` — caught nowhere on either scan path — so one
+        absurd metadata file inside one image aborted the whole root's scan,
+        forever, under `watch`."""
+        text = 'Name: ' + 'x' * 250 + '\nVersion: 1.0\n'
+
+        with caplog.at_level(logging.WARNING):
+            library = library_from_metadata_text(
+                text, ECOSYSTEM_PYTHON, source='/images/py.sif!/weird/METADATA'
+            )
+
+        assert library is None
+        assert 'invalid library metadata' in caplog.text
+        assert '/images/py.sif!/weird/METADATA' in caplog.text
+
+
+class TestMidReadFailure:
+    def test_should_keep_the_headers_parsed_before_a_mid_read_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Name and Version usually arrive in the first buffered read; an
+        EIO on a later one (megabytes of Requires-Dist off shared storage)
+        must not discard them — dropping the library entirely is a REMOVED
+        change event under full-snapshot semantics."""
+        _r_library(tmp_path, 'dplyr', DPLYR_DESCRIPTION)
+
+        class _FailsAfterTheHeaders:
+            def __init__(self) -> None:
+                self._lines = iter(['Package: dplyr\n', 'Version: 1.1.4\n', None])
+
+            def __enter__(self) -> '_FailsAfterTheHeaders':
+                return self
+
+            def __exit__(self, *exc_info: object) -> None:
+                return None
+
+            def __iter__(self) -> '_FailsAfterTheHeaders':
+                return self
+
+            def __next__(self) -> str:
+                line = next(self._lines)
+                if line is None:
+                    raise OSError('stale NFS file handle')
+                return line
+
+        monkeypatch.setattr(Path, 'open', lambda self, *args, **kwargs: _FailsAfterTheHeaders())
+
+        with caplog.at_level(logging.WARNING):
+            libraries = scan_libraries(tmp_path)
+
+        assert [(lib.name, lib.version) for lib in libraries] == [('dplyr', '1.1.4')]
+        assert 'could not read library metadata' in caplog.text
+
 
 class TestFindCommandBuilders:
     """The two in-image find commands, pinned literally: they become
@@ -501,7 +560,7 @@ class TestFindCommandBuilders:
             '-c',
             'find /usr/local/lib/R/site-library /usr/local/lib/R/library '
             '/usr/local/lib64/R/site-library /usr/local/lib64/R/library '
-            '-maxdepth 2 -name DESCRIPTION -type f 2>/dev/null || true',
+            '-maxdepth 2 -name DESCRIPTION -type f 2>/dev/null || [ $? -eq 1 ]',
         )
 
     def test_should_build_the_python_find_command_when_given_a_prefix(self) -> None:
@@ -514,8 +573,42 @@ class TestFindCommandBuilders:
             "-path '*/site-packages/*.egg-info' -o "
             "-path '*/dist-packages/*.dist-info/METADATA' -o "
             "-path '*/dist-packages/*.egg-info/PKG-INFO' -o "
-            "-path '*/dist-packages/*.egg-info' ')' 2>/dev/null || true",
+            "-path '*/dist-packages/*.egg-info' ')' 2>/dev/null || [ $? -eq 1 ]",
         )
+
+    def test_should_render_a_root_prefix_without_doubling_the_slash(self) -> None:
+        """`/bin` on an image's PATH derives the prefix `/`, and naive
+        f-string joining rendered `//lib` — implementation-defined in POSIX,
+        and a different command shape than every test pins."""
+        command = r_metadata_find_command('/')
+
+        assert '//' not in command[2]
+        assert 'find /lib/R/site-library' in command[2]
+
+    def test_should_exit_zero_when_the_start_dirs_are_merely_missing(self) -> None:
+        """Real sh: a prefix with no library trees is the normal case (find
+        exits 1 with its complaints discarded), not a failure."""
+        command = r_metadata_find_command('/nonexistent-prefix-for-this-test')
+
+        completed = subprocess.run(list(command), capture_output=True)
+
+        assert completed.returncode == 0
+        assert completed.stdout == b''
+
+    def test_should_exit_nonzero_when_find_itself_cannot_run(self) -> None:
+        """Real sh: a broken or absent in-image `find` (exit 127) must fail
+        the exec so the scanner logs it and marks the image degraded —
+        `|| true` made it indistinguishable from 'no libraries installed',
+        silently, for images whose whole value is their library inventory."""
+        command = r_metadata_find_command('/nonexistent-prefix-for-this-test')
+
+        completed = subprocess.run(
+            ['/bin/sh', '-c', command[2]],
+            capture_output=True,
+            env={'PATH': '/nonexistent-bin-for-this-test'},
+        )
+
+        assert completed.returncode != 0
 
     def test_should_quote_a_prefix_containing_shell_metacharacters_when_building_a_command(
         self,
