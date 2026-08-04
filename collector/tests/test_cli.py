@@ -20,7 +20,28 @@ runner = CliRunner()
 def _container_result(
     packages: list[PackagePayload] | None = None, degraded: frozenset[str] = frozenset()
 ) -> ContainerScanResult:
-    return ContainerScanResult(packages=packages or [], degraded_image_paths=degraded)
+    """A scan result whose cacheable half is `packages` minus the degraded ones.
+
+    The real scan loop builds the two lists side by side; here they are derived
+    from `degraded` so a test can keep saying which image went wrong and let
+    the rest follow.
+    """
+    scanned = packages or []
+    cacheable = [
+        package.model_copy(
+            update={
+                'versions': [
+                    version for version in package.versions if version.image_path not in degraded
+                ]
+            }
+        )
+        for package in scanned
+    ]
+    return ContainerScanResult(
+        packages=scanned,
+        cacheable_packages=[package for package in cacheable if package.versions],
+        degraded_image_paths=degraded,
+    )
 
 
 class TestRunScan:
@@ -354,6 +375,11 @@ class TestRunScan:
 
         monkeypatch.setattr('ilifu_collector.cli.run_scan', _fake_run_scan)
 
+        # A module scan checks lmod up front (`_require_tool_for`), so a
+        # CLI-wiring test has to say the tool is there — this host may have
+        # lmod while CI's container does not.
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
+
         invocation = runner.invoke(
             app,
             [
@@ -384,6 +410,11 @@ class TestRunScan:
             return SnapshotAccepted(snapshot_id=7)
 
         monkeypatch.setattr('ilifu_collector.cli.run_scan', _fake_run_scan)
+
+        # A module scan checks lmod up front (`_require_tool_for`), so a
+        # CLI-wiring test has to say the tool is there — this host may have
+        # lmod while CI's container does not.
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
 
         invocation = runner.invoke(
             app,
@@ -483,6 +514,11 @@ class TestScanCommand:
             lambda *args, **kwargs: SnapshotAccepted(snapshot_id=7),
         )
 
+        # A module scan checks lmod up front (`_require_tool_for`), so a
+        # CLI-wiring test has to say the tool is there — this host may have
+        # lmod while CI's container does not.
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
+
         invocation = runner.invoke(
             app,
             [
@@ -558,6 +594,11 @@ class TestScanCommand:
             'ilifu_collector.cli.run_scan',
             lambda *args, **kwargs: SnapshotAccepted(snapshot_id=7),
         )
+
+        # A module scan checks lmod up front (`_require_tool_for`), so a
+        # CLI-wiring test has to say the tool is there — this host may have
+        # lmod while CI's container does not.
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
 
         invocation = runner.invoke(
             app,
@@ -638,7 +679,7 @@ class TestScanCommand:
         def _no_apptainer(*args: object, **kwargs: object) -> None:
             raise ApptainerNotAvailableError('cannot run apptainer: [Errno 2] No such file')
 
-        monkeypatch.setattr('ilifu_collector.cli.find_apptainer', lambda: '/usr/bin/apptainer')
+        monkeypatch.setattr('ilifu_collector.cli.require_apptainer', lambda: None)
         monkeypatch.setattr('ilifu_collector.cli.run_scan', _no_apptainer)
 
         invocation = runner.invoke(
@@ -714,7 +755,7 @@ class TestScanCommand:
                 'nothing was uploaded and the catalogue is unchanged'
             )
 
-        monkeypatch.setattr('ilifu_collector.cli.find_apptainer', lambda: '/usr/bin/apptainer')
+        monkeypatch.setattr('ilifu_collector.cli.require_apptainer', lambda: None)
         monkeypatch.setattr('ilifu_collector.cli.run_scan', _refuse)
 
         invocation = runner.invoke(
@@ -739,14 +780,16 @@ class TestScanCommand:
     def test_should_scan_a_module_root_without_apptainer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The apptainer guard is scoped to container roots, the mirror of the
-        # lmod guard's scoping: a login node with lmod and no apptainer scans
-        # the module tree perfectly well, which is what `which` fakes here.
+        # `_require_tool_for` checks each kind's own tool and only that one, so
+        # a login node with lmod and no apptainer scans the module tree
+        # perfectly well: `which` finds nothing (no apptainer anywhere) while
+        # the lmod check is satisfied.
         monkeypatch.setattr(
             'ilifu_collector.cli.run_scan',
             lambda *args, **kwargs: SnapshotAccepted(snapshot_id=7),
         )
         monkeypatch.setattr(shutil, 'which', lambda _name: None)
+        monkeypatch.setattr('ilifu_collector.cli.find_lmod', lambda: None)
 
         invocation = runner.invoke(
             app,

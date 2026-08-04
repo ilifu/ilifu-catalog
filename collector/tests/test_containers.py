@@ -1080,7 +1080,7 @@ def test_should_keep_a_reused_payload_in_the_cache_when_the_path_probe_fails(
 
     assert result.degraded_image_paths == frozenset()
     assert result.packages[0].versions == [cached]
-    assert result.cacheable_packages() == result.packages
+    assert result.cacheable_packages == result.packages
 
 
 def test_should_still_have_a_fallback_when_an_images_listings_fail_twice_running(
@@ -1102,7 +1102,7 @@ def test_should_still_have_a_fallback_when_an_images_listings_fail_twice_running
     first = scan_container_root(tmp_path, runtime, previous_versions={str(image): cached})
     carried_forward = {
         version.image_path: version
-        for package in first.cacheable_packages()
+        for package in first.cacheable_packages
         for version in package.versions
     }
     second = scan_container_root(tmp_path, runtime, previous_versions=carried_forward)
@@ -1213,7 +1213,7 @@ def test_should_tell_the_two_grades_of_manpage_failure_apart(tmp_path: Path) -> 
     assert after_listing_failure.degraded_image_paths == frozenset()
     assert after_read_failure.packages[0].versions[0].image_digest == _sha256_digest(b'contents')
     assert after_read_failure.degraded_image_paths == frozenset({str(image)})
-    assert after_read_failure.cacheable_packages() == []
+    assert after_read_failure.cacheable_packages == []
 
 
 def test_should_report_a_clean_scan_with_no_degraded_images(tmp_path: Path) -> None:
@@ -1222,7 +1222,7 @@ def test_should_report_a_clean_scan_with_no_degraded_images(tmp_path: Path) -> N
     result = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image)))
 
     assert result.degraded_image_paths == frozenset()
-    assert result.cacheable_packages() == result.packages
+    assert result.cacheable_packages == result.packages
 
 
 def test_should_drop_only_the_degraded_version_from_the_cacheable_packages(
@@ -1243,7 +1243,7 @@ def test_should_drop_only_the_degraded_version_from_the_cacheable_packages(
 
     assert [version.version for version in result.packages[0].versions] == ['1.0', '2.15.0']
     assert result.degraded_image_paths == frozenset({str(holed)})
-    (cacheable,) = result.cacheable_packages()
+    (cacheable,) = result.cacheable_packages
     assert [version.version for version in cacheable.versions] == ['2.15.0']
 
 
@@ -1403,7 +1403,7 @@ def test_should_reuse_the_last_uploaded_scan_verbatim_when_the_path_probe_fails(
     assert version.image_digest == 'sha256:previously-uploaded'
     assert [binary.name for binary in version.binaries] == ['blastn']
     assert result.degraded_image_paths == frozenset()
-    assert result.cacheable_packages() == result.packages
+    assert result.cacheable_packages == result.packages
     assert 'reusing its last uploaded scan' in caplog.text
 
 
@@ -1509,7 +1509,7 @@ def test_should_keep_the_rest_of_the_inventory_when_one_man_page_cannot_be_read(
     (version,) = result.packages[0].versions
     assert [page.name for page in version.manpages] == ['blastn']
     assert result.degraded_image_paths == frozenset({str(image)})
-    assert result.cacheable_packages() == []
+    assert result.cacheable_packages == []
 
 
 def test_should_keep_the_rest_of_the_inventory_when_one_metadata_file_cannot_be_read(
@@ -1765,7 +1765,7 @@ def test_should_keep_an_image_out_of_the_cache_when_a_path_entry_is_dropped(
     assert version.env == {}
     assert version.binaries == []
     assert result.degraded_image_paths == frozenset({str(image)})
-    assert result.cacheable_packages() == []
+    assert result.cacheable_packages == []
 
 
 def test_should_not_derive_a_library_prefix_from_a_relative_path_entry(tmp_path: Path) -> None:
@@ -1815,7 +1815,7 @@ def test_should_not_mark_the_image_degraded_when_a_listed_directory_is_missing_i
     assert version.binaries == []
     assert version.manpages == []
     assert result.degraded_image_paths == frozenset()
-    assert result.cacheable_packages() == result.packages
+    assert result.cacheable_packages == result.packages
     assert caplog.text == ''
 
 

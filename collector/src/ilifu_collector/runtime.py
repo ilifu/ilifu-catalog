@@ -50,21 +50,28 @@ class ApptainerNotAvailableError(Exception):
 DEFAULT_EXEC_TIMEOUT_SECONDS: float = 60.0
 
 
-def find_apptainer() -> str:
-    """The apptainer binary's path, or `ApptainerNotAvailableError`.
+def require_apptainer() -> None:
+    """Raise `ApptainerNotAvailableError` unless apptainer is runnable here.
 
     The up-front form of the check `exec_capture` performs implicitly, for
     the same reason `watch` checks lmod before starting its observer: the
     watch loop deliberately survives rescan failures, so a missing binary
     found *there* is a daemon logging the same failure forever rather than
     a sentence at start-up.
+
+    Named for what it does, and returning nothing, because the resolved path
+    was a promise this could not keep: `exec_capture` spawns the bare name
+    `apptainer` and lets the OS resolve it again, so on a node with two
+    installs, or with `PATH` changed between this check and the first exec,
+    the binary that was validated need not be the one that runs. Returning
+    the path invited a reader to assume otherwise; neither caller ever used
+    it. (`find_lmod` genuinely returns a location its callers need, which is
+    why it keeps its shape.)
     """
-    apptainer_path = shutil.which('apptainer')
-    if apptainer_path is None:
+    if shutil.which('apptainer') is None:
         raise ApptainerNotAvailableError(
             'apptainer was not found on PATH; run the collector on a node with apptainer installed'
         )
-    return apptainer_path
 
 
 class ContainerRuntime(Protocol):

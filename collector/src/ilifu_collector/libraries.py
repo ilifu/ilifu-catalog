@@ -100,6 +100,28 @@ _R_LIBRARY_DIR_NAMES: Final = ('site-library', 'library')
 _R_SUBDIR: Final = 'R'
 _R_METADATA_FILE: Final = 'DESCRIPTION'
 
+
+def r_library_rank(file_path: str) -> int:
+    """Where `file_path`'s library tree sits in R's precedence order.
+
+    Beside the tuple that defines that order, and derived from its index,
+    because the container scanner has to re-rank what its `find` returns and
+    a second copy of the order would be a copy that drifts: add a tree to
+    `_R_LIBRARY_DIR_NAMES` and the find picks it up automatically, so a
+    ranking that named one member as a literal would sort every hit from the
+    new tree last and hand the dedup a bundled copy of a package that
+    `library(x)` loads from elsewhere.
+
+    A path under no known tree ranks after all of them rather than raising:
+    the finds start inside these trees, so this is unreachable in practice,
+    and guessing high is the harmless direction.
+    """
+    for rank, library_dir in enumerate(_R_LIBRARY_DIR_NAMES):
+        if f'/{library_dir}/' in file_path:
+            return rank
+    return len(_R_LIBRARY_DIR_NAMES)
+
+
 _PYTHON_INTERPRETER_GLOB: Final = 'python*'
 _SITE_PACKAGES: Final = 'site-packages'
 _DIST_INFO_SUFFIX: Final = '.dist-info'
@@ -123,7 +145,7 @@ _NAME_FIELD_BY_ECOSYSTEM: Final[dict[Ecosystem, str]] = {
 #: filesystem walk above stays `site-packages`-only for now: module prefixes
 #: on the cluster are vanilla builds, and widening the module-side walk is a
 #: separate decision, not a drive-by.
-_PYTHON_PACKAGES_DIR_NAMES: Final = ('site-packages', 'dist-packages')
+_PYTHON_PACKAGES_DIR_NAMES: Final = (_SITE_PACKAGES, 'dist-packages')
 
 #: `{p}/lib/python3.13/site-packages/x.dist-info/METADATA` measured from
 #: `{p}/lib`: four levels. Also reaches Debian's version-less

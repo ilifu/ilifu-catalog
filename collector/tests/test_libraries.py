@@ -19,23 +19,60 @@ import pytest
 from ilifu_collector.libraries import (
     ECOSYSTEM_PYTHON,
     ECOSYSTEM_R,
-    PREFIX_BIN_DIR_NAMES,
     find_existing_start_points_command,
     library_from_metadata_text,
     python_metadata_find_command,
+    r_library_rank,
     r_metadata_find_command,
     scan_libraries,
 )
+from ilifu_collector.lmod import ModuleRecord
 
 
-def test_should_share_one_bin_dir_rule_between_the_two_scanners() -> None:
+@pytest.mark.parametrize(
+    ('path_entry', 'expected_prefix'),
+    [
+        ('/software/R/4.4.1/bin', '/software/R/4.4.1'),
+        ('/software/R/4.4.1/sbin', '/software/R/4.4.1'),
+        ('/opt/wrappers', '/opt/wrappers'),
+        ('/bin', '/'),
+    ],
+)
+def test_should_derive_the_same_prefix_in_both_scanners_when_given_one_path_entry(
+    path_entry: str, expected_prefix: str
+) -> None:
     """A copy that drifts makes module and container roots derive different
     prefixes from the same PATH — one side silently reporting no libraries,
-    the exact failure the shared-constants arrangement exists to prevent."""
+    the exact failure the shared `PREFIX_BIN_DIR_NAMES` exists to prevent.
+
+    Run through both derivations rather than asserting the two modules import
+    the same object: that held while `_derive_prefix` and `_install_prefixes`
+    were both broken, and what has to agree is the prefix each produces."""
     from ilifu_collector import containers, modules
 
-    assert modules.PREFIX_BIN_DIR_NAMES is PREFIX_BIN_DIR_NAMES
-    assert containers.PREFIX_BIN_DIR_NAMES is PREFIX_BIN_DIR_NAMES
+    module_record = ModuleRecord(
+        name='R', version='4.4.1', full_name='R/4.4.1', modulefile='/modules/R/4.4.1.lua'
+    )
+
+    assert modules._derive_prefix([path_entry], module_record) == expected_prefix
+    assert containers._install_prefixes([path_entry]) == [expected_prefix]
+
+
+@pytest.mark.parametrize(
+    ('file_path', 'expected_rank'),
+    [
+        ('/usr/lib/R/site-library/dplyr/DESCRIPTION', 0),
+        ('/usr/lib/R/library/stats/DESCRIPTION', 1),
+        ('/opt/elsewhere/dplyr/DESCRIPTION', 2),
+    ],
+)
+def test_should_rank_an_r_metadata_path_by_its_library_trees_precedence(
+    file_path: str, expected_rank: int
+) -> None:
+    """`site-library` outranks `library` because that is `.libPaths()` order,
+    and the rank comes from the tuple's index so adding a tree to
+    `_R_LIBRARY_DIR_NAMES` ranks it without a second edit elsewhere."""
+    assert r_library_rank(file_path) == expected_rank
 
 
 # `/software/common/R/4.4.1/lib/R/library/dplyr/DESCRIPTION`, abridged. Note
@@ -493,8 +530,6 @@ class TestMetadataText:
     def test_should_return_nothing_and_name_the_source_when_metadata_text_has_no_version(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        import logging
-
         with caplog.at_level(logging.WARNING):
             library = library_from_metadata_text(
                 'Package: broken\n', ECOSYSTEM_R, source='/images/r.sif!/broken/DESCRIPTION'

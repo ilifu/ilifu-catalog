@@ -46,6 +46,7 @@ from ilifu_collector.libraries import (
     find_existing_start_points_command,
     library_from_metadata_text,
     python_metadata_find_command,
+    r_library_rank,
     r_metadata_find_command,
 )
 from ilifu_collector.manpage_naming import parse_manpage_filename
@@ -150,40 +151,35 @@ class ContainerScanResult:
     to contain is a payload nobody trusts: an image whose listings failed
     appears as the last scan that succeeded, or the scan raises rather than
     build this object at all.
+
+    `cacheable_packages` is what `save_scan` may keep: `packages` minus every
+    version this scan *built* around a known gap — an unreadable man page or
+    metadata file, a PATH entry refused for being relative. Such a payload's
+    listings reflect the failure while its `image_digest` reflects the file,
+    and a `.sif`'s bytes never change, so a cached copy would satisfy the
+    digest-skip on every later scan and the gap would be permanent.
+
+    A payload *reused* from an earlier scan does belong in the cache, even
+    though the scan that returned it failed: it carries its own original
+    digest, so it describes content that genuinely produced those listings,
+    and caching it is what leaves the next scan a fallback to use in turn —
+    see `_ProbeFailures.superseded_by_a_trusted_scan`.
+
+    Both lists are built by the scan loop, which knows per version which one
+    it is, rather than derived from each other afterwards: matching payloads
+    against a set of path strings made the whole rule rest on two
+    independently-produced spellings of the same path staying equal, and the
+    day one is normalised and the other is not, a payload built around a gap
+    is cached and the gap becomes permanent — silently, which is the one
+    failure this distinction exists to prevent.
+
+    `degraded_image_paths` names the same versions as the difference between
+    the two lists, and is kept for reporting.
     """
 
     packages: list[PackagePayload]
+    cacheable_packages: list[PackagePayload]
     degraded_image_paths: frozenset[str]
-
-    def cacheable_packages(self) -> list[PackagePayload]:
-        """`packages` minus every degraded version: what `save_scan` may keep.
-
-        A degraded version is one this scan *built* around a known gap — an
-        unreadable man page or metadata file, a PATH entry refused for being
-        relative. Its listings reflect the failure while its `image_digest`
-        reflects the file, and a `.sif`'s bytes never change, so a cached copy
-        would satisfy the digest-skip on every later scan and the gap would be
-        permanent.
-
-        A payload *reused* from an earlier scan is deliberately not degraded
-        and does belong here, even though the scan that returned it failed:
-        it carries its own original digest, so it describes content that
-        genuinely produced those listings, and caching it is what leaves the
-        next scan a fallback to use in turn — see
-        `_ProbeFailures.superseded_by_a_trusted_scan`.
-        """
-        if not self.degraded_image_paths:
-            return self.packages
-        cacheable = []
-        for package in self.packages:
-            versions = [
-                version
-                for version in package.versions
-                if version.image_path not in self.degraded_image_paths
-            ]
-            if versions:
-                cacheable.append(package.model_copy(update={'versions': versions}))
-        return cacheable
 
 
 def scan_container_root(
@@ -198,18 +194,20 @@ def scan_container_root(
     produced for it on a prior scan; an image whose digest still matches is
     reused unchanged rather than re-entered via `runtime`. Images whose
     payloads this scan *built* around a known gap are named in the result's
-    `degraded_image_paths` — see `ContainerScanResult.cacheable_packages`,
-    which is also where a payload reused from a prior scan is explained as
-    not being one of them.
+    `degraded_image_paths`, and are the versions `ContainerScanResult`'s
+    `cacheable_packages` leaves out — which is also where a payload reused
+    from a prior scan is explained as not being one of them.
     """
     if not root.is_dir():
         raise ContainerRootNotFoundError(f'container root does not exist: {root}')
 
     known_versions = previous_versions or {}
     packages = []
+    cacheable_packages = []
     degraded_image_paths: set[str] = set()
     for name, discovered in sorted(_discover_images(root).items()):
         versions = []
+        cacheable_versions = []
         for _, image_path in sorted(discovered.items()):
             previous_version = known_versions.get(str(image_path))
             # An image that is still there but cannot be hashed gets the same
@@ -249,15 +247,23 @@ def scan_container_root(
                     error,
                 )
                 versions.append(previous_version)
+                cacheable_versions.append(previous_version)
                 continue
             failures = _ProbeFailures()
-            versions.append(_scan_image(image_path, runtime, digest, previous_version, failures))
+            version = _scan_image(image_path, runtime, digest, previous_version, failures)
+            versions.append(version)
             if failures.degraded:
                 degraded_image_paths.add(str(image_path))
+            else:
+                cacheable_versions.append(version)
         if versions:
             packages.append(PackagePayload(name=name, versions=versions))
+        if cacheable_versions:
+            cacheable_packages.append(PackagePayload(name=name, versions=cacheable_versions))
     return ContainerScanResult(
-        packages=packages, degraded_image_paths=frozenset(degraded_image_paths)
+        packages=packages,
+        cacheable_packages=cacheable_packages,
+        degraded_image_paths=frozenset(degraded_image_paths),
     )
 
 
@@ -615,9 +621,11 @@ def _r_metadata_sort_key(file_path: str) -> tuple[int, str]:
 
     A plain path sort would invert R's precedence — `library` sorts before
     `site-library` lexically — and hand the dedup the bundled copy of a
-    package that `library(x)` would actually load from `site-library`.
+    package that `library(x)` would actually load from `site-library`. The
+    order itself comes from `libraries.r_library_rank`, beside the tuple the
+    find's own start points are built from, so the two cannot disagree.
     """
-    return (0 if '/site-library/' in file_path else 1, file_path)
+    return (r_library_rank(file_path), file_path)
 
 
 _FindCommandBuilder = Callable[[str], tuple[str, str, str]]

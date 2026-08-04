@@ -45,7 +45,7 @@ from ilifu_collector.runtime import (
     ApptainerNotAvailableError,
     ApptainerRuntime,
     ContainerRuntime,
-    find_apptainer,
+    require_apptainer,
 )
 from ilifu_collector.snapshot_cache import load_previous_versions, save_scan
 from ilifu_contracts.snapshot import SnapshotAccepted, SnapshotOpen
@@ -65,6 +65,35 @@ def _validate_kind(kind: str) -> SnapshotKind:
     if kind not in _VALID_KINDS:
         raise typer.BadParameter(f'kind must be one of {_VALID_KINDS}, got {kind!r}')
     return cast(SnapshotKind, kind)
+
+
+def _require_tool_for(snapshot_kind: SnapshotKind) -> None:
+    """Check the tool this kind of scan needs, before anything is scanned.
+
+    One encoding of the rule, used by both commands. Written twice it drifted
+    immediately — `watch` dispatched on kind while `scan` checked apptainer
+    inline and left lmod to be discovered by the module scanner's first call —
+    and a third kind in `_VALID_KINDS` would have been added to whichever
+    site the author happened to be reading.
+
+    Up front rather than at first use, because a scan can reach the upload
+    without ever invoking the tool: every image skipped at discovery, or every
+    digest matching a warm cache. Left that late, a run on a node without the
+    tool prints an acceptance and exits 0, having uploaded a snapshot whose
+    emptiness means "remove everything" and whose refusal happens in a
+    background apply this collector never sees. `watch` needs it earlier
+    still: `_watch_loop` deliberately swallows a *rescan*'s failures, so a
+    missing binary found there is a daemon logging the same thing forever.
+    """
+    tool_check = find_lmod if snapshot_kind == 'module' else require_apptainer
+    try:
+        tool_check()
+    except (LmodNotAvailableError, ApptainerNotAvailableError) as error:
+        # Surfaced as a CLI error rather than a traceback: both are the
+        # failure someone meets when they run the collector on the wrong
+        # machine, and the fix (run it on a node that has the tool) is a
+        # sentence.
+        raise typer.BadParameter(str(error)) from error
 
 
 def _validate_api_base_url(api_base_url: str) -> str:
@@ -148,8 +177,9 @@ def run_scan(
             'scan of %s found no packages; if this root is populated, the server '
             'will refuse the empty snapshot in its background apply and the '
             'catalogue will simply stop updating — check the collector log above '
-            'for skipped images',
+            'for %s',
             root,
+            'skipped images' if kind == 'container' else 'skipped modules',
         )
     snapshot_open = SnapshotOpen(
         root=str(root), kind=kind, scanned_at=clock(), collector_version=__version__
@@ -164,7 +194,7 @@ def run_scan(
         client.close()
     if container_result is not None:
         if packages:
-            save_scan(root, kind, container_result.cacheable_packages(), cache_dir)
+            save_scan(root, kind, container_result.cacheable_packages, cache_dir)
         else:
             # `acceptance` is the API's answer, not the apply's: the server
             # refuses an empty snapshot for a populated root in its background
@@ -210,18 +240,8 @@ def scan(
     """Scan `root` once and upload the result."""
     snapshot_kind = _validate_kind(kind)
     _validate_api_base_url(api_base_url)
+    _require_tool_for(snapshot_kind)
     try:
-        if snapshot_kind == 'container':
-            # Up front, the way `watch` checks it, because a container scan
-            # can reach the upload without ever running an exec — every image
-            # skipped at discovery, or every digest matching a warm cache. Left
-            # to the first exec, such a run on a node without apptainer prints
-            # an acceptance and exits 0, having uploaded a snapshot whose
-            # emptiness means "remove everything" and whose refusal happens in
-            # a background apply this collector never sees. Module roots need
-            # lmod, not apptainer, and `scan_module_root` raises for that on
-            # its first call regardless of what a scan finds.
-            find_apptainer()
         acceptance = run_scan(
             root,
             snapshot_kind,
@@ -352,17 +372,7 @@ def watch(
     """Watch `root` for changes and rescan (debounced) whenever it settles."""
     snapshot_kind = _validate_kind(kind)
     _validate_api_base_url(api_base_url)
-    # Checked up front, the same way `scan` does, so running the watcher on a
-    # machine without its kind's tool fails immediately with a sentence rather
-    # than at the first filesystem event with a traceback — by which time it
-    # is a systemd unit nobody is watching. `_watch_loop` deliberately
-    # swallows errors from a *rescan*, which would otherwise turn this
-    # permanent misconfiguration into a silent loop that never scans anything.
-    required_tool_check = find_lmod if snapshot_kind == 'module' else find_apptainer
-    try:
-        required_tool_check()
-    except (LmodNotAvailableError, ApptainerNotAvailableError) as error:
-        raise typer.BadParameter(str(error)) from error
+    _require_tool_for(snapshot_kind)
 
     def rescan() -> None:
         logger.info('rescanning %s', root)

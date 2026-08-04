@@ -77,7 +77,6 @@ _SETENV_RE = re.compile(
 _HELP_BLOCK_OPEN = 'help(['
 _HELP_BLOCK_CLOSE = ']])'
 
-#: Directory names that sit *inside* an install prefix rather than being it.
 #: Prefixes that are the machine, not an install. A modulefile putting
 #: `/usr/local/bin` on `PATH` derives `/usr/local`, under which sits the
 #: host's own Python and R — so a library scan there reports hundreds of the
