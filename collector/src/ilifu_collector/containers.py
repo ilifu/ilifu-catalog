@@ -732,12 +732,17 @@ def _read_file_text(
     the listing named this file, so exactly one known thing is missing and
     the rest of the inventory stands. The image stays out of the scan cache,
     so the next scan re-reads it.
+
+    The error's own text is appended, for the reason it is on a failed
+    listing: a dangling symlink in `man1/`, a `.gz` that `zcat` rejects and a
+    page the invoking uid may not open all produce the same sentence without
+    it, and they call for three different remedies.
     """
     read_command = ('zcat', file_path) if file_path.endswith('.gz') else ('cat', file_path)
     try:
         return runtime.exec_capture(image_path, read_command)
-    except ContainerExecutionError:
-        logger.warning(failure_message, file_path, image_path)
+    except ContainerExecutionError as error:
+        logger.warning(f'{failure_message}: %s', file_path, image_path, error)
         failures.mark_unreadable_item()
         return None
 

@@ -2020,3 +2020,27 @@ def test_should_log_what_the_failed_listing_reported_not_only_that_it_failed(
 
     assert 'could not list /usr/local/bin' in caplog.text
     assert 'no fake response configured' in caplog.text
+
+
+def test_should_log_why_a_file_could_not_be_read_not_only_that_it_failed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The same rule for a failed `cat` as for a failed listing. A man page
+    that is a dangling symlink, one `zcat` rejects, and one the invoking uid
+    may not open produce the same sentence without the error's own text — and
+    they call for three different remedies."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    man_page = '/usr/share/man/man1/blastn.1'
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '/usr/share/man\n',
+        (str(image), manpages_find_command('/usr/share/man')): f'{man_page}\n',
+        # deliberately no `cat` response for the page itself, so the read fails
+    }
+
+    with caplog.at_level(logging.WARNING):
+        packages = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    assert packages.packages[0].versions[0].manpages == []
+    assert f'could not read man page {man_page}' in caplog.text
+    assert 'no fake response configured' in caplog.text
