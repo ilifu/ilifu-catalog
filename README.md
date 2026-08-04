@@ -114,7 +114,10 @@ full replacement, so an image uploaded with empty listings loses every binary, l
 man page it had, and an image left out loses its version outright — both are deletions. An
 image the collector cannot list is therefore represented by the last scan of it that
 succeeded — a fallback that stays in the cache after it is used, so a second bad night
-falls back again rather than escalating. Only with no such scan at all does the run refuse:
+falls back again rather than escalating. A scanned image also contributes its own
+definition file (`apptainer inspect --deffile`), shown on the catalogue's provenance tab
+as the build recipe; an image built without one says so there explicitly, rather than
+showing nothing. Only with no such scan at all does the run refuse:
 it uploads nothing, names the image, and leaves the catalogue untouched. Delete the image
 if it is gone, or rebuild it if it is broken. Two cases never refuse: a pre-SIF legacy
 image, skipped at discovery, and an image that has actually gone from disk — including one
