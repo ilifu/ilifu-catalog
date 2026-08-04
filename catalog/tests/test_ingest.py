@@ -159,6 +159,7 @@ def _container_version(
     binaries: Sequence[BinaryPayload] = (),
     manpages: Sequence[ManPagePayload] = (),
     env: dict[str, list[str]] | None = None,
+    deffile: str | None = None,
 ) -> VersionPayload:
     return VersionPayload(
         version=version,
@@ -167,6 +168,7 @@ def _container_version(
         env=env if env is not None else {},
         binaries=list(binaries),
         manpages=list(manpages),
+        deffile=deffile,
     )
 
 
@@ -873,6 +875,117 @@ def test_should_leave_digest_changed_at_unset_when_the_container_digest_is_uncha
 
     assert Version.objects.get().digest_changed_at is None
     assert (report.added, report.updated, report.removed) == (0, 0, 0)
+
+
+# --------------------------------------------------------------------------
+# the definition file: create, diff, never erase
+# --------------------------------------------------------------------------
+
+
+def test_should_store_the_definition_file_when_a_container_version_is_created() -> None:
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+    deffile = 'Bootstrap: docker\nFrom: ubuntu:22.04'
+
+    _apply(scan_root, [_package('casa', [_container_version(deffile=deffile)], blurb=None)])
+
+    assert Version.objects.get().deffile == deffile
+
+
+def test_should_store_null_when_a_created_version_reports_no_definition_file() -> None:
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+
+    _apply(scan_root, [_package('casa', [_container_version()], blurb=None)])
+
+    assert Version.objects.get().deffile is None
+
+
+def test_should_store_an_empty_definition_file_when_the_image_records_none() -> None:
+    """'' is the collector's finding "inspected, the image records none" —
+    it must reach the row as '', not collapse into NULL's "never collected"."""
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+
+    _apply(scan_root, [_package('casa', [_container_version(deffile='')], blurb=None)])
+
+    version = Version.objects.get()
+    assert version.deffile is not None
+    assert version.deffile == ''
+
+
+def test_should_record_a_change_when_the_definition_file_changes() -> None:
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+    _apply(
+        scan_root, [_package('casa', [_container_version(deffile='Bootstrap: docker')], blurb=None)]
+    )
+
+    report = _apply(
+        scan_root,
+        [
+            _package(
+                'casa',
+                [_container_version(deffile='Bootstrap: docker\nFrom: ubuntu:24.04')],
+                blurb=None,
+            )
+        ],
+    )
+
+    assert Version.objects.get().deffile == 'Bootstrap: docker\nFrom: ubuntu:24.04'
+    assert (report.added, report.updated, report.removed) == (0, 1, 0)
+    assert (
+        'definition file'
+        in ChangeEvent.objects.get(kind=ChangeEventKind.UPDATED).target_description
+    )
+
+
+def test_should_keep_the_stored_definition_file_when_a_scan_does_not_report_one() -> None:
+    """None on the wire is "not collected", never "there is none".
+
+    An older collector, or a scan whose inspect failed, sends None — and
+    erasing a stored def file on that would lose it on the first bad night
+    and never recover it: the image's digest is unchanged, so no later scan
+    re-reads it.
+    """
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+    _apply(
+        scan_root, [_package('casa', [_container_version(deffile='Bootstrap: docker')], blurb=None)]
+    )
+
+    report = _apply(scan_root, [_package('casa', [_container_version(deffile=None)], blurb=None)])
+
+    assert Version.objects.get().deffile == 'Bootstrap: docker'
+    assert (report.added, report.updated, report.removed) == (0, 0, 0)
+
+
+def test_should_not_report_a_change_when_the_definition_file_is_unchanged() -> None:
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+    _apply(
+        scan_root, [_package('casa', [_container_version(deffile='Bootstrap: docker')], blurb=None)]
+    )
+
+    report = _apply(
+        scan_root, [_package('casa', [_container_version(deffile='Bootstrap: docker')], blurb=None)]
+    )
+
+    assert (report.added, report.updated, report.removed) == (0, 0, 0)
+
+
+def test_should_clear_the_definition_file_when_the_image_stops_recording_one() -> None:
+    """A rebuilt image genuinely without a def file must be allowed to say
+    so: '' is a collected fact, and it overwrites — unlike None."""
+    scan_root = _scan_root(CONTAINER_ROOT, SoftwareKind.CONTAINER)
+    _apply(
+        scan_root, [_package('casa', [_container_version(deffile='Bootstrap: docker')], blurb=None)]
+    )
+
+    report = _apply(scan_root, [_package('casa', [_container_version(deffile='')], blurb=None)])
+
+    version = Version.objects.get()
+    assert version.deffile == ''
+    assert version.deffile is not None
+    assert (report.added, report.updated, report.removed) == (0, 1, 0)
+    assert (
+        'definition file'
+        in ChangeEvent.objects.get(kind=ChangeEventKind.UPDATED).target_description
+    )
 
 
 # --------------------------------------------------------------------------
