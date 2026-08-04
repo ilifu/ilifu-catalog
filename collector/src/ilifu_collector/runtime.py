@@ -24,6 +24,13 @@ class ContainerExecutionError(Exception):
 class ApptainerNotAvailableError(Exception):
     """Raised when the `apptainer` binary itself cannot be run at all.
 
+    The boundary is what the failure says about the *binary*, not about one
+    exec: only "not on PATH" and "not executable" belong here, because they
+    are true of every command that will ever be attempted. A spawn that fails
+    for a reason describing the node instead — no memory or descriptors left
+    for a fork — is a `ContainerExecutionError`, so it costs one image its
+    listing rather than the whole run.
+
     Deliberately neither a `ContainerExecutionError` nor an `OSError`: the
     first is "this image lost its own listing, carry on", and `containers.py`
     treats the second as "this image file is unreadable, skip it" — both
@@ -106,10 +113,28 @@ class ApptainerRuntime:
                 f'apptainer exec {image_path} {list(command)!r} timed out '
                 f'after {self.timeout_seconds}s'
             ) from error
-        except OSError as error:
-            # The spawn itself failed — apptainer missing from PATH, or not
-            # executable. Nothing about the image can be concluded from that.
+        except (FileNotFoundError, PermissionError) as error:
+            # The binary itself cannot be run — missing from PATH, or not
+            # executable. Nothing about the image can be concluded from that,
+            # and every later exec would fail identically, so abort loudly.
+            # Listed before the bare `OSError` below because both are its
+            # subclasses and the first matching clause wins.
             raise ApptainerNotAvailableError(f'cannot run apptainer: {error}') from error
+        except OSError as error:
+            # NOTE: any other spawn failure describes the *node*, not the
+            # binary — EAGAIN/ENOMEM out of fork() under memory pressure,
+            # EMFILE from a full descriptor table. One image's scan spawns an
+            # exec per PATH directory, per prefix find and per metadata file,
+            # so on a busy login node one of those can be refused at random;
+            # calling that "apptainer is not installed" would throw away an
+            # almost-complete scan over a misconfiguration that does not
+            # exist. Degrade this one command instead, the way a nonzero exit
+            # already does: the caller in `containers.py` marks the payload
+            # degraded, which also keeps it out of the digest cache so the
+            # next scan re-probes.
+            raise ContainerExecutionError(
+                f'apptainer exec {image_path} {list(command)!r} could not be started: {error}'
+            ) from error
         if completed.returncode != 0:
             raise ContainerExecutionError(
                 f'apptainer exec {image_path} {list(command)!r} failed '

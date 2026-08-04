@@ -104,6 +104,39 @@ class TestApptainerRuntime:
         assert not isinstance(caught.value, ContainerExecutionError)
         assert not isinstance(caught.value, OSError)
 
+    def test_should_raise_container_execution_error_when_the_spawn_fails_transiently(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`fork()` returning EAGAIN says nothing about apptainer's existence.
+
+        A container scan spawns one exec per PATH directory, per prefix find
+        and per metadata file — hundreds for a conda image — so a busy login
+        node can refuse one of them at random. Treating that as "apptainer is
+        not installed" discards an almost-complete scan and reports a
+        misconfiguration that does not exist.
+        """
+        monkeypatch.setattr(
+            subprocess,
+            'run',
+            Mock(side_effect=BlockingIOError(11, 'Resource temporarily unavailable')),
+        )
+
+        with pytest.raises(ContainerExecutionError) as caught:
+            ApptainerRuntime().exec_capture(Path('/images/blast.sif'), ('sh', '-c', 'echo $PATH'))
+
+        assert '/images/blast.sif' in str(caught.value)
+        assert 'echo $PATH' in str(caught.value)
+        assert 'Resource temporarily unavailable' in str(caught.value)
+        assert not isinstance(caught.value, ApptainerNotAvailableError)
+
+    def test_should_raise_container_execution_error_when_the_descriptor_table_is_full(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(subprocess, 'run', Mock(side_effect=OSError(24, 'Too many open files')))
+
+        with pytest.raises(ContainerExecutionError, match='Too many open files'):
+            ApptainerRuntime().exec_capture(Path('/images/blast.sif'), ('true',))
+
     def test_should_pass_a_custom_timeout_when_one_is_configured(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
