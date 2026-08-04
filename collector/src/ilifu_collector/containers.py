@@ -326,22 +326,51 @@ def _package_name_for(image_path: Path, root: Path) -> str:
     return image_path.stem if image_path.parent == root else image_path.parent.name
 
 
-#: Squashfs ('hsqs' at offset 0) and a raw ext2/3 filesystem (0xEF53 at
-#: superblock offset 1080) — the two shapes legacy Singularity images take.
-#: A blocklist of formats known to trigger apptainer's convert-to-sandbox
-#: path, deliberately not an allowlist requiring SIF magic: an unrecognised
-#: file fails its probes fast and is recorded with empty listings, which is
-#: honest, while conversion burns minutes of CPU per exec and needs /tmp.
-#: The SIF magic *is* still checked, but in the other direction — a file
-#: that carries it is a SIF regardless of what its descriptor region holds
-#: at offset 1080, where UUIDs and free-form descriptor names can collide
-#: with the two ext bytes on a valid image.
+#: Squashfs ('hsqs') and a raw ext2/3 filesystem (0xEF53 at superblock offset
+#: 1080) — the two shapes legacy Singularity images take. A blocklist of
+#: formats known to trigger apptainer's convert-to-sandbox path, deliberately
+#: not an allowlist requiring SIF magic: an unrecognised file fails its probes
+#: fast, which is honest, while conversion burns minutes of CPU per exec and
+#: needs /tmp. The SIF magic *is* still checked, but in the other direction —
+#: a file that carries it is a SIF regardless of what its descriptor region
+#: holds at offset 1080, where UUIDs and free-form descriptor names can
+#: collide with the two ext bytes on a valid image.
+#:
+#: Neither magic is at a fixed *file* offset, which is the whole difficulty:
+#: since 2.4 Singularity prepends `#!/usr/bin/env run-singularity\n` so an
+#: image can be executed directly, and the filesystem begins after it. On the
+#: real ilifu root all 179 images carry that header — 171 SIF, 8 squashfs —
+#: and *none* has `hsqs` at offset 0, so sniffing there recognised no legacy
+#: image at all and every one of the 8 was still converted per exec. SIF is
+#: the exception: its launch field is a fixed 32 bytes, so its magic really
+#: is at 32.
 _SIF_MAGIC_OFFSET: Final = 32
 _SIF_MAGIC: Final = b'SIF_MAGIC'
 _SQUASHFS_MAGIC: Final = b'hsqs'
 _EXT_SUPERBLOCK_MAGIC_OFFSET: Final = 1080
 _EXT_SUPERBLOCK_MAGIC: Final = b'\x53\xef'
-_SNIFF_LENGTH: Final = _EXT_SUPERBLOCK_MAGIC_OFFSET + len(_EXT_SUPERBLOCK_MAGIC)
+_LAUNCH_HEADER_MARKER: Final = b'#!'
+_LAUNCH_HEADER_TERMINATOR: Final = b'\n'
+#: Generous next to the 31 bytes the real header takes, and bounded so a
+#: binary whose first bytes happen to be `#!` cannot send the search into the
+#: filesystem itself looking for a newline.
+_LAUNCH_HEADER_MAX_LENGTH: Final = 64
+_SNIFF_LENGTH: Final = (
+    _LAUNCH_HEADER_MAX_LENGTH + _EXT_SUPERBLOCK_MAGIC_OFFSET + len(_EXT_SUPERBLOCK_MAGIC)
+)
+
+
+def _filesystem_offset(head: bytes) -> int:
+    """Where the image's filesystem starts: 0, or past a `#!` launch header.
+
+    The header is a real shebang line — `run-singularity` execs the image —
+    so it ends at the first newline, and what follows is the filesystem (SIF
+    pads to 32 first; the legacy formats do not pad at all).
+    """
+    if not head.startswith(_LAUNCH_HEADER_MARKER):
+        return 0
+    terminator = head.find(_LAUNCH_HEADER_TERMINATOR, 0, _LAUNCH_HEADER_MAX_LENGTH)
+    return 0 if terminator == -1 else terminator + 1
 
 
 def _is_legacy_image_format(image_path: Path) -> bool:
@@ -352,14 +381,28 @@ def _is_legacy_image_format(image_path: Path) -> bool:
     cannot be read; the caller warns, assumes SIF, and leaves the unreadable
     file to the digest read's one rule — reuse the cached payload, or refuse
     the snapshot.
+
+    Each magic is looked for at both candidate starts — the file's own, and
+    past a launch header — rather than searched for anywhere in the head: a
+    two-byte value like the ext magic matches often enough by chance that a
+    free search would skip real images, and a filesystem's magic is at a
+    known offset into *it*, not wherever it happens to appear.
     """
     with image_path.open('rb') as image_file:
         head = image_file.read(_SNIFF_LENGTH)
     if head[_SIF_MAGIC_OFFSET : _SIF_MAGIC_OFFSET + len(_SIF_MAGIC)] == _SIF_MAGIC:
         return False
-    if head[: len(_SQUASHFS_MAGIC)] == _SQUASHFS_MAGIC:
-        return True
-    return head[_EXT_SUPERBLOCK_MAGIC_OFFSET:_SNIFF_LENGTH] == _EXT_SUPERBLOCK_MAGIC
+    starts = {0, _filesystem_offset(head)}
+    return any(
+        head[start : start + len(_SQUASHFS_MAGIC)] == _SQUASHFS_MAGIC
+        or head[
+            start + _EXT_SUPERBLOCK_MAGIC_OFFSET : start
+            + _EXT_SUPERBLOCK_MAGIC_OFFSET
+            + len(_EXT_SUPERBLOCK_MAGIC)
+        ]
+        == _EXT_SUPERBLOCK_MAGIC
+        for start in starts
+    )
 
 
 def _refuse_to_misreport(image_path: Path, reason: str) -> NoReturn:

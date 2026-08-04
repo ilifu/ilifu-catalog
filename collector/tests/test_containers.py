@@ -364,6 +364,81 @@ def test_should_skip_a_squashfs_image_when_discovery_sniffs_its_magic(
     assert 'legacy Singularity image' in caplog.text
 
 
+#: What every image on the real cluster starts with, all 179 of them: the
+#: launch header Singularity has written since 2.4 so a `.sif` can be
+#: executed directly. 31 bytes, so the payload begins at offset 31 — SIF pads
+#: one NUL and puts its own magic at 32, while a legacy squashfs image starts
+#: `hsqs` right there at 31. Sniffing at offset 0 found neither.
+LAUNCH_HEADER = b'#!/usr/bin/env run-singularity\n'
+
+
+def test_should_skip_a_squashfs_image_behind_a_launch_header(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The production shape, taken from a hexdump of the ilifu container root:
+    8 of its 179 images are squashfs behind the launch header, with `hsqs` at
+    offset 31. Not one of them has it at offset 0, so a sniff that only looks
+    there skips nothing and every one of the 8 is still converted to a /tmp
+    sandbox on every exec."""
+    _write_image(tmp_path / 'legacy' / '1.0.sif', LAUNCH_HEADER + b'hsqs' + b'\x00' * 64)
+
+    with caplog.at_level(logging.WARNING):
+        packages = _scan(tmp_path, FakeContainerRuntime({}))
+
+    assert packages == []
+    assert 'legacy Singularity image' in caplog.text
+
+
+def test_should_scan_a_sif_behind_the_same_launch_header(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The other 171: the same header, one NUL of padding, then `SIF_MAGIC` at
+    offset 32. The header must not make a real SIF look legacy."""
+    image_path = _write_image(
+        tmp_path / 'blast' / '2.15.0.sif',
+        LAUNCH_HEADER + b'\x00' + b'SIF_MAGIC\x00' + b'\x00' * 64,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+
+    assert [package.name for package in packages] == ['blast']
+    assert 'legacy Singularity image' not in caplog.text
+
+
+def test_should_not_search_past_the_header_bound_when_a_file_merely_starts_with_a_shebang(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A binary whose first two bytes happen to be `#!` and which carries no
+    newline in its first 64 must not have the search run on into the payload
+    hunting for one — the header offset falls back to 0, and the file is
+    sniffed exactly as an unheadered one."""
+    image_path = _write_image(tmp_path / 'odd' / '1.0.sif', b'#!' + b'\xff' * 3000)
+
+    with caplog.at_level(logging.WARNING):
+        packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+
+    assert [package.name for package in packages] == ['odd']
+    assert 'legacy Singularity image' not in caplog.text
+
+
+def test_should_skip_an_ext_filesystem_image_behind_a_launch_header(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The ext shape with the same header: the superblock is 1080 bytes into
+    the *filesystem*, not into the file."""
+    _write_image(
+        tmp_path / 'older' / '0.9.sif',
+        LAUNCH_HEADER + b'\x00' * 1080 + b'\x53\xef' + b'\x00' * 8,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        packages = _scan(tmp_path, FakeContainerRuntime({}))
+
+    assert packages == []
+    assert 'legacy Singularity image' in caplog.text
+
+
 def test_should_skip_an_ext_filesystem_image_when_discovery_sniffs_its_magic(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
