@@ -109,6 +109,18 @@ Lua itself, and says so plainly if it cannot find it. Container roots need `appt
 say so just as plainly — a missing binary is refused up front rather than scanned around,
 because every image failing its exec looks identical to an empty root.
 
+A container scan can also stop on a single image, and this is deliberate. A snapshot is a
+full replacement, so an image uploaded with empty listings loses every binary, library and
+man page it had, and an image left out loses its version outright — both are deletions. An
+image the collector cannot list is therefore represented by the last scan of it that
+succeeded — a fallback that stays in the cache after it is used, so a second bad night
+falls back again rather than escalating. Only with no such scan at all does the run refuse:
+it uploads nothing, names the image, and leaves the catalogue untouched. Delete the image
+if it is gone, or rebuild it if it is broken. Two cases never refuse: a pre-SIF legacy
+image, skipped at discovery, and an image that has actually gone from disk — including one
+a deploy removes or replaces mid-scan. Both are simply left out, and the catalogue retires
+them.
+
 ```bash
 uv tool install ./collector
 export ILIFU_COLLECTOR_TOKEN=<the token from step 3>

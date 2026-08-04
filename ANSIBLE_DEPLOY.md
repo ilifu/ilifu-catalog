@@ -331,6 +331,17 @@ Two modes, which compose:
 - **`scan` under a timer** — a periodic full scan. This is the recommended baseline: it is
   stateless, a failure is a visibly failed unit, and it is what eventually answers the
   admin screen's "rescan all" flag.
+
+  On a container root, one image can fail the unit. A snapshot replaces the root
+  wholesale, so an image the scan cannot list would be uploaded as a deletion of its
+  binaries, libraries and man pages; the collector falls back to the last scan of that
+  image that succeeded — and keeps that fallback cached, so a repeat failure falls back
+  again — and refuses to upload only when there is no such scan at all. The unit then
+  fails having changed nothing, and the message names the image: delete it if it is gone,
+  rebuild it if it is broken. An image that has genuinely gone from disk, including one a
+  deploy removes or replaces between the walk and the hash, is left out instead and
+  retires normally — that does not fail the unit. A root that stops updating for days is
+  the symptom of ignoring this.
 - **`watch` as a long-running service** — a debounced rescan on filesystem change, for
   freshness between timer runs. Its loop deliberately swallows rescan errors (a transient
   upload failure must not kill the watcher), so treat it as an *addition* to the timer,
