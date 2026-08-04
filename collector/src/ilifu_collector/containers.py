@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -46,6 +47,7 @@ from ilifu_collector.libraries import (
     library_from_metadata_text,
     python_metadata_find_command,
     r_metadata_find_command,
+    tolerant_find_command,
 )
 from ilifu_collector.manpage_naming import parse_manpage_filename
 from ilifu_collector.runtime import ContainerExecutionError, ContainerRuntime
@@ -510,13 +512,36 @@ def _split_colon_path(raw_value: str) -> list[str]:
     return [entry for entry in stripped.split(':') if entry] if stripped else []
 
 
+def executables_find_command(directory: str) -> tuple[str, str, str]:
+    """The in-image `find` that lists one PATH directory's executables.
+
+    Flat (`-maxdepth 1`), because that is what PATH means. Tolerant of a
+    missing directory for the same reason the library finds are, and more
+    often: `/usr/local/sbin` is on almost every image's PATH and exists on
+    few of them, so an intolerant listing called most healthy images
+    degraded. `shlex.quote` because the directory is the image's own PATH
+    entry — image-controlled data reaching a shell.
+    """
+    return tolerant_find_command(f'{shlex.quote(directory)} -maxdepth 1 -type f -executable')
+
+
+def manpages_find_command(directory: str) -> tuple[str, str, str]:
+    """The in-image `find` that lists every file under one MANPATH directory.
+
+    Recursive, unlike `executables_find_command`: man pages live in `man*`
+    section directories below the MANPATH entry. Same quoting and
+    missing-directory rules.
+    """
+    return tolerant_find_command(f'{shlex.quote(directory)} -type f')
+
+
 def _list_executables(
     image_path: Path, runtime: ContainerRuntime, directory: str, failures: _ProbeFailures
 ) -> list[BinaryPayload]:
     lines = _exec_lines(
         image_path,
         runtime,
-        ('find', directory, '-maxdepth', '1', '-type', 'f', '-executable'),
+        executables_find_command(directory),
         failures,
         'could not list %s inside %s',
         directory,
@@ -531,7 +556,7 @@ def _read_manpages(
     lines = _exec_lines(
         image_path,
         runtime,
-        ('find', directory, '-type', 'f'),
+        manpages_find_command(directory),
         failures,
         'could not list man pages under %s inside %s',
         directory,

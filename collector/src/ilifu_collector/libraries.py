@@ -322,15 +322,34 @@ def _parse_metadata_headers(
     return fields
 
 
-#: Appended to both find commands. Exit 1 is find's "some start points had
-#: problems" — a missing library tree is the normal case, and find has
-#: already printed every hit from the dirs that do exist — so it is
+#: Appended to every in-image find command. Exit 1 is find's "some start
+#: points had problems" — a missing library tree is the normal case, and
+#: find has already printed every hit from the dirs that do exist — so it is
 #: rewritten to success. Anything *else* (127/126: `find` missing or not
 #: runnable, the shape a distroless or stripped image takes) fails the
 #: exec, so the scanner warns and marks the image degraded. A plain
 #: `|| true` made a broken `find` indistinguishable from "no libraries
 #: installed" — silently, for images whose whole value is their inventory.
 _TOLERATE_FIND_PARTIAL_ERRORS: Final = '|| [ $? -eq 1 ]'
+
+
+def tolerant_find_command(find_arguments: str) -> tuple[str, str, str]:
+    """`find <arguments>`, run through `sh`, missing start points forgiven.
+
+    The one place the exit-status rule above is written down, shared with
+    the container scanner's own listings (`containers.executables_find_command`,
+    `containers.manpages_find_command`): a PATH entry absent from an image
+    is as ordinary as a missing library tree, and every listing built
+    without this rule called a healthy image degraded — which then kept it
+    out of the scan cache, so a `.sif` whose bytes never change was
+    re-hashed and re-probed on every scan forever.
+
+    A function rather than a constant to append, because the two halves
+    belong together: discarding find's complaints (`2>/dev/null`) without
+    forgiving the exit status they came with leaves the exec failing on a
+    silent stderr.
+    """
+    return ('sh', '-c', f'find {find_arguments} 2>/dev/null {_TOLERATE_FIND_PARTIAL_ERRORS}')
 
 
 def r_metadata_find_command(prefix: str) -> tuple[str, str, str]:
@@ -356,12 +375,7 @@ def r_metadata_find_command(prefix: str) -> tuple[str, str, str]:
         for lib_dir in _LIB_DIR_NAMES
         for library_dir in _R_LIBRARY_DIR_NAMES
     )
-    return (
-        'sh',
-        '-c',
-        f'find {roots} -maxdepth 2 -name {_R_METADATA_FILE} -type f 2>/dev/null '
-        f'{_TOLERATE_FIND_PARTIAL_ERRORS}',
-    )
+    return tolerant_find_command(f'{roots} -maxdepth 2 -name {_R_METADATA_FILE} -type f')
 
 
 def python_metadata_find_command(prefix: str) -> tuple[str, str, str]:
@@ -376,9 +390,6 @@ def python_metadata_find_command(prefix: str) -> tuple[str, str, str]:
         shlex.quote(str(PurePosixPath(prefix) / lib_dir)) for lib_dir in _LIB_DIR_NAMES
     )
     patterns = ' -o '.join(f"-path '{pattern}'" for pattern in _PYTHON_METADATA_PATTERNS)
-    return (
-        'sh',
-        '-c',
-        f"find {roots} -maxdepth {_PYTHON_METADATA_MAX_DEPTH} -type f '(' {patterns} ')' "
-        f'2>/dev/null {_TOLERATE_FIND_PARTIAL_ERRORS}',
+    return tolerant_find_command(
+        f"{roots} -maxdepth {_PYTHON_METADATA_MAX_DEPTH} -type f '(' {patterns} ')'"
     )

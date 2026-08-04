@@ -10,12 +10,18 @@ image is a canned response.
 import hashlib
 import logging
 import os
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
-from ilifu_collector.containers import ContainerRootNotFoundError, scan_container_root
+from ilifu_collector.containers import (
+    ContainerRootNotFoundError,
+    executables_find_command,
+    manpages_find_command,
+    scan_container_root,
+)
 from ilifu_collector.libraries import python_metadata_find_command, r_metadata_find_command
 from ilifu_collector.runtime import (
     ApptainerNotAvailableError,
@@ -67,18 +73,13 @@ def test_should_scan_an_image_for_path_binaries_and_manpages(tmp_path: Path) -> 
         {
             (str(image_path), ('sh', '-c', 'echo $PATH')): '/usr/local/bin:/usr/bin\n',
             (str(image_path), ('sh', '-c', 'echo $MANPATH')): '/usr/local/share/man\n',
-            (
-                str(image_path),
-                ('find', '/usr/local/bin', '-maxdepth', '1', '-type', 'f', '-executable'),
-            ): ('/usr/local/bin/blastn\n/usr/local/bin/blastp\n'),
-            (
-                str(image_path),
-                ('find', '/usr/bin', '-maxdepth', '1', '-type', 'f', '-executable'),
-            ): '',
-            (
-                str(image_path),
-                ('find', '/usr/local/share/man', '-type', 'f'),
-            ): '/usr/local/share/man/man1/blastn.1\n/usr/local/share/man/man1/blastp.1.gz\n',
+            (str(image_path), executables_find_command('/usr/local/bin')): (
+                '/usr/local/bin/blastn\n/usr/local/bin/blastp\n'
+            ),
+            (str(image_path), executables_find_command('/usr/bin')): '',
+            (str(image_path), manpages_find_command('/usr/local/share/man')): (
+                '/usr/local/share/man/man1/blastn.1\n/usr/local/share/man/man1/blastp.1.gz\n'
+            ),
             (
                 str(image_path),
                 ('cat', '/usr/local/share/man/man1/blastn.1'),
@@ -548,7 +549,7 @@ def test_should_log_and_skip_a_manpage_whose_filename_is_unrecognised(
         {
             (str(image_path), ('sh', '-c', 'echo $PATH')): '',
             (str(image_path), ('sh', '-c', 'echo $MANPATH')): '/usr/share/man\n',
-            (str(image_path), ('find', '/usr/share/man', '-type', 'f')): (
+            (str(image_path), manpages_find_command('/usr/share/man')): (
                 '/usr/share/man/man1/README\n/usr/share/man/notaman/foo.1\n'
             ),
         }
@@ -572,10 +573,9 @@ def test_should_log_and_skip_a_manpage_that_fails_to_read(
         {
             (str(image_path), ('sh', '-c', 'echo $PATH')): '',
             (str(image_path), ('sh', '-c', 'echo $MANPATH')): '/usr/share/man\n',
-            (
-                str(image_path),
-                ('find', '/usr/share/man', '-type', 'f'),
-            ): '/usr/share/man/man1/blastn.1\n',
+            (str(image_path), manpages_find_command('/usr/share/man')): (
+                '/usr/share/man/man1/blastn.1\n'
+            ),
             # deliberately no `cat` response configured, so reading fails
         }
     )
@@ -640,9 +640,7 @@ def _library_probes(
         (str(image_path), ('sh', '-c', 'echo $MANPATH')): '',
     }
     for directory in path_dirs:
-        responses[
-            (str(image_path), ('find', directory, '-maxdepth', '1', '-type', 'f', '-executable'))
-        ] = ''
+        responses[(str(image_path), executables_find_command(directory))] = ''
     return responses
 
 
@@ -824,7 +822,7 @@ def test_should_probe_a_prefix_once_when_two_path_entries_share_it(tmp_path: Pat
     responses = {
         **_library_probes(image, path_value='/usr/bin:/usr/sbin\n'),
         **_library_finds(image, '/usr'),
-        (str(image), ('find', '/usr/sbin', '-maxdepth', '1', '-type', 'f', '-executable')): '',
+        (str(image), executables_find_command('/usr/sbin')): '',
     }
     runtime = _RecordingRuntime(responses)
 
@@ -842,7 +840,7 @@ def test_should_derive_a_prefix_from_an_sbin_entry_when_path_names_no_bin_direct
     responses = {
         (str(image), ('sh', '-c', 'echo $PATH')): '/usr/sbin\n',
         (str(image), ('sh', '-c', 'echo $MANPATH')): '',
-        (str(image), ('find', '/usr/sbin', '-maxdepth', '1', '-type', 'f', '-executable')): '',
+        (str(image), executables_find_command('/usr/sbin')): '',
         **_library_finds(image, '/usr'),
     }
     runtime = _RecordingRuntime(responses)
@@ -1030,10 +1028,7 @@ def test_should_keep_binaries_and_libraries_when_only_the_manpath_probe_fails(
     image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
     responses = {
         (str(image), ('sh', '-c', 'echo $PATH')): '/opt/blast/bin\n',
-        (
-            str(image),
-            ('find', '/opt/blast/bin', '-maxdepth', '1', '-type', 'f', '-executable'),
-        ): '/opt/blast/bin/blastn\n',
+        (str(image), executables_find_command('/opt/blast/bin')): '/opt/blast/bin/blastn\n',
         **_library_finds(image, '/opt/blast'),
     }
 
@@ -1093,7 +1088,7 @@ def test_should_mark_an_image_degraded_when_a_manpage_listing_or_read_fails(
     }
     read_fails = {
         **listing_fails,
-        (str(image), ('find', '/usr/share/man', '-type', 'f')): '/usr/share/man/man1/blastn.1\n',
+        (str(image), manpages_find_command('/usr/share/man')): '/usr/share/man/man1/blastn.1\n',
     }
 
     for responses in (listing_fails, read_fails):
@@ -1174,3 +1169,112 @@ def test_should_propagate_an_unavailable_runtime_instead_of_skipping_every_image
 
     with pytest.raises(ApptainerNotAvailableError, match='cannot run apptainer'):
         scan_container_root(tmp_path, _UnavailableRuntime())
+
+
+# --------------------------------------------------------------------------
+# the in-image listing commands
+# --------------------------------------------------------------------------
+
+
+class TestListingFindCommands:
+    """The binary and man page finds, pinned the way the library finds are.
+
+    They are `FakeContainerRuntime` keys throughout this file, and their
+    exit-status rule decides whether a perfectly healthy image is called
+    degraded.
+    """
+
+    def test_should_exit_zero_when_a_path_directory_is_missing(self) -> None:
+        """Real sh: a PATH entry that does not exist inside the image
+        (`/usr/local/sbin` on an alpine base) is the normal case — find exits
+        1 with its complaints discarded, and prints the hits it did find."""
+        command = executables_find_command('/nonexistent-dir-for-this-test')
+
+        completed = subprocess.run(list(command), capture_output=True)
+
+        assert completed.returncode == 0
+        assert completed.stdout == b''
+
+    def test_should_exit_zero_when_a_manpath_directory_is_missing(self) -> None:
+        command = manpages_find_command('/nonexistent-dir-for-this-test')
+
+        completed = subprocess.run(list(command), capture_output=True)
+
+        assert completed.returncode == 0
+        assert completed.stdout == b''
+
+    def test_should_exit_nonzero_when_find_itself_cannot_run(self) -> None:
+        """A broken or absent in-image `find` (exit 127) must still fail the
+        exec, so the image is warned about and marked degraded rather than
+        catalogued as having no binaries at all."""
+        command = executables_find_command('/nonexistent-dir-for-this-test')
+
+        completed = subprocess.run(
+            ['/bin/sh', '-c', command[2]],
+            capture_output=True,
+            env={'PATH': '/nonexistent-bin-for-this-test'},
+        )
+
+        assert completed.returncode != 0
+
+    def test_should_quote_a_directory_containing_shell_metacharacters(self) -> None:
+        """The directory comes from the image's own $PATH — image-controlled
+        data reaching a shell. A backquote must arrive at find as part of a
+        filename, never at sh as a command substitution."""
+        command = manpages_find_command('/opt/we`rm -rf`ird/man')
+
+        assert "'/opt/we`rm -rf`ird/man'" in command[2]
+
+
+def test_should_not_mark_the_image_degraded_when_a_listed_directory_is_missing_inside_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A PATH or MANPATH entry with nothing behind it inside the image is
+    ordinary, not a probe failure. Marking it degraded kept the image out of
+    the scan cache — and a `.sif`'s bytes never change, so every later scan
+    re-hashed and re-probed an image that had nothing wrong with it.
+    """
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '/usr/local/bin\n',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '/usr/local/share/man\n',
+        # What a real sh returns for a missing start point: exit 0, no hits.
+        (str(image), executables_find_command('/usr/local/bin')): '',
+        (str(image), manpages_find_command('/usr/local/share/man')): '',
+        **_library_finds(image, '/usr/local'),
+    }
+
+    with caplog.at_level(logging.WARNING):
+        result = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    (version,) = result.packages[0].versions
+    assert version.binaries == []
+    assert version.manpages == []
+    assert result.degraded_image_paths == frozenset()
+    assert result.cacheable_packages() == result.packages
+    assert caplog.text == ''
+
+
+def test_should_still_mark_the_image_degraded_when_a_listing_exec_breaks(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Tolerating find's exit 1 must not tolerate a broken exec: no `find`
+    inside the image, an apptainer FATAL or a timeout still costs that one
+    listing and keeps the image out of the scan cache."""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '/usr/local/bin\n',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '/usr/share/man\n',
+        (str(image), executables_find_command('/usr/local/bin')): '/usr/local/bin/blastn\n',
+        # deliberately no man page listing response, so that exec fails
+        **_library_finds(image, '/usr/local'),
+    }
+
+    with caplog.at_level(logging.WARNING):
+        result = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    (version,) = result.packages[0].versions
+    assert [binary.name for binary in version.binaries] == ['blastn']
+    assert version.manpages == []
+    assert result.degraded_image_paths == frozenset({str(image)})
+    assert 'could not list man pages' in caplog.text
