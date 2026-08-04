@@ -604,6 +604,7 @@ class TestScanCommand:
         def _no_apptainer(*args: object, **kwargs: object) -> None:
             raise ApptainerNotAvailableError('cannot run apptainer: [Errno 2] No such file')
 
+        monkeypatch.setattr('ilifu_collector.cli.find_apptainer', lambda: '/usr/bin/apptainer')
         monkeypatch.setattr('ilifu_collector.cli.run_scan', _no_apptainer)
 
         invocation = runner.invoke(
@@ -623,6 +624,73 @@ class TestScanCommand:
 
         assert invocation.exit_code != 0
         assert 'cannot run apptainer' in invocation.output
+
+    def test_should_refuse_to_scan_a_container_root_without_apptainer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Checked up front, as `watch` checks it, because a container scan
+        can reach the upload without ever running an exec: every image skipped
+        at discovery, or every digest matching a warm cache. Left to the first
+        exec, such a scan uploads a blank snapshot from a node with no
+        apptainer and exits 0 — and the server's refusal of that wipe happens
+        in a background apply this collector never sees. `scanned` proves
+        nothing was read and nothing was uploaded.
+        """
+        scanned = []
+        monkeypatch.setattr(
+            'ilifu_collector.cli.run_scan',
+            lambda *args, **kwargs: scanned.append(args) or SnapshotAccepted(snapshot_id=1),
+        )
+        monkeypatch.setattr(shutil, 'which', lambda _name: None)
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'container',
+                '--api-base-url',
+                'https://api.test',
+                '--token',
+                'secret',
+            ],
+        )
+
+        assert invocation.exit_code != 0
+        assert scanned == []
+        assert 'apptainer was not found' in invocation.output
+
+    def test_should_scan_a_module_root_without_apptainer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The apptainer guard is scoped to container roots, the mirror of the
+        # lmod guard's scoping: a login node with lmod and no apptainer scans
+        # the module tree perfectly well, which is what `which` fakes here.
+        monkeypatch.setattr(
+            'ilifu_collector.cli.run_scan',
+            lambda *args, **kwargs: SnapshotAccepted(snapshot_id=7),
+        )
+        monkeypatch.setattr(shutil, 'which', lambda _name: None)
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'module',
+                '--api-base-url',
+                'https://api.test',
+                '--token',
+                'secret',
+            ],
+        )
+
+        assert invocation.exit_code == 0
+        assert 'snapshot 7 accepted' in invocation.stdout
 
 
 class TestDebouncedRescanHandler:

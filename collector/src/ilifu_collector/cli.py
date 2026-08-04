@@ -197,6 +197,17 @@ def scan(
     snapshot_kind = _validate_kind(kind)
     _validate_api_base_url(api_base_url)
     try:
+        if snapshot_kind == 'container':
+            # Up front, the way `watch` checks it, because a container scan
+            # can reach the upload without ever running an exec — every image
+            # skipped at discovery, or every digest matching a warm cache. Left
+            # to the first exec, such a run on a node without apptainer prints
+            # an acceptance and exits 0, having uploaded a snapshot whose
+            # emptiness means "remove everything" and whose refusal happens in
+            # a background apply this collector never sees. Module roots need
+            # lmod, not apptainer, and `scan_module_root` raises for that on
+            # its first call regardless of what a scan finds.
+            find_apptainer()
         acceptance = run_scan(
             root,
             snapshot_kind,
