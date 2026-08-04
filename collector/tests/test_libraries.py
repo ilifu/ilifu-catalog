@@ -20,6 +20,7 @@ from ilifu_collector.libraries import (
     ECOSYSTEM_PYTHON,
     ECOSYSTEM_R,
     PREFIX_BIN_DIR_NAMES,
+    find_existing_start_points_command,
     library_from_metadata_text,
     python_metadata_find_command,
     r_metadata_find_command,
@@ -570,23 +571,36 @@ class TestFindCommandBuilders:
         assert r_metadata_find_command('/usr/local') == (
             'sh',
             '-c',
-            'find /usr/local/lib/R/site-library /usr/local/lib/R/library '
-            '/usr/local/lib64/R/site-library /usr/local/lib64/R/library '
-            '-maxdepth 2 -name DESCRIPTION -type f 2>/dev/null || [ $? -eq 1 ]',
+            'set --; for candidate in /usr/local/lib/R/site-library /usr/local/lib/R/library '
+            '/usr/local/lib64/R/site-library /usr/local/lib64/R/library; '
+            'do [ -d "$candidate" ] && set -- "$@" "$candidate"; done; '
+            '[ "$#" -eq 0 ] || find "$@" -maxdepth 2 -name DESCRIPTION -type f',
         )
 
     def test_should_build_the_python_find_command_when_given_a_prefix(self) -> None:
         assert python_metadata_find_command('/usr/local') == (
             'sh',
             '-c',
-            "find /usr/local/lib /usr/local/lib64 -maxdepth 4 -type f '(' "
+            'set --; for candidate in /usr/local/lib /usr/local/lib64; '
+            'do [ -d "$candidate" ] && set -- "$@" "$candidate"; done; '
+            '[ "$#" -eq 0 ] || find "$@" -maxdepth 4 -type f \'(\' '
             "-path '*/site-packages/*.dist-info/METADATA' -o "
             "-path '*/site-packages/*.egg-info/PKG-INFO' -o "
             "-path '*/site-packages/*.egg-info' -o "
             "-path '*/dist-packages/*.dist-info/METADATA' -o "
             "-path '*/dist-packages/*.egg-info/PKG-INFO' -o "
-            "-path '*/dist-packages/*.egg-info' ')' 2>/dev/null || [ $? -eq 1 ]",
+            "-path '*/dist-packages/*.egg-info' ')'",
         )
+
+    def test_should_not_discard_finds_diagnostics_or_rewrite_its_exit_status(self) -> None:
+        """Both halves of the old tolerance wrapper are gone, and a reader
+        adding one back should fail here first: GNU find exits 1 for *every*
+        error, so `|| [ $? -eq 1 ]` forgave an unreadable directory as
+        readily as a missing one, and `2>/dev/null` threw away the sentence
+        that said which."""
+        for command in (r_metadata_find_command('/usr/local'), python_metadata_find_command('/x')):
+            assert '2>/dev/null' not in command[2]
+            assert '$?' not in command[2]
 
     def test_should_render_a_root_prefix_without_doubling_the_slash(self) -> None:
         """`/bin` on an image's PATH derives the prefix `/`, and naive
@@ -595,24 +609,71 @@ class TestFindCommandBuilders:
         command = r_metadata_find_command('/')
 
         assert '//' not in command[2]
-        assert 'find /lib/R/site-library' in command[2]
+        assert 'in /lib/R/site-library' in command[2]
 
     def test_should_exit_zero_when_the_start_dirs_are_merely_missing(self) -> None:
-        """Real sh: a prefix with no library trees is the normal case (find
-        exits 1 with its complaints discarded), not a failure."""
+        """Real sh: a prefix with no library trees is the normal case — no
+        start point survives the existence test, so find is never run and
+        there is no failure to forgive."""
         command = r_metadata_find_command('/nonexistent-prefix-for-this-test')
 
         completed = subprocess.run(list(command), capture_output=True)
 
         assert completed.returncode == 0
         assert completed.stdout == b''
+        assert completed.stderr == b''
 
-    def test_should_exit_nonzero_when_find_itself_cannot_run(self) -> None:
+    def test_should_list_the_start_dirs_that_exist_when_the_others_are_missing(
+        self, tmp_path: Path
+    ) -> None:
+        """Real sh: a managed R install has `lib/R/site-library` and none of
+        the other three trees. Dropping the missing start points must not
+        drop the surviving one's hits with them."""
+        library_dir = tmp_path / 'lib' / 'R' / 'site-library' / 'dplyr'
+        library_dir.mkdir(parents=True)
+        (library_dir / 'DESCRIPTION').write_text('Package: dplyr\nVersion: 1.1.4\n')
+
+        completed = subprocess.run(
+            list(r_metadata_find_command(str(tmp_path))), capture_output=True
+        )
+
+        assert completed.returncode == 0
+        assert completed.stdout.decode().split() == [str(library_dir / 'DESCRIPTION')]
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason='root ignores file permissions')
+    def test_should_exit_nonzero_when_a_start_dir_exists_but_cannot_be_read(
+        self, tmp_path: Path
+    ) -> None:
+        """Real sh, and the failure the old tolerance wrapper swallowed: GNU
+        find exits 1 for *every* error, not only "some start points had
+        problems". `apptainer exec` runs as the invoking uid, so a root-owned
+        mode-0700 directory inside an image is exactly this — and forgiving
+        it recorded the image as cleanly scanned with an empty inventory,
+        which the digest-skip then replayed forever."""
+        locked = tmp_path / 'lib' / 'R' / 'site-library'
+        locked.mkdir(parents=True)
+        locked.chmod(0)
+        try:
+            completed = subprocess.run(
+                list(r_metadata_find_command(str(tmp_path))), capture_output=True
+            )
+        finally:
+            locked.chmod(stat.S_IRWXU)
+
+        assert completed.returncode != 0
+        assert b'site-library' in completed.stderr
+
+    def test_should_exit_nonzero_when_find_itself_cannot_run(self, tmp_path: Path) -> None:
         """Real sh: a broken or absent in-image `find` (exit 127) must fail
         the exec so the scanner logs it and marks the image degraded —
         `|| true` made it indistinguishable from 'no libraries installed',
-        silently, for images whose whole value is their library inventory."""
-        command = r_metadata_find_command('/nonexistent-prefix-for-this-test')
+        silently, for images whose whole value is their library inventory.
+
+        The prefix has to carry a real library tree: with no surviving start
+        point the script has nothing to run find *for*, and reporting "no
+        libraries" is then the honest answer whatever state find is in."""
+        (tmp_path / 'lib' / 'R' / 'site-library').mkdir(parents=True)
+        command = r_metadata_find_command(str(tmp_path))
 
         completed = subprocess.run(
             ['/bin/sh', '-c', command[2]],
@@ -633,3 +694,41 @@ class TestFindCommandBuilders:
 
         assert '`' not in command[2].replace("'/opt/we`rm -rf`ird", '')
         assert "'/opt/we`rm -rf`ird/lib/R/site-library'" in command[2]
+
+    @pytest.mark.parametrize(
+        'build_command', [r_metadata_find_command, python_metadata_find_command]
+    )
+    @pytest.mark.parametrize('prefix', ['-delete', 'opt/tools', '.', ''])
+    def test_should_raise_when_the_prefix_is_not_absolute(
+        self, build_command: Callable[[str], tuple[str, str, str]], prefix: str
+    ) -> None:
+        """Quoting defends sh, not find's own argument parsing: `shlex.quote`
+        leaves `-delete` bare, and find with a leading predicate defaults its
+        start point to `.` — the collector's own cwd, which apptainer
+        bind-mounts writable. A relative start point is meaningless anyway."""
+        with pytest.raises(ValueError, match='absolute'):
+            build_command(prefix)
+
+
+class TestFindExistingStartPointsCommand:
+    """The shared script all four in-image finds are built from."""
+
+    def test_should_raise_when_any_start_point_is_not_absolute(self) -> None:
+        """Every start point goes through the guard, not just the first: the
+        library builders render four of them from one prefix, and a check
+        that stopped at the head of the list would let the rest through."""
+        with pytest.raises(ValueError, match='absolute'):
+            find_existing_start_points_command(['/usr/local/bin', 'opt/bin'], '-type f')
+
+    def test_should_exit_zero_without_running_find_when_given_no_start_points(self) -> None:
+        """Real sh, for the empty word list POSIX permits but few scripts
+        write: with nothing to look in, the script must succeed silently
+        rather than fall through to a bare `find` reading its start point
+        from the collector's own working directory."""
+        command = find_existing_start_points_command([], '-name PWNED')
+
+        completed = subprocess.run(list(command), capture_output=True)
+
+        assert completed.returncode == 0
+        assert completed.stdout == b''
+        assert completed.stderr == b''

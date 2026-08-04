@@ -58,7 +58,7 @@ from __future__ import annotations
 
 import logging
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal
 
@@ -322,34 +322,96 @@ def _parse_metadata_headers(
     return fields
 
 
-#: Appended to every in-image find command. Exit 1 is find's "some start
-#: points had problems" — a missing library tree is the normal case, and
-#: find has already printed every hit from the dirs that do exist — so it is
-#: rewritten to success. Anything *else* (127/126: `find` missing or not
-#: runnable, the shape a distroless or stripped image takes) fails the
-#: exec, so the scanner warns and marks the image degraded. A plain
-#: `|| true` made a broken `find` indistinguishable from "no libraries
-#: installed" — silently, for images whose whole value is their inventory.
-_TOLERATE_FIND_PARTIAL_ERRORS: Final = '|| [ $? -eq 1 ]'
+#: Every in-image find, as a POSIX `sh` script: sift the start points down
+#: to the ones that are there, then run find over those — and over nothing
+#: at all when none of them are, which is a success with no output rather
+#: than a command to forgive.
+#:
+#: Sifting first is what lets find's exit status mean something again. GNU
+#: find exits 1 for *every* error, not only for a start point it could not
+#: open, so the `|| [ $? -eq 1 ]` this replaced forgave an unreadable
+#: directory (`apptainer exec` runs as the invoking uid, so a root-owned
+#: mode-0700 dir inside an image is routine) and a truncated recursive walk
+#: exactly as readily as a missing library tree — recording the image as
+#: cleanly scanned with an empty or partial inventory, which the digest-skip
+#: then replayed on every scan for as long as the `.sif`'s bytes stayed the
+#: same. Only the ordinary case is forgiven now, and it is forgiven by never
+#: asking find about it.
+#:
+#: `set --` before the loop, and `"$@"` after it, because a filename is not
+#: a word list: an image path containing a space must reach find as one
+#: argument. `[ "$#" -eq 0 ] ||` is not optional either — a bare `find` with
+#: no start point defaults to `.`, the collector's own working directory,
+#: which apptainer bind-mounts writable.
+_FIND_EXISTING_START_POINTS: Final = (
+    'set --; '
+    'for candidate in {start_points}; do [ -d "$candidate" ] && set -- "$@" "$candidate"; done; '
+    '[ "$#" -eq 0 ] || find "$@" {predicate_arguments}'
+)
 
 
-def tolerant_find_command(find_arguments: str) -> tuple[str, str, str]:
-    """`find <arguments>`, run through `sh`, missing start points forgiven.
+def require_absolute_start_point(directory: str) -> str:
+    """`directory` unchanged, or `ValueError` if it is not an absolute path.
 
-    The one place the exit-status rule above is written down, shared with
-    the container scanner's own listings (`containers.executables_find_command`,
-    `containers.manpages_find_command`): a PATH entry absent from an image
-    is as ordinary as a missing library tree, and every listing built
-    without this rule called a healthy image degraded — which then kept it
-    out of the scan cache, so a `.sif` whose bytes never change was
-    re-hashed and re-probed on every scan forever.
+    Every start point of every in-image `find` goes through here — the
+    shared builder puts each one through as it quotes it — because
+    `shlex.quote` defends *sh* and not find's own argument parsing: it
+    returns `-delete` unquoted (a leading `-` needs no quoting), and GNU find
+    given a predicate before any start point defaults the start point to
+    `.` — which under `apptainer exec` is the collector's own working
+    directory on the *host*, bind-mounted read-write along with `$HOME` and
+    `/tmp`. The entries these builders render come from the image's own
+    `$PATH`, so on a root anyone can drop a `.sif` onto, that is
+    attacker-controlled data one quoting assumption away from `rm -rf`.
 
-    A function rather than a constant to append, because the two halves
-    belong together: discarding find's complaints (`2>/dev/null`) without
-    forgiving the exit status they came with leaves the exec failing on a
-    silent stderr.
+    `containers._absolute_path_entries` already drops such entries at the
+    source, which makes this unreachable in production; it is stated here as
+    well so the invariant lives where the command string is built and cannot
+    be lost by a future caller that forgets to filter. A relative entry is
+    not merely dangerous, it is meaningless — nothing resolves it inside the
+    image.
     """
-    return ('sh', '-c', f'find {find_arguments} 2>/dev/null {_TOLERATE_FIND_PARTIAL_ERRORS}')
+    if not PurePosixPath(directory).is_absolute():
+        raise ValueError(f'find start point must be an absolute path: {directory!r}')
+    return directory
+
+
+def find_existing_start_points_command(
+    start_points: Sequence[str], predicate_arguments: str
+) -> tuple[str, str, str]:
+    """`find` over whichever of `start_points` exist, through `sh`.
+
+    The one place the script above is written down, shared with the
+    container scanner's own listings (`containers.executables_find_command`,
+    `containers.manpages_find_command`): a PATH entry absent from an image
+    is as ordinary as a missing library tree — `/usr/local/sbin` is on
+    almost every image's PATH and exists on few of them — and a listing that
+    called that a failure called healthy images degraded, which kept them out
+    of the scan cache, so a `.sif` whose bytes never change was re-hashed and
+    re-probed on every scan forever.
+
+    Start points arrive separately from `predicate_arguments` because only
+    they may be sifted; a predicate belongs to every invocation. Each one is
+    quoted and put through `require_absolute_start_point` here, at the one
+    point where a directory becomes shell text.
+
+    NOTE: an image with a directory that exists but cannot be read under
+    PATH or MANPATH now marks itself degraded on every scan, so it is never
+    cached and is fully re-probed each time. That cost is accepted: the
+    alternative is publishing a truncated inventory as a complete one, and
+    under full-snapshot semantics the entries it left out are deletions on
+    the server. Where there is doubt, the catalogue keeps what it has.
+    """
+    quoted_start_points = ' '.join(
+        shlex.quote(require_absolute_start_point(start_point)) for start_point in start_points
+    )
+    return (
+        'sh',
+        '-c',
+        _FIND_EXISTING_START_POINTS.format(
+            start_points=quoted_start_points, predicate_arguments=predicate_arguments
+        ),
+    )
 
 
 def r_metadata_find_command(prefix: str) -> tuple[str, str, str]:
@@ -357,25 +419,29 @@ def r_metadata_find_command(prefix: str) -> tuple[str, str, str]:
 
     Built here, beside the layout constants it renders, so adding a layout
     means one edit — the container scanner executes it verbatim, and its
-    tests pin the exact string. Missing start dirs are discarded with their
-    other complaints (`2>/dev/null`, and the exit-status rule above).
-    Start-point order mirrors `_r_library_roots` (site-library before
-    library), though the scanner re-sorts — see
-    `containers._r_metadata_sort_key`.
+    tests pin the exact string. Most of these four trees are absent from any
+    given prefix, which is why the shared script sifts them rather than
+    letting find complain about them. Start-point order mirrors
+    `_r_library_roots` (site-library before library), though the scanner
+    re-sorts — see `containers._r_metadata_sort_key`.
 
-    `shlex.quote` is not optional: the prefix comes from the image's own
-    `$PATH`, and this is the collector's one shell interpolation of
-    image-controlled data. A quoted path reaches find as a filename; an
-    unquoted backquote would reach the shell as a command substitution.
-    Paths are joined with `PurePosixPath` so the root prefix `/` (derived
-    from `/bin` on an image's PATH) renders `/lib`, not `//lib`.
+    Quoting and the absolute-path guard both live in
+    `find_existing_start_points_command`, which is where these paths become
+    shell text; the prefix itself is checked here as well, because a
+    relative prefix is a caller's mistake worth naming before four start
+    points are derived from it. Paths are joined with `PurePosixPath` so the
+    root prefix `/` (derived from `/bin` on an image's PATH) renders `/lib`,
+    not `//lib`.
     """
-    roots = ' '.join(
-        shlex.quote(str(PurePosixPath(prefix) / lib_dir / _R_SUBDIR / library_dir))
+    require_absolute_start_point(prefix)
+    roots = [
+        str(PurePosixPath(prefix) / lib_dir / _R_SUBDIR / library_dir)
         for lib_dir in _LIB_DIR_NAMES
         for library_dir in _R_LIBRARY_DIR_NAMES
+    ]
+    return find_existing_start_points_command(
+        roots, f'-maxdepth 2 -name {_R_METADATA_FILE} -type f'
     )
-    return tolerant_find_command(f'{roots} -maxdepth 2 -name {_R_METADATA_FILE} -type f')
 
 
 def python_metadata_find_command(prefix: str) -> tuple[str, str, str]:
@@ -386,10 +452,9 @@ def python_metadata_find_command(prefix: str) -> tuple[str, str, str]:
     stops the bare `*.egg-info` pattern (the flat-file form) matching the
     `.egg-info` *directory*, whose `PKG-INFO` its own pattern handles.
     """
-    roots = ' '.join(
-        shlex.quote(str(PurePosixPath(prefix) / lib_dir)) for lib_dir in _LIB_DIR_NAMES
-    )
+    require_absolute_start_point(prefix)
+    roots = [str(PurePosixPath(prefix) / lib_dir) for lib_dir in _LIB_DIR_NAMES]
     patterns = ' -o '.join(f"-path '{pattern}'" for pattern in _PYTHON_METADATA_PATTERNS)
-    return tolerant_find_command(
-        f"{roots} -maxdepth {_PYTHON_METADATA_MAX_DEPTH} -type f '(' {patterns} ')'"
+    return find_existing_start_points_command(
+        roots, f"-maxdepth {_PYTHON_METADATA_MAX_DEPTH} -type f '(' {patterns} ')'"
     )

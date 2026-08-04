@@ -33,21 +33,20 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Final
+from typing import Final, NoReturn
 
 from ilifu_collector.libraries import (
     ECOSYSTEM_PYTHON,
     ECOSYSTEM_R,
     PREFIX_BIN_DIR_NAMES,
     Ecosystem,
+    find_existing_start_points_command,
     library_from_metadata_text,
     python_metadata_find_command,
     r_metadata_find_command,
-    tolerant_find_command,
 )
 from ilifu_collector.manpage_naming import parse_manpage_filename
 from ilifu_collector.runtime import ContainerExecutionError, ContainerRuntime
@@ -71,23 +70,86 @@ class ContainerRootNotFoundError(Exception):
     """Raised when a configured container root does not exist on disk."""
 
 
+class UntrustworthyImageScanError(Exception):
+    """Raised when an image still on disk cannot be represented truthfully.
+
+    Under full-snapshot semantics both of the alternatives are a *deletion*:
+    an image omitted from the snapshot loses its version (and its package,
+    when it was the only one), and an image uploaded with empty listings
+    loses every binary, library and man page it had. So an image still on
+    disk may appear in a snapshot only as a payload we actually trust — a
+    fresh successful scan, or the payload of a previous successful one. With
+    neither, no truthful snapshot of the root can be built, so none is: the
+    scan stops, nothing is uploaded, and the catalogue is left exactly as it
+    was. Only a file genuinely gone from disk becomes a removal — missed by
+    the discovery walk, or found by it and answering ENOENT at the hash a
+    moment later, which is what a deploy replacing an image mid-scan looks
+    like.
+
+    This reverses an earlier property — "a container root's scan always
+    survives its worst image" — deliberately. A scan that stops is
+    recoverable in a sentence; a catalogue that silently empties is not.
+    """
+
+
 class _ProbeFailures:
-    """Whether any in-image probe failed while building one image's payload."""
+    """What failed while building one image's payload, in two grades.
+
+    A failed **listing** — a `find` that errored, a PATH or MANPATH probe
+    that did not answer — leaves the inventory itself untrustworthy: what is
+    missing from it is unknown, so uploading it deletes whatever the failed
+    command would have named. The payload is discarded outright, so the only
+    question left is whether there is a trusted one to put in its place. A
+    failed **read** of one man page or one metadata file costs exactly the
+    item the listing already named, every other entry is still sound, and the
+    payload is kept — with a known hole in it, which is what keeps it out of
+    the scan cache.
+    """
 
     def __init__(self) -> None:
         self.degraded = False
+        self.listing_failed = False
 
-    def mark(self) -> None:
+    def mark_unreadable_item(self) -> None:
         self.degraded = True
+
+    def mark_untrustworthy_listing(self) -> None:
+        self.degraded = True
+        self.listing_failed = True
+
+    def superseded_by_a_trusted_scan(self) -> None:
+        """The payload these failures describe was dropped for a cached one.
+
+        Nothing recorded here applies to what `_scan_image` returns instead —
+        a previously *trusted* payload, carrying its own `image_digest`, the
+        digest of the bytes that actually produced its listings. Caching that
+        is neither a lie nor a trap: if the image was rebuilt the digest no
+        longer matches the file and the next scan re-probes regardless, and
+        if it was not, this is the last good scan of exactly these bytes.
+        The digest-`OSError` branch in `scan_container_root` reuses and caches
+        on that reasoning already.
+
+        Excluding it instead dropped the payload from the cache it came from,
+        so a second consecutive failure had nothing left to fall back on and
+        `_refuse_to_misreport` stopped the whole root — one flaky image taking
+        its healthy siblings' upload with it, two scans later.
+        """
+        self.degraded = False
+        self.listing_failed = False
 
 
 @dataclass(frozen=True)
 class ContainerScanResult:
     """A root's scanned packages, plus which images scanned incompletely.
 
-    `packages` is what gets *uploaded* — degraded payloads included, because
-    under full-snapshot semantics an omitted image is a removal, and a
-    transiently broken image must not flap out of the catalogue.
+    `packages` is what gets *uploaded*, and every image still on disk is in
+    it: under full-snapshot semantics an omitted image is a removal, so a
+    transiently broken one must not flap out of the catalogue. Read "still on
+    disk" strictly — an image that answers ENOENT at the hash is gone, and is
+    omitted on purpose so the server retires it. What this is never allowed
+    to contain is a payload nobody trusts: an image whose listings failed
+    appears as the last scan that succeeded, or the scan raises rather than
+    build this object at all.
     """
 
     packages: list[PackagePayload]
@@ -96,13 +158,19 @@ class ContainerScanResult:
     def cacheable_packages(self) -> list[PackagePayload]:
         """`packages` minus every degraded version: what `save_scan` may keep.
 
-        A degraded payload carries the image's real digest next to listings
-        that reflect a failure, not the image — and a `.sif`'s bytes never
-        change, so a cached copy would satisfy the digest-skip on every later
-        scan and the image would stay blank in the catalogue forever.
-        Excluding it makes the next scan re-probe: a transient failure heals
-        on its own, and a persistent one warns on every scan instead of
-        exactly once.
+        A degraded version is one this scan *built* around a known gap — an
+        unreadable man page or metadata file, a PATH entry refused for being
+        relative. Its listings reflect the failure while its `image_digest`
+        reflects the file, and a `.sif`'s bytes never change, so a cached copy
+        would satisfy the digest-skip on every later scan and the gap would be
+        permanent.
+
+        A payload *reused* from an earlier scan is deliberately not degraded
+        and does belong here, even though the scan that returned it failed:
+        it carries its own original digest, so it describes content that
+        genuinely produced those listings, and caching it is what leaves the
+        next scan a fallback to use in turn — see
+        `_ProbeFailures.superseded_by_a_trusted_scan`.
         """
         if not self.degraded_image_paths:
             return self.packages
@@ -129,8 +197,10 @@ def scan_container_root(
     `previous_versions` maps an image's path (as `str`) to the `VersionPayload`
     produced for it on a prior scan; an image whose digest still matches is
     reused unchanged rather than re-entered via `runtime`. Images whose
-    payloads were built with a failed probe are named in the result's
-    `degraded_image_paths` — see `ContainerScanResult.cacheable_packages`.
+    payloads this scan *built* around a known gap are named in the result's
+    `degraded_image_paths` — see `ContainerScanResult.cacheable_packages`,
+    which is also where a payload reused from a prior scan is explained as
+    not being one of them.
     """
     if not root.is_dir():
         raise ContainerRootNotFoundError(f'container root does not exist: {root}')
@@ -142,26 +212,43 @@ def scan_container_root(
         versions = []
         for _, image_path in sorted(discovered.items()):
             previous_version = known_versions.get(str(image_path))
-            # One unreadable image costs itself, never the root's scan. With
-            # a cached payload, its last uploaded state is reused: a transient
+            # An image that is still there but cannot be hashed gets the same
+            # one rule as an image that cannot be listed: reuse the last scan
+            # we trust, or refuse to build the snapshot at all. A transient
             # read blip (EIO, a stale NFS handle mid-hash) must not become a
-            # catalogue *removal* under full-snapshot semantics. With no
-            # cached payload there is nothing truthful to record, so it is
-            # skipped rather than invented. (An image whose *probes* fail is
-            # different: it has a digest, and `_scan_image` records it with
-            # empty listings rather than dropping it.)
+            # catalogue *removal*, and skipping the image is exactly that —
+            # which is not a rare path: a `CACHE_FORMAT` bump empties
+            # `load_previous_versions` for one scan, so every image on the
+            # root sits here on the first run after a collector upgrade.
             try:
                 digest = _compute_digest(image_path)
+            except FileNotFoundError as error:
+                # Ordered before the `OSError` clause below because it is a
+                # subclass of it, and it is the one read failure where absence
+                # is the truth: the file is gone, so omitting it says exactly
+                # what happened and the server retires the version. An image
+                # replaced or removed between the discovery walk and the hash
+                # is routine on a deploy (`rsync`, a `singularity build`
+                # writing over the file), and refusing cost the whole run and
+                # a failed unit every time one did. Every other `OSError`
+                # means the file is *there* and unreadable — a different
+                # claim, and still not one a removal may be built on.
+                logger.warning(
+                    'container image %s is gone (%s); leaving it out of the snapshot, '
+                    'so the catalogue retires it',
+                    image_path,
+                    error,
+                )
+                continue
             except OSError as error:
                 if previous_version is None:
-                    logger.warning('could not read container image %s: %s', image_path, error)
-                else:
-                    logger.warning(
-                        'could not read container image %s (%s); reusing its last uploaded scan',
-                        image_path,
-                        error,
-                    )
-                    versions.append(previous_version)
+                    _refuse_to_misreport(image_path, f'its digest could not be read ({error})')
+                logger.warning(
+                    'could not read container image %s (%s); reusing its last uploaded scan',
+                    image_path,
+                    error,
+                )
+                versions.append(previous_version)
                 continue
             failures = _ProbeFailures()
             versions.append(_scan_image(image_path, runtime, digest, previous_version, failures))
@@ -194,7 +281,7 @@ def _discover_images(root: Path) -> dict[str, dict[str, Path]]:
             # image, which full-snapshot semantics turn into a *removal*.
             # The hash a moment later reads the same file and routes it to
             # the one rule for an image that cannot be read: reuse its
-            # cached payload, or skip with a warning when there is none.
+            # cached payload, or refuse the whole snapshot when there is none.
             # Still warned here: when the blip heals before the hash this is
             # the only trace it left — and the one case where a legacy file
             # gets exec'd unsniffed.
@@ -257,7 +344,8 @@ def _is_legacy_image_format(image_path: Path) -> bool:
     Sniffed by content because the production case is exactly a legacy image
     *renamed* `.sif`. Raises `OSError` rather than guessing when the file
     cannot be read; the caller warns, assumes SIF, and leaves the unreadable
-    file to the digest read's one rule — reuse the cached payload, or skip.
+    file to the digest read's one rule — reuse the cached payload, or refuse
+    the snapshot.
     """
     with image_path.open('rb') as image_file:
         head = image_file.read(_SNIFF_LENGTH)
@@ -266,6 +354,44 @@ def _is_legacy_image_format(image_path: Path) -> bool:
     if head[: len(_SQUASHFS_MAGIC)] == _SQUASHFS_MAGIC:
         return True
     return head[_EXT_SUPERBLOCK_MAGIC_OFFSET:_SNIFF_LENGTH] == _EXT_SUPERBLOCK_MAGIC
+
+
+def _refuse_to_misreport(image_path: Path, reason: str) -> NoReturn:
+    """Abandon the whole root's scan rather than misrepresent one image.
+
+    Both raise sites word it identically on purpose — the operator meets
+    this message once, in a systemd timer's log, and it has to carry
+    everything the decision needs: which image, why the scan could not
+    describe it, that nothing was uploaded, and which of the two remedies
+    applies.
+    """
+    raise UntrustworthyImageScanError(
+        f'cannot scan container image {image_path}: {reason}, and no previous scan of it '
+        'is cached. Nothing was uploaded and the catalogue is unchanged, because a '
+        'snapshot built without it would delete its binaries, libraries and man pages. '
+        'If the image is gone, delete it from the root and the next scan will retire it; '
+        'if it is broken, rebuild it.'
+    )
+
+
+def _reuse_the_last_trusted_scan(
+    image_path: Path, previous_version: VersionPayload | None
+) -> VersionPayload:
+    """The last scan of `image_path` that succeeded, or refuse to build one.
+
+    Returned **verbatim**, its own `image_digest` included, and that is the
+    point rather than an oversight: those listings describe the contents of
+    *that* digest, so carrying the current one would be a lie the digest-skip
+    then believes forever. A stale digest is what makes the next scan
+    re-probe.
+    """
+    if previous_version is None:
+        _refuse_to_misreport(image_path, 'its contents could not be listed')
+    logger.warning(
+        'could not list the contents of container image %s; reusing its last uploaded scan',
+        image_path,
+    )
+    return previous_version
 
 
 def _scan_image(
@@ -278,30 +404,57 @@ def _scan_image(
     if previous_version is not None and previous_version.image_digest == digest:
         return previous_version
 
+    payload = _probe_image(image_path, runtime, digest, failures)
+    if payload is None or failures.listing_failed:
+        # Anything built on a failed listing is discarded here, whether the
+        # listing that failed was the first probe or the last `find`: what is
+        # missing from it is unknown, and every entry it did not name would
+        # be uploaded as a deletion.
+        reused = _reuse_the_last_trusted_scan(image_path, previous_version)
+        failures.superseded_by_a_trusted_scan()
+        return reused
+    return payload
+
+
+def _probe_image(
+    image_path: Path, runtime: ContainerRuntime, digest: str, failures: _ProbeFailures
+) -> VersionPayload | None:
+    """Everything the image itself reports, or None once a listing has failed.
+
+    Whether a *returned* payload is usable is `_scan_image`'s question, not
+    this one's: a `cat` that failed halfway through leaves a payload that
+    looks perfectly well-formed, and only `failures` says otherwise. A failed
+    **listing** is different, because it settles the answer on the spot — the
+    payload will be discarded for the last trusted scan whatever else is
+    found — so nothing more is asked. That matters at 60s an exec: an image
+    whose every command hangs used to answer `echo $PATH` and then run every
+    remaining `find` and `cat`, hundreds of them on a conda image, to build a
+    payload the caller threw away.
+    """
     try:
-        path_dirs = _split_colon_path(runtime.exec_capture(image_path, _PATH_COMMAND))
-    except ContainerExecutionError as error:
-        # The image exists and has a digest; what is unavailable is its
-        # contents. Recorded with empty listings rather than dropped: under
-        # full-snapshot semantics an omitted image is a *removal*, and a
-        # transiently broken one must not flap in and out of the catalogue.
-        # This is also what keeps one FATAL-ing image from killing the whole
-        # root's scan with exit 1, which it did in production.
-        logger.warning('could not probe %s for PATH: %s', image_path, error)
-        failures.mark()
-        return VersionPayload(
-            version=image_path.stem, image_path=str(image_path), image_digest=digest, env={}
+        path_dirs = _absolute_path_entries(
+            runtime.exec_capture(image_path, _PATH_COMMAND), 'PATH', image_path, failures
         )
+    except ContainerExecutionError as error:
+        # Nothing else is worth attempting once the image will not answer
+        # `echo $PATH`: on the pathological case this exists for — an image
+        # whose every exec hangs to the timeout — carrying on would spend a
+        # minute per remaining probe to build a payload the caller discards.
+        logger.warning('could not probe %s for PATH: %s', image_path, error)
+        failures.mark_untrustworthy_listing()
+        return None
 
     try:
-        manpath_dirs = _split_colon_path(runtime.exec_capture(image_path, _MANPATH_COMMAND))
+        manpath_dirs = _absolute_path_entries(
+            runtime.exec_capture(image_path, _MANPATH_COMMAND), 'MANPATH', image_path, failures
+        )
     except ContainerExecutionError as error:
-        # Probed separately from PATH on purpose: the PATH answer is already
-        # in hand, and one flaky exec must cost the man pages alone, not the
-        # binaries and libraries with them.
+        # Still probed separately from PATH, though both end the probe: the
+        # warning naming MANPATH specifically is what tells an operator which
+        # half of the image would not answer.
         logger.warning('could not probe %s for MANPATH: %s', image_path, error)
-        failures.mark()
-        manpath_dirs = []
+        failures.mark_untrustworthy_listing()
+        return None
 
     env: dict[str, list[str]] = {}
     if path_dirs:
@@ -309,16 +462,22 @@ def _scan_image(
     if manpath_dirs:
         env['MANPATH'] = manpath_dirs
 
-    binaries = [
-        binary
-        for directory in path_dirs
-        for binary in _list_executables(image_path, runtime, directory, failures)
-    ]
-    manpages = [
-        manpage
-        for directory in manpath_dirs
-        for manpage in _read_manpages(image_path, runtime, directory, failures)
-    ]
+    # Written as loops rather than the comprehensions they were, because the
+    # answer can be settled partway through: one PATH directory's `find`
+    # failing decides the image, and the directories after it — and the whole
+    # man walk and library scan below — are execs spent on a payload already
+    # certain to be discarded.
+    binaries = []
+    for directory in path_dirs:
+        binaries.extend(_list_executables(image_path, runtime, directory, failures))
+        if failures.listing_failed:
+            return None
+
+    manpages = []
+    for directory in manpath_dirs:
+        manpages.extend(_read_manpages(image_path, runtime, directory, failures))
+        if failures.listing_failed:
+            return None
 
     return VersionPayload(
         version=image_path.stem,
@@ -396,6 +555,13 @@ def _scan_libraries(
                 ),
                 key=sort_key,
             )
+            if failures.listing_failed:
+                # The most expensive place to carry on regardless: what is
+                # left is the other ecosystem's find, every remaining
+                # prefix's two, and one `cat` per distribution any of them
+                # lists — all of it feeding a payload `_scan_image` will
+                # discard for the last trusted scan.
+                return []
             for file_path in metadata_files:
                 text = _read_file_text(
                     image_path,
@@ -423,10 +589,14 @@ def _find_metadata_files(
 ) -> list[str]:
     """The metadata paths `command` lists inside the image, or nothing.
 
-    The command itself already hides *missing* directories (`2>/dev/null`
-    with find's partial-error exit tolerated); an error here means the exec
-    — sh, find, the image — broke, and costs this prefix's listing with a
-    warning, not the scan.
+    The command itself already skips *missing* directories (see
+    `libraries.find_existing_start_points_command`); an error here means
+    something that was there could not be read, or the exec — sh, find, the
+    image — broke. Either marks the image's inventory untrustworthy, because
+    what the find would have listed is unknown — so the cost is not this
+    prefix's listing but the whole payload, which `_scan_image` then replaces
+    with the last trusted scan, or refuses the root's snapshot over when
+    there is none.
     """
     lines = _exec_lines(
         image_path,
@@ -476,15 +646,23 @@ def _exec_lines(
     Every in-image listing tokenises through here, so handling a new output
     shape (CRLF images, a move to `find -print0`) is one edit rather than
     one per listing, where a missed copy silently loses that listing's
-    entries. Failure warns with `failure_message`, marks the payload
-    degraded, and returns None so callers can distinguish it from an empty
-    listing.
+    entries. Failure warns with `failure_message`, marks the image's
+    inventory untrustworthy — which is what makes `_scan_image` fall back to
+    the last trusted scan rather than upload a listing missing an unknown
+    number of entries — and returns None so callers can still distinguish it
+    from an empty listing.
+
+    The error's own text is appended to that warning rather than dropped:
+    the finds no longer send find's complaints to `/dev/null`, so this is
+    the sentence naming *which* directory refused and why — the difference
+    between a permission problem inside one image and an image with no
+    `find` in it at all, which the message alone cannot tell apart.
     """
     try:
         listing = runtime.exec_capture(image_path, command)
-    except ContainerExecutionError:
-        logger.warning(failure_message, *failure_args)
-        failures.mark()
+    except ContainerExecutionError as error:
+        logger.warning(f'{failure_message}: %s', *failure_args, error)
+        failures.mark_untrustworthy_listing()
         return None
     return [line for line in (raw_line.strip() for raw_line in listing.splitlines()) if line]
 
@@ -499,14 +677,17 @@ def _read_file_text(
     """One in-image file's text via `cat` — `zcat` for `.gz` — or None.
 
     Failure warns with `failure_message` (formatted with the file and image
-    paths) and marks the payload degraded: the next scan re-reads.
+    paths) and marks one item unreadable, *not* the listing untrustworthy:
+    the listing named this file, so exactly one known thing is missing and
+    the rest of the inventory stands. The image stays out of the scan cache,
+    so the next scan re-reads it.
     """
     read_command = ('zcat', file_path) if file_path.endswith('.gz') else ('cat', file_path)
     try:
         return runtime.exec_capture(image_path, read_command)
     except ContainerExecutionError:
         logger.warning(failure_message, file_path, image_path)
-        failures.mark()
+        failures.mark_unreadable_item()
         return None
 
 
@@ -523,27 +704,83 @@ def _split_colon_path(raw_value: str) -> list[str]:
     return [entry for entry in stripped.split(':') if entry] if stripped else []
 
 
+def _absolute_path_entries(
+    raw_value: str, variable: str, image_path: Path, failures: _ProbeFailures
+) -> list[str]:
+    """One in-image path variable's entries, relative ones dropped with a warning.
+
+    Filtering here rather than at each use is what protects everything
+    downstream at once: both listing commands, and `_install_prefixes`, whose
+    prefixes are these entries. Two reasons an entry has to be absolute:
+
+    - **It would be a shell argument.** Every entry reaches an in-image
+      `find` as a start point, and `shlex.quote` protects sh without
+      protecting find — see `libraries.require_absolute_start_point`, which
+      states the same rule where the command is built.
+    - **It cannot mean anything.** `apptainer exec` runs with the *host's*
+      working directory, so a relative entry resolves against the collector's
+      cwd, not against anything inside the image — which is how a collector
+      launched beside a `lib/python3.13/site-packages` tree came to catalogue
+      the host's own distributions as the image's.
+
+    A dropped entry marks the image degraded, on the *item* grade: exactly
+    one named thing is missing from the inventory and everything else in it
+    still stands, which is what `mark_unreadable_item` means even though
+    nothing here was unreadable — the entry was refused rather than failed.
+    Escalating to `mark_untrustworthy_listing` would be wrong, because
+    nothing broke on our side and a relative entry is a defect in the image.
+    But it must degrade *something*: an image whose entries are all relative
+    produces an entirely blank payload, and a blank payload that is not
+    degraded gets cached, so the digest-skip would replay it — a `.sif`'s
+    bytes never change — and the version would stay empty in the catalogue
+    forever. That is the permanent blank this whole rule exists to prevent,
+    reachable by anyone who can drop an image on a scanned root.
+
+    NOTE: the dropped entry is absent from the recorded `env` too, so the
+    environment panel shows the image's PATH minus anything unresolvable.
+    Reporting an entry the scan deliberately refused to follow would be the
+    worse of the two, and there is nowhere on that panel to say why.
+    """
+    entries = []
+    for entry in _split_colon_path(raw_value):
+        if not PurePosixPath(entry).is_absolute():
+            logger.warning(
+                'ignoring relative %s entry %r inside %s: it names nothing in the image',
+                variable,
+                entry,
+                image_path,
+            )
+            failures.mark_unreadable_item()
+            continue
+        entries.append(entry)
+    return entries
+
+
 def executables_find_command(directory: str) -> tuple[str, str, str]:
     """The in-image `find` that lists one PATH directory's executables.
 
-    Flat (`-maxdepth 1`), because that is what PATH means. Tolerant of a
-    missing directory for the same reason the library finds are, and more
-    often: `/usr/local/sbin` is on almost every image's PATH and exists on
-    few of them, so an intolerant listing called most healthy images
-    degraded. `shlex.quote` because the directory is the image's own PATH
-    entry — image-controlled data reaching a shell.
+    Flat (`-maxdepth 1`), because that is what PATH means. A directory
+    missing from the image is skipped rather than listed, for the same
+    reason the library finds skip theirs and more often: `/usr/local/sbin`
+    is on almost every image's PATH and exists on few of them, so a listing
+    that treated its absence as an error called most healthy images degraded.
+    Quoting and the absolute-path guard are the shared builder's — the
+    directory is the image's own PATH entry, which is image-controlled data
+    reaching a shell.
     """
-    return tolerant_find_command(f'{shlex.quote(directory)} -maxdepth 1 -type f -executable')
+    return find_existing_start_points_command([directory], '-maxdepth 1 -type f -executable')
 
 
 def manpages_find_command(directory: str) -> tuple[str, str, str]:
     """The in-image `find` that lists every file under one MANPATH directory.
 
     Recursive, unlike `executables_find_command`: man pages live in `man*`
-    section directories below the MANPATH entry. Same quoting and
-    missing-directory rules.
+    section directories below the MANPATH entry. Same quoting, absoluteness
+    and missing-directory rules — and, being recursive, the listing with the
+    most to lose to a directory it cannot read partway down, which is why
+    that case fails loudly instead of returning what it managed to reach.
     """
-    return tolerant_find_command(f'{shlex.quote(directory)} -type f')
+    return find_existing_start_points_command([directory], '-type f')
 
 
 def _list_executables(
