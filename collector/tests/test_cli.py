@@ -9,10 +9,17 @@ import pytest
 from typer.testing import CliRunner
 
 from ilifu_collector.cli import _DebouncedRescanHandler, _watch_loop, app, run_scan
+from ilifu_collector.containers import ContainerScanResult
 from ilifu_collector.lmod import LmodNotAvailableError
 from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted
 
 runner = CliRunner()
+
+
+def _container_result(
+    packages: list[PackagePayload] | None = None, degraded: frozenset[str] = frozenset()
+) -> ContainerScanResult:
+    return ContainerScanResult(packages=packages or [], degraded_image_paths=degraded)
 
 
 class TestRunScan:
@@ -50,9 +57,9 @@ class TestRunScan:
 
         def _fake_scan_container_root(
             root: Path, runtime: object, previous_versions: object = None
-        ) -> list[PackagePayload]:
+        ) -> ContainerScanResult:
             calls.append((root, runtime))
-            return []
+            return _container_result()
 
         monkeypatch.setattr('ilifu_collector.cli.scan_container_root', _fake_scan_container_root)
         fake_client = Mock()
@@ -77,9 +84,9 @@ class TestRunScan:
 
         def _fake_scan_container_root(
             root: Path, runtime: object, previous_versions: object = None
-        ) -> list[PackagePayload]:
+        ) -> ContainerScanResult:
             captured_runtimes.append(runtime)
-            return []
+            return _container_result()
 
         monkeypatch.setattr('ilifu_collector.cli.scan_container_root', _fake_scan_container_root)
         fake_client = Mock()
@@ -121,9 +128,9 @@ class TestRunScan:
 
         def _fake_scan_container_root(
             root: Path, runtime: object, previous_versions: object = None
-        ) -> list[PackagePayload]:
+        ) -> ContainerScanResult:
             captured['previous_versions'] = previous_versions
-            return []
+            return _container_result()
 
         monkeypatch.setattr('ilifu_collector.cli.scan_container_root', _fake_scan_container_root)
         fake_client = Mock()
@@ -163,7 +170,8 @@ class TestRunScan:
             )
         ]
         monkeypatch.setattr(
-            'ilifu_collector.cli.scan_container_root', lambda root, runtime, **kwargs: scanned
+            'ilifu_collector.cli.scan_container_root',
+            lambda root, runtime, **kwargs: _container_result(scanned),
         )
         cache_dir = tmp_path / 'cache'
         failing_client = Mock()
@@ -196,6 +204,75 @@ class TestRunScan:
 
         cached = load_previous_versions(tmp_path, 'container', cache_dir=cache_dir)
         assert set(cached) == {'/images/blast/2.15.0.sif'}
+
+    def test_should_cache_only_the_cleanly_scanned_payloads_when_a_container_scan_degrades(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A degraded payload uploads (absence means removal) but never caches.
+
+        Cached, it would satisfy the digest-skip on every later scan — a
+        .sif's digest never changes — so one transient probe failure would
+        blank the image in the catalogue permanently.
+        """
+        from ilifu_collector.snapshot_cache import load_previous_versions
+        from ilifu_contracts.snapshot import VersionPayload
+
+        degraded = VersionPayload(
+            version='1.0', image_path='/images/blast/1.0.sif', image_digest='sha256:aaa', env={}
+        )
+        clean = VersionPayload(
+            version='2.15.0',
+            image_path='/images/blast/2.15.0.sif',
+            image_digest='sha256:bbb',
+            env={},
+        )
+        result = _container_result(
+            [PackagePayload(name='blast', versions=[degraded, clean])],
+            degraded=frozenset({'/images/blast/1.0.sif'}),
+        )
+        monkeypatch.setattr(
+            'ilifu_collector.cli.scan_container_root', lambda root, runtime, **kwargs: result
+        )
+        cache_dir = tmp_path / 'cache'
+        fake_client = Mock()
+        fake_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
+
+        run_scan(
+            tmp_path,
+            'container',
+            'https://api.test',
+            'token',
+            50,
+            cache_dir=cache_dir,
+            client_factory=lambda: fake_client,
+        )
+
+        assert fake_client.upload.call_args.args[1] is result.packages
+        cached = load_previous_versions(tmp_path, 'container', cache_dir=cache_dir)
+        assert set(cached) == {'/images/blast/2.15.0.sif'}
+
+    def test_should_warn_when_a_scan_finds_no_packages(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Under full-snapshot semantics an empty upload means 'remove
+        everything', and the server's total-wipe refusal happens in its
+        background apply — invisible from the collector, which would
+        otherwise print 'accepted' and exit 0."""
+        monkeypatch.setattr('ilifu_collector.cli.scan_module_root', lambda root, lmod: [])
+        fake_client = Mock()
+        fake_client.upload.return_value = SnapshotAccepted(snapshot_id=7)
+
+        with caplog.at_level('WARNING'):
+            run_scan(
+                tmp_path,
+                'module',
+                'https://api.test',
+                'token',
+                50,
+                client_factory=lambda: fake_client,
+            )
+
+        assert 'found no packages' in caplog.text
 
     def test_should_not_touch_the_cache_when_scanning_a_module_root(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

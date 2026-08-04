@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal, cast
 
@@ -28,7 +28,7 @@ from ilifu_collector.client import (
     SnapshotUploadError,
     require_a_safe_base_url,
 )
-from ilifu_collector.containers import scan_container_root
+from ilifu_collector.containers import ContainerScanResult, scan_container_root
 from ilifu_collector.lmod import (
     LmodNotAvailableError,
     LmodRuntime,
@@ -42,12 +42,7 @@ from ilifu_collector.runtime import (
     ContainerRuntime,
 )
 from ilifu_collector.snapshot_cache import load_previous_versions, save_scan
-from ilifu_contracts.snapshot import (
-    PackagePayload,
-    SnapshotAccepted,
-    SnapshotOpen,
-    VersionPayload,
-)
+from ilifu_contracts.snapshot import SnapshotAccepted, SnapshotOpen
 
 logger = logging.getLogger(__name__)
 
@@ -85,18 +80,6 @@ def _validate_api_base_url(api_base_url: str) -> str:
     return api_base_url
 
 
-def _scan_root(
-    root: Path,
-    kind: SnapshotKind,
-    runtime: ContainerRuntime,
-    lmod: LmodRuntime,
-    previous_versions: Mapping[str, VersionPayload] | None = None,
-) -> list[PackagePayload]:
-    if kind == 'module':
-        return scan_module_root(root, lmod)
-    return scan_container_root(root, runtime, previous_versions=previous_versions)
-
-
 def run_scan(
     root: Path,
     kind: SnapshotKind,
@@ -122,18 +105,35 @@ def run_scan(
     Container scans read the last uploaded scan from `snapshot_cache` (so
     unchanged images skip their apptainer execs) and write it back only
     after the server accepts the upload — module scans have no such input
-    and touch no cache. `cache_dir=None` means the XDG default.
+    and touch no cache. Only *cleanly* scanned payloads are written back:
+    a degraded payload in the cache would satisfy the digest-skip forever,
+    so the image it blanked could never heal. `cache_dir=None` means the
+    XDG default.
     """
-    previous_versions = (
-        load_previous_versions(root, kind, cache_dir) if kind == 'container' else None
-    )
-    packages = _scan_root(
-        root,
-        kind,
-        runtime or ApptainerRuntime(timeout_seconds=exec_timeout),
-        lmod or RealLmodRuntime(),
-        previous_versions,
-    )
+    container_result: ContainerScanResult | None = None
+    if kind == 'module':
+        packages = scan_module_root(root, lmod or RealLmodRuntime())
+    else:
+        container_result = scan_container_root(
+            root,
+            runtime or ApptainerRuntime(timeout_seconds=exec_timeout),
+            previous_versions=load_previous_versions(root, kind, cache_dir),
+        )
+        packages = container_result.packages
+    if not packages:
+        # Not an error — a genuinely empty root uploads an empty snapshot —
+        # but loud, because under full-snapshot semantics an empty upload
+        # means "remove everything", and the server's refusal of a total
+        # wipe happens in its background apply, where this collector never
+        # sees it. Retiring a root is done by deleting it on the admin
+        # screen, not by scanning it empty.
+        logger.warning(
+            'scan of %s found no packages; if this root is populated, the server '
+            'will refuse the empty snapshot in its background apply and the '
+            'catalogue will simply stop updating — check the collector log above '
+            'for skipped images',
+            root,
+        )
     snapshot_open = SnapshotOpen(
         root=str(root), kind=kind, scanned_at=clock(), collector_version=__version__
     )
@@ -145,8 +145,8 @@ def run_scan(
         acceptance = client.upload(snapshot_open, packages)
     finally:
         client.close()
-    if kind == 'container':
-        save_scan(root, kind, packages, cache_dir)
+    if container_result is not None:
+        save_scan(root, kind, container_result.cacheable_packages(), cache_dir)
     return acceptance
 
 

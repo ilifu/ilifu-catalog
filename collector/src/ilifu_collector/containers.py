@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
 
@@ -67,41 +68,107 @@ class ContainerRootNotFoundError(Exception):
     """Raised when a configured container root does not exist on disk."""
 
 
+class _ProbeFailures:
+    """Whether any in-image probe failed while building one image's payload."""
+
+    def __init__(self) -> None:
+        self.degraded = False
+
+    def mark(self) -> None:
+        self.degraded = True
+
+
+@dataclass(frozen=True)
+class ContainerScanResult:
+    """A root's scanned packages, plus which images scanned incompletely.
+
+    `packages` is what gets *uploaded* — degraded payloads included, because
+    under full-snapshot semantics an omitted image is a removal, and a
+    transiently broken image must not flap out of the catalogue.
+    """
+
+    packages: list[PackagePayload]
+    degraded_image_paths: frozenset[str]
+
+    def cacheable_packages(self) -> list[PackagePayload]:
+        """`packages` minus every degraded version: what `save_scan` may keep.
+
+        A degraded payload carries the image's real digest next to listings
+        that reflect a failure, not the image — and a `.sif`'s bytes never
+        change, so a cached copy would satisfy the digest-skip on every later
+        scan and the image would stay blank in the catalogue forever.
+        Excluding it makes the next scan re-probe: a transient failure heals
+        on its own, and a persistent one warns on every scan instead of
+        exactly once.
+        """
+        if not self.degraded_image_paths:
+            return self.packages
+        cacheable = []
+        for package in self.packages:
+            versions = [
+                version
+                for version in package.versions
+                if version.image_path not in self.degraded_image_paths
+            ]
+            if versions:
+                cacheable.append(package.model_copy(update={'versions': versions}))
+        return cacheable
+
+
 def scan_container_root(
     root: Path,
     runtime: ContainerRuntime,
     previous_versions: Mapping[str, VersionPayload] | None = None,
-) -> list[PackagePayload]:
+) -> ContainerScanResult:
     """Scan every `*.sif` image under `root`, at any depth, into packages.
 
     Naming, symlink and collision rules are the module docstring's.
     `previous_versions` maps an image's path (as `str`) to the `VersionPayload`
     produced for it on a prior scan; an image whose digest still matches is
-    reused unchanged rather than re-entered via `runtime`.
+    reused unchanged rather than re-entered via `runtime`. Images whose
+    payloads were built with a failed probe are named in the result's
+    `degraded_image_paths` — see `ContainerScanResult.cacheable_packages`.
     """
     if not root.is_dir():
         raise ContainerRootNotFoundError(f'container root does not exist: {root}')
 
     known_versions = previous_versions or {}
     packages = []
+    degraded_image_paths: set[str] = set()
     for name, discovered in sorted(_discover_images(root).items()):
         versions = []
         for _, image_path in sorted(discovered.items()):
-            # One unreadable image costs itself, never the root's scan —
-            # with no digest there is nothing truthful to record, so it is
+            previous_version = known_versions.get(str(image_path))
+            # One unreadable image costs itself, never the root's scan. With
+            # a cached payload, its last uploaded state is reused: a transient
+            # read blip (EIO, a stale NFS handle mid-hash) must not become a
+            # catalogue *removal* under full-snapshot semantics. With no
+            # cached payload there is nothing truthful to record, so it is
             # skipped rather than invented. (An image whose *probes* fail is
             # different: it has a digest, and `_scan_image` records it with
-            # empty listings rather than dropping it, because under
-            # full-snapshot semantics absence means removal.)
+            # empty listings rather than dropping it.)
             try:
-                versions.append(
-                    _scan_image(image_path, runtime, known_versions.get(str(image_path)))
-                )
+                digest = _compute_digest(image_path)
             except OSError as error:
-                logger.warning('could not read container image %s: %s', image_path, error)
+                if previous_version is None:
+                    logger.warning('could not read container image %s: %s', image_path, error)
+                else:
+                    logger.warning(
+                        'could not read container image %s (%s); reusing its last uploaded scan',
+                        image_path,
+                        error,
+                    )
+                    versions.append(previous_version)
+                continue
+            failures = _ProbeFailures()
+            versions.append(_scan_image(image_path, runtime, digest, previous_version, failures))
+            if failures.degraded:
+                degraded_image_paths.add(str(image_path))
         if versions:
             packages.append(PackagePayload(name=name, versions=versions))
-    return packages
+    return ContainerScanResult(
+        packages=packages, degraded_image_paths=frozenset(degraded_image_paths)
+    )
 
 
 def _discover_images(root: Path) -> dict[str, dict[str, Path]]:
@@ -188,15 +255,17 @@ def _is_legacy_image_format(image_path: Path) -> bool:
 
 
 def _scan_image(
-    image_path: Path, runtime: ContainerRuntime, previous_version: VersionPayload | None
+    image_path: Path,
+    runtime: ContainerRuntime,
+    digest: str,
+    previous_version: VersionPayload | None,
+    failures: _ProbeFailures,
 ) -> VersionPayload:
-    digest = _compute_digest(image_path)
     if previous_version is not None and previous_version.image_digest == digest:
         return previous_version
 
     try:
         path_dirs = _split_colon_path(runtime.exec_capture(image_path, _PATH_COMMAND))
-        manpath_dirs = _split_colon_path(runtime.exec_capture(image_path, _MANPATH_COMMAND))
     except ContainerExecutionError as error:
         # The image exists and has a digest; what is unavailable is its
         # contents. Recorded with empty listings rather than dropped: under
@@ -204,10 +273,21 @@ def _scan_image(
         # transiently broken one must not flap in and out of the catalogue.
         # This is also what keeps one FATAL-ing image from killing the whole
         # root's scan with exit 1, which it did in production.
-        logger.warning('could not probe %s for PATH/MANPATH: %s', image_path, error)
+        logger.warning('could not probe %s for PATH: %s', image_path, error)
+        failures.mark()
         return VersionPayload(
             version=image_path.stem, image_path=str(image_path), image_digest=digest, env={}
         )
+
+    try:
+        manpath_dirs = _split_colon_path(runtime.exec_capture(image_path, _MANPATH_COMMAND))
+    except ContainerExecutionError as error:
+        # Probed separately from PATH on purpose: the PATH answer is already
+        # in hand, and one flaky exec must cost the man pages alone, not the
+        # binaries and libraries with them.
+        logger.warning('could not probe %s for MANPATH: %s', image_path, error)
+        failures.mark()
+        manpath_dirs = []
 
     env: dict[str, list[str]] = {}
     if path_dirs:
@@ -218,12 +298,12 @@ def _scan_image(
     binaries = [
         binary
         for directory in path_dirs
-        for binary in _list_executables(image_path, runtime, directory)
+        for binary in _list_executables(image_path, runtime, directory, failures)
     ]
     manpages = [
         manpage
         for directory in manpath_dirs
-        for manpage in _read_manpages(image_path, runtime, directory)
+        for manpage in _read_manpages(image_path, runtime, directory, failures)
     ]
 
     return VersionPayload(
@@ -233,7 +313,7 @@ def _scan_image(
         env=env,
         binaries=binaries,
         manpages=manpages,
-        libraries=_scan_libraries(image_path, runtime, path_dirs),
+        libraries=_scan_libraries(image_path, runtime, path_dirs, failures),
     )
 
 
@@ -265,7 +345,10 @@ def _install_prefixes(path_dirs: list[str]) -> list[str]:
 
 
 def _scan_libraries(
-    image_path: Path, runtime: ContainerRuntime, path_dirs: list[str]
+    image_path: Path,
+    runtime: ContainerRuntime,
+    path_dirs: list[str],
+    failures: _ProbeFailures,
 ) -> list[LibraryPayload]:
     """Every R library and Python distribution installed inside `image_path`.
 
@@ -287,11 +370,15 @@ def _scan_libraries(
     found: dict[tuple[str, str], LibraryPayload] = {}
     for prefix in _install_prefixes(path_dirs):
         r_files = sorted(
-            _find_metadata_files(image_path, runtime, prefix, r_metadata_find_command(prefix)),
+            _find_metadata_files(
+                image_path, runtime, prefix, r_metadata_find_command(prefix), failures
+            ),
             key=_r_metadata_sort_key,
         )
         python_files = sorted(
-            _find_metadata_files(image_path, runtime, prefix, python_metadata_find_command(prefix))
+            _find_metadata_files(
+                image_path, runtime, prefix, python_metadata_find_command(prefix), failures
+            )
         )
         ecosystems: tuple[tuple[Ecosystem, list[str]], ...] = (
             (ECOSYSTEM_R, r_files),
@@ -299,7 +386,7 @@ def _scan_libraries(
         )
         for ecosystem, metadata_files in ecosystems:
             for file_path in metadata_files:
-                text = _read_metadata_text(image_path, runtime, file_path)
+                text = _read_metadata_text(image_path, runtime, file_path, failures)
                 if text is None:
                     continue
                 library = library_from_metadata_text(
@@ -311,18 +398,23 @@ def _scan_libraries(
 
 
 def _find_metadata_files(
-    image_path: Path, runtime: ContainerRuntime, prefix: str, command: Sequence[str]
+    image_path: Path,
+    runtime: ContainerRuntime,
+    prefix: str,
+    command: Sequence[str],
+    failures: _ProbeFailures,
 ) -> list[str]:
     """The metadata paths `command` lists inside the image, or nothing.
 
-    The command itself already hides *missing* directories (`2>/dev/null ||
-    true`); an error here means the exec — sh, find, the image — broke, and
-    costs this prefix's listing with a warning, not the scan.
+    The command itself already hides *missing* directories (`2>/dev/null`);
+    an error here means the exec — sh, find, the image — broke, and costs
+    this prefix's listing with a warning, not the scan.
     """
     try:
         listing = runtime.exec_capture(image_path, command)
     except ContainerExecutionError:
         logger.warning('could not list libraries under %s inside %s', prefix, image_path)
+        failures.mark()
         return []
     return [line for line in (raw_line.strip() for raw_line in listing.splitlines()) if line]
 
@@ -337,11 +429,14 @@ def _r_metadata_sort_key(file_path: str) -> tuple[int, str]:
     return (0 if '/site-library/' in file_path else 1, file_path)
 
 
-def _read_metadata_text(image_path: Path, runtime: ContainerRuntime, file_path: str) -> str | None:
+def _read_metadata_text(
+    image_path: Path, runtime: ContainerRuntime, file_path: str, failures: _ProbeFailures
+) -> str | None:
     try:
         return runtime.exec_capture(image_path, ('cat', file_path))
     except ContainerExecutionError:
         logger.warning('could not read library metadata %s inside %s', file_path, image_path)
+        failures.mark()
         return None
 
 
@@ -359,7 +454,7 @@ def _split_colon_path(raw_value: str) -> list[str]:
 
 
 def _list_executables(
-    image_path: Path, runtime: ContainerRuntime, directory: str
+    image_path: Path, runtime: ContainerRuntime, directory: str, failures: _ProbeFailures
 ) -> list[BinaryPayload]:
     try:
         listing = runtime.exec_capture(
@@ -367,6 +462,7 @@ def _list_executables(
         )
     except ContainerExecutionError:
         logger.warning('could not list %s inside %s', directory, image_path)
+        failures.mark()
         return []
 
     return [
@@ -377,12 +473,13 @@ def _list_executables(
 
 
 def _read_manpages(
-    image_path: Path, runtime: ContainerRuntime, directory: str
+    image_path: Path, runtime: ContainerRuntime, directory: str, failures: _ProbeFailures
 ) -> list[ManPagePayload]:
     try:
         listing = runtime.exec_capture(image_path, ('find', directory, '-type', 'f'))
     except ContainerExecutionError:
         logger.warning('could not list man pages under %s inside %s', directory, image_path)
+        failures.mark()
         return []
 
     manpages = []
@@ -397,17 +494,20 @@ def _read_manpages(
             continue
         name, section = parsed_name
 
-        roff = _read_manpage_text(image_path, runtime, file_path)
+        roff = _read_manpage_text(image_path, runtime, file_path, failures)
         if roff is None:
             continue
         manpages.append(ManPagePayload(name=name, section=section, roff=roff))
     return manpages
 
 
-def _read_manpage_text(image_path: Path, runtime: ContainerRuntime, file_path: str) -> str | None:
+def _read_manpage_text(
+    image_path: Path, runtime: ContainerRuntime, file_path: str, failures: _ProbeFailures
+) -> str | None:
     read_command = ('zcat', file_path) if file_path.endswith('.gz') else ('cat', file_path)
     try:
         return runtime.exec_capture(image_path, read_command)
     except ContainerExecutionError:
         logger.warning('could not read man page %s inside %s', file_path, image_path)
+        failures.mark()
         return None

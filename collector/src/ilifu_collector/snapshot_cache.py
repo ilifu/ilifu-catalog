@@ -42,8 +42,10 @@ logger = logging.getLogger(__name__)
 #: marker an unchanged image would have reused it forever, producing nothing
 #: on exactly the roots the feature was built for, with no error anywhere.
 #: The cost of a bump is one full rescan per container root. (1 = the
-#: unmarked, pre-library-scan file.)
-CACHE_FORMAT: Final = 2
+#: unmarked, pre-library-scan file; 2 = before degraded payloads were kept
+#: out of the cache, so a 2 file may hold empty probe-failure payloads the
+#: digest-skip would replay forever.)
+CACHE_FORMAT: Final = 3
 _FORMAT_KEY: Final = 'format'
 
 

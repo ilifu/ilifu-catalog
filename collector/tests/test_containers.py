@@ -10,34 +10,52 @@ image is a canned response.
 import hashlib
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from ilifu_collector.containers import ContainerRootNotFoundError, scan_container_root
 from ilifu_collector.libraries import python_metadata_find_command, r_metadata_find_command
-from ilifu_collector.runtime import FakeContainerRuntime
-from ilifu_contracts.snapshot import VersionPayload
+from ilifu_collector.runtime import (
+    ApptainerNotAvailableError,
+    ContainerRuntime,
+    FakeContainerRuntime,
+)
+from ilifu_contracts.snapshot import PackagePayload, VersionPayload
 
 
 def _sha256_digest(data: bytes) -> str:
     return f'sha256:{hashlib.sha256(data).hexdigest()}'
 
 
+def _scan(
+    root: Path,
+    runtime: ContainerRuntime,
+    previous_versions: Mapping[str, VersionPayload] | None = None,
+) -> list[PackagePayload]:
+    """The scanned packages alone — most tests assert on payload shape only.
+
+    Tests about degradation and the cache use `scan_container_root` directly
+    for the full `ContainerScanResult`.
+    """
+    return scan_container_root(root, runtime, previous_versions=previous_versions).packages
+
+
 def test_should_raise_when_root_does_not_exist(tmp_path: Path) -> None:
     with pytest.raises(ContainerRootNotFoundError, match='does not exist'):
-        scan_container_root(tmp_path / 'nonexistent', FakeContainerRuntime({}))
+        _scan(tmp_path / 'nonexistent', FakeContainerRuntime({}))
 
 
 def test_should_return_empty_list_when_root_has_no_package_directories(tmp_path: Path) -> None:
-    assert scan_container_root(tmp_path, FakeContainerRuntime({})) == []
+    assert _scan(tmp_path, FakeContainerRuntime({})) == []
 
 
 def test_should_ignore_a_package_directory_with_no_sif_files(tmp_path: Path) -> None:
     (tmp_path / 'blast' / 'notes.txt').parent.mkdir(parents=True)
     (tmp_path / 'blast' / 'notes.txt').write_text('hello\n')
 
-    assert scan_container_root(tmp_path, FakeContainerRuntime({})) == []
+    assert _scan(tmp_path, FakeContainerRuntime({})) == []
 
 
 def test_should_scan_an_image_for_path_binaries_and_manpages(tmp_path: Path) -> None:
@@ -72,7 +90,7 @@ def test_should_scan_an_image_for_path_binaries_and_manpages(tmp_path: Path) -> 
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert len(packages) == 1
     package = packages[0]
@@ -109,9 +127,7 @@ def test_should_reuse_the_previous_version_and_skip_the_runtime_when_digest_is_u
     # never invoked, rather than merely asserting the returned payload.
     runtime = FakeContainerRuntime({})
 
-    packages = scan_container_root(
-        tmp_path, runtime, previous_versions={str(image_path): previous_version}
-    )
+    packages = _scan(tmp_path, runtime, previous_versions={str(image_path): previous_version})
 
     assert packages[0].versions[0] is previous_version
 
@@ -133,9 +149,7 @@ def test_should_rescan_when_the_digest_has_changed_since_the_previous_version(
         }
     )
 
-    packages = scan_container_root(
-        tmp_path, runtime, previous_versions={str(image_path): previous_version}
-    )
+    packages = _scan(tmp_path, runtime, previous_versions={str(image_path): previous_version})
 
     version = packages[0].versions[0]
     assert version.image_digest == _sha256_digest(b'new contents')
@@ -161,7 +175,7 @@ def test_should_group_multiple_images_under_the_same_package_sorted_by_version(
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert [version.version for version in packages[0].versions] == ['2.13.0', '2.15.0']
 
@@ -175,7 +189,7 @@ def test_should_return_packages_sorted_by_name(tmp_path: Path) -> None:
         responses[(str(image_path), ('sh', '-c', 'echo $PATH'))] = ''
         responses[(str(image_path), ('sh', '-c', 'echo $MANPATH'))] = ''
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+    packages = _scan(tmp_path, FakeContainerRuntime(responses))
 
     assert [package.name for package in packages] == ['blast', 'samtools']
 
@@ -197,7 +211,7 @@ def _write_image(path: Path, data: bytes = b'contents') -> Path:
 def test_should_discover_an_image_nested_below_a_package_directory(tmp_path: Path) -> None:
     image_path = _write_image(tmp_path / 'bio' / 'blast' / '2.15.0.sif')
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
 
     assert [(package.name, package.versions[0].version) for package in packages] == [
         ('blast', '2.15.0')
@@ -207,7 +221,7 @@ def test_should_discover_an_image_nested_below_a_package_directory(tmp_path: Pat
 def test_should_discover_an_image_nested_three_levels_below_the_root(tmp_path: Path) -> None:
     image_path = _write_image(tmp_path / 'a' / 'b' / 'samtools' / '1.19.sif')
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
 
     assert [(package.name, package.versions[0].version) for package in packages] == [
         ('samtools', '1.19')
@@ -217,7 +231,7 @@ def test_should_discover_an_image_nested_three_levels_below_the_root(tmp_path: P
 def test_should_name_a_root_level_image_after_its_own_stem(tmp_path: Path) -> None:
     image_path = _write_image(tmp_path / 'blast.sif')
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
 
     assert [(package.name, package.versions[0].version) for package in packages] == [
         ('blast', 'blast')
@@ -230,9 +244,7 @@ def test_should_merge_versions_when_two_subtrees_share_a_package_directory_name(
     old = _write_image(tmp_path / 'old' / 'blast' / '2.13.0.sif', b'old bytes')
     new = _write_image(tmp_path / 'new' / 'blast' / '2.15.0.sif', b'new bytes')
 
-    packages = scan_container_root(
-        tmp_path, FakeContainerRuntime({**_env_probes(old), **_env_probes(new)})
-    )
+    packages = _scan(tmp_path, FakeContainerRuntime({**_env_probes(old), **_env_probes(new)}))
 
     assert len(packages) == 1
     assert packages[0].name == 'blast'
@@ -250,7 +262,7 @@ def test_should_keep_the_first_image_in_walk_order_when_a_package_and_version_co
     _write_image(tmp_path / 'z' / 'blast' / '2.15.0.sif', b'loser bytes')
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(winner)))
+        packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(winner)))
 
     assert len(packages) == 1
     (version,) = packages[0].versions
@@ -267,7 +279,7 @@ def test_should_not_enter_the_losing_image_when_a_package_and_version_collide(
     # NOTE: only the winner has responses configured, so any runtime call
     # against the loser would raise ContainerExecutionError — the scan
     # completing at all proves the loser was never entered.
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(winner)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(winner)))
 
     assert packages[0].versions[0].image_digest == _sha256_digest(b'winner bytes')
 
@@ -278,9 +290,7 @@ def test_should_return_packages_sorted_by_name_when_discovered_out_of_walk_order
     late = _write_image(tmp_path / 'z' / 'blast' / '1.0.sif', b'z blast')
     early = _write_image(tmp_path / 'a' / 'samtools' / '1.19.sif', b'a samtools')
 
-    packages = scan_container_root(
-        tmp_path, FakeContainerRuntime({**_env_probes(late), **_env_probes(early)})
-    )
+    packages = _scan(tmp_path, FakeContainerRuntime({**_env_probes(late), **_env_probes(early)}))
 
     assert [package.name for package in packages] == ['blast', 'samtools']
 
@@ -293,9 +303,7 @@ def test_should_sort_versions_by_version_string_when_one_is_a_prefix_of_another(
     short = _write_image(tmp_path / 'blast' / '1.0.sif', b'short')
     longer = _write_image(tmp_path / 'blast' / '1.0.1.sif', b'longer')
 
-    packages = scan_container_root(
-        tmp_path, FakeContainerRuntime({**_env_probes(short), **_env_probes(longer)})
-    )
+    packages = _scan(tmp_path, FakeContainerRuntime({**_env_probes(short), **_env_probes(longer)}))
 
     assert [version.version for version in packages[0].versions] == ['1.0', '1.0.1']
 
@@ -315,7 +323,7 @@ def test_should_skip_only_the_unreadable_subtree_when_a_package_directory_cannot
     monkeypatch.setattr(Path, 'glob', _glob_unless_locked)
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(visible)))
+        packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(visible)))
 
     assert [package.name for package in packages] == ['blast']
     assert 'could not list' in caplog.text
@@ -327,7 +335,7 @@ def test_should_not_descend_into_a_directory_symlink_that_duplicates_a_package(
     image_path = _write_image(tmp_path / 'blast' / '2.15.0.sif')
     os.symlink(tmp_path / 'blast', tmp_path / 'latest')
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
 
     assert [package.name for package in packages] == ['blast']
 
@@ -342,7 +350,7 @@ def test_should_skip_a_squashfs_image_when_discovery_sniffs_its_magic(
     _write_image(tmp_path / 'legacy' / '1.0.sif', b'hsqs' + b'\x00' * 64)
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime({}))
+        packages = _scan(tmp_path, FakeContainerRuntime({}))
 
     assert packages == []
     assert 'legacy Singularity image' in caplog.text
@@ -356,7 +364,7 @@ def test_should_skip_an_ext_filesystem_image_when_discovery_sniffs_its_magic(
     _write_image(tmp_path / 'older' / '0.9.sif', b'\x00' * 1080 + b'\x53\xef' + b'\x00' * 8)
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime({}))
+        packages = _scan(tmp_path, FakeContainerRuntime({}))
 
     assert packages == []
     assert 'legacy Singularity image' in caplog.text
@@ -377,7 +385,7 @@ def test_should_scan_a_sif_whose_descriptor_bytes_collide_with_the_ext_magic(
     collision = sif_header + b'\x00' * (1080 - len(sif_header)) + b'\x53\xef' + b'\x00' * 8
     image_path = _write_image(tmp_path / 'blast' / '2.15.0.sif', collision)
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(image_path)))
 
     assert [package.name for package in packages] == ['blast']
 
@@ -386,7 +394,7 @@ def test_should_scan_the_other_images_when_one_is_a_legacy_format(tmp_path: Path
     _write_image(tmp_path / 'blast' / 'legacy.sif', b'hsqs' + b'\x00' * 64)
     good = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'a real image')
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(good)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(good)))
 
     assert [version.version for version in packages[0].versions] == ['2.15.0']
 
@@ -408,7 +416,7 @@ def test_should_warn_and_skip_an_image_that_cannot_be_sniffed(
     monkeypatch.setattr(Path, 'open', _open_unless_gone)
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(survivor)))
+        packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(survivor)))
 
     assert [package.name for package in packages] == ['blast']
     assert 'could not read container image' in caplog.text
@@ -429,7 +437,7 @@ def test_should_record_an_image_with_no_listings_when_its_probes_fail(
     _write_image(tmp_path / 'broken' / '1.0.sif', b'enterable by nothing')
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime({}))
+        packages = _scan(tmp_path, FakeContainerRuntime({}))
 
     (version,) = packages[0].versions
     assert version.image_digest == _sha256_digest(b'enterable by nothing')
@@ -443,7 +451,7 @@ def test_should_scan_the_other_images_when_one_images_probes_fail(tmp_path: Path
     _write_image(tmp_path / 'broken' / '1.0.sif', b'enterable by nothing')
     good = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'fine')
 
-    packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(good)))
+    packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(good)))
 
     assert [package.name for package in packages] == ['blast', 'broken']
     assert packages[0].versions[0].image_digest == _sha256_digest(b'fine')
@@ -471,7 +479,7 @@ def test_should_skip_an_image_whose_bytes_vanish_before_hashing(
     monkeypatch.setattr(Path, 'open', _open_second_read_fails)
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(survivor)))
+        packages = _scan(tmp_path, FakeContainerRuntime(_env_probes(survivor)))
 
     assert [package.name for package in packages] == ['blast']
     assert 'could not read container image' in caplog.text
@@ -482,7 +490,7 @@ def test_should_ignore_a_directory_named_like_an_image(tmp_path: Path) -> None:
     crash the scan with IsADirectoryError."""
     (tmp_path / 'pkg' / 'broken.sif').mkdir(parents=True)
 
-    assert scan_container_root(tmp_path, FakeContainerRuntime({})) == []
+    assert _scan(tmp_path, FakeContainerRuntime({})) == []
 
 
 def test_should_log_and_return_no_binaries_when_listing_a_path_directory_fails(
@@ -502,7 +510,7 @@ def test_should_log_and_return_no_binaries_when_listing_a_path_directory_fails(
     )
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, runtime)
+        packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].binaries == []
     assert 'could not list' in caplog.text
@@ -523,7 +531,7 @@ def test_should_log_and_return_no_manpages_when_listing_a_manpath_directory_fail
     )
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, runtime)
+        packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].manpages == []
     assert 'could not list man pages' in caplog.text
@@ -547,7 +555,7 @@ def test_should_log_and_skip_a_manpage_whose_filename_is_unrecognised(
     )
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, runtime)
+        packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].manpages == []
     assert 'unparseable man page filename' in caplog.text
@@ -573,7 +581,7 @@ def test_should_log_and_skip_a_manpage_that_fails_to_read(
     )
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, runtime)
+        packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].manpages == []
     assert 'could not read man page' in caplog.text
@@ -591,7 +599,7 @@ def test_should_return_no_env_entries_when_path_and_manpath_are_both_empty(tmp_p
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].env == {}
 
@@ -660,7 +668,7 @@ def test_should_read_r_libraries_from_the_image_when_path_names_a_prefix(
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     (library,) = packages[0].versions[0].libraries
     assert (library.ecosystem, library.name, library.version) == ('r', 'dplyr', '1.1.4')
@@ -679,7 +687,7 @@ def test_should_read_python_distributions_from_the_image_when_path_names_a_prefi
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     (library,) = packages[0].versions[0].libraries
     assert (library.ecosystem, library.name, library.version) == (
@@ -702,7 +710,7 @@ def test_should_read_a_distribution_from_an_egg_info_directory_inside_the_image(
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].libraries[0].name == 'legacy'
 
@@ -720,7 +728,7 @@ def test_should_read_a_distribution_from_a_flat_egg_info_file_inside_the_image(
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].libraries[0].name == 'flat'
 
@@ -737,7 +745,7 @@ def test_should_read_a_distribution_from_dist_packages_inside_the_image(tmp_path
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].libraries[0].name == 'numpy'
 
@@ -759,7 +767,7 @@ def test_should_prefer_site_library_over_library_when_the_image_carries_both(
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     (library,) = packages[0].versions[0].libraries
     assert library.version == '1.1.4'
@@ -783,7 +791,7 @@ def test_should_report_one_entry_when_two_prefixes_carry_the_same_distribution(
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     (library,) = packages[0].versions[0].libraries
     assert library.version == '2.1.0'
@@ -793,7 +801,7 @@ def test_should_ignore_a_path_entry_that_is_not_a_bin_directory(tmp_path: Path) 
     image = _write_image(tmp_path / 'tools' / '1.0.sif')
     runtime = _RecordingRuntime(_library_probes(image, path_value='/opt/tools\n'))
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert packages[0].versions[0].libraries == []
     assert r_metadata_find_command('/opt') not in [command for _, command in runtime.commands]
@@ -808,7 +816,7 @@ def test_should_probe_a_prefix_once_when_two_path_entries_share_it(tmp_path: Pat
     }
     runtime = _RecordingRuntime(responses)
 
-    scan_container_root(tmp_path, runtime)
+    _scan(tmp_path, runtime)
 
     commands = [command for _, command in runtime.commands]
     assert commands.count(r_metadata_find_command('/usr')) == 1
@@ -827,7 +835,7 @@ def test_should_derive_a_prefix_from_an_sbin_entry_when_path_names_no_bin_direct
     }
     runtime = _RecordingRuntime(responses)
 
-    scan_container_root(tmp_path, runtime)
+    _scan(tmp_path, runtime)
 
     assert r_metadata_find_command('/usr') in [command for _, command in runtime.commands]
 
@@ -843,7 +851,7 @@ def test_should_log_and_report_no_libraries_when_the_r_find_fails(
     }
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+        packages = _scan(tmp_path, FakeContainerRuntime(responses))
 
     assert packages[0].versions[0].libraries == []
     assert 'could not list libraries' in caplog.text
@@ -860,7 +868,7 @@ def test_should_log_and_report_no_libraries_when_the_python_find_fails(
     }
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+        packages = _scan(tmp_path, FakeContainerRuntime(responses))
 
     assert packages[0].versions[0].libraries == []
     assert 'could not list libraries' in caplog.text
@@ -882,7 +890,7 @@ def test_should_log_and_skip_a_library_whose_metadata_cannot_be_read(
     )
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, runtime)
+        packages = _scan(tmp_path, runtime)
 
     (library,) = packages[0].versions[0].libraries
     assert library.name == 'dplyr'
@@ -905,7 +913,7 @@ def test_should_log_and_skip_a_library_whose_metadata_is_incomplete(
     )
 
     with caplog.at_level(logging.WARNING):
-        packages = scan_container_root(tmp_path, runtime)
+        packages = _scan(tmp_path, runtime)
 
     (library,) = packages[0].versions[0].libraries
     assert library.name == 'dplyr'
@@ -932,7 +940,7 @@ def test_should_return_libraries_sorted_by_ecosystem_and_name(tmp_path: Path) ->
         }
     )
 
-    packages = scan_container_root(tmp_path, runtime)
+    packages = _scan(tmp_path, runtime)
 
     assert [(library.ecosystem, library.name) for library in packages[0].versions[0].libraries] == [
         ('python', 'aiohttp'),
@@ -954,8 +962,8 @@ def test_should_return_the_same_libraries_on_every_scan_when_find_lists_them_out
         (str(image), ('cat', dplyr)): _DPLYR_TEXT,
     }
 
-    first = scan_container_root(tmp_path, FakeContainerRuntime(responses))
-    second = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+    first = _scan(tmp_path, FakeContainerRuntime(responses))
+    second = _scan(tmp_path, FakeContainerRuntime(responses))
 
     assert first == second
     assert [library.name for library in first[0].versions[0].libraries] == ['dplyr', 'ggplot2']
@@ -967,9 +975,190 @@ def test_should_not_probe_for_libraries_when_the_image_has_an_empty_path(tmp_pat
     image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
     runtime = _RecordingRuntime(_env_probes(image))
 
-    scan_container_root(tmp_path, runtime)
+    _scan(tmp_path, runtime)
 
     assert [command for _, command in runtime.commands] == [
         ('sh', '-c', 'echo $PATH'),
         ('sh', '-c', 'echo $MANPATH'),
     ]
+
+
+# --------------------------------------------------------------------------
+# degraded payloads and what may reach the cache
+# --------------------------------------------------------------------------
+
+
+def test_should_mark_an_image_degraded_and_uncacheable_when_its_path_probe_fails(
+    tmp_path: Path,
+) -> None:
+    """A probe-failure payload is uploaded but must never be cached.
+
+    A `.sif`'s bytes never change, so a cached empty payload would satisfy
+    the digest-skip on every later scan — one 60s exec timeout on a cold
+    image would blank it in the catalogue forever, with nothing ever
+    re-probing it.
+    """
+    image = _write_image(tmp_path / 'broken' / '1.0.sif')
+
+    result = scan_container_root(tmp_path, FakeContainerRuntime({}))
+
+    assert result.degraded_image_paths == frozenset({str(image)})
+    (version,) = result.packages[0].versions
+    assert version.env == {}
+    assert result.cacheable_packages() == []
+
+
+def test_should_keep_binaries_and_libraries_when_only_the_manpath_probe_fails(
+    tmp_path: Path,
+) -> None:
+    """The two env probes fail independently: a flaky MANPATH exec costs the
+    man pages, not the binaries and libraries the already-answered PATH
+    provides. (Sharing one try block cost all three, and the cache then made
+    the loss permanent.)"""
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '/opt/blast/bin\n',
+        (
+            str(image),
+            ('find', '/opt/blast/bin', '-maxdepth', '1', '-type', 'f', '-executable'),
+        ): '/opt/blast/bin/blastn\n',
+        **_library_finds(image, '/opt/blast'),
+    }
+
+    result = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    (version,) = result.packages[0].versions
+    assert [binary.name for binary in version.binaries] == ['blastn']
+    assert version.manpages == []
+    assert version.env == {'PATH': ['/opt/blast/bin']}
+    assert result.degraded_image_paths == frozenset({str(image)})
+
+
+def test_should_mark_an_image_degraded_when_a_library_find_fails(tmp_path: Path) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    responses = _library_probes(image)
+    responses[(str(image), python_metadata_find_command('/usr/local'))] = ''
+
+    result = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    assert result.degraded_image_paths == frozenset({str(image)})
+
+
+def test_should_mark_an_image_degraded_when_a_library_metadata_read_fails(
+    tmp_path: Path,
+) -> None:
+    image = _write_image(tmp_path / 'rstudio' / '4.4.1.sif')
+    description = '/usr/local/lib/R/site-library/dplyr/DESCRIPTION'
+    responses = {
+        **_library_probes(image),
+        **_library_finds(image, '/usr/local', r_listing=f'{description}\n'),
+    }
+
+    result = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    assert result.degraded_image_paths == frozenset({str(image)})
+
+
+def test_should_mark_an_image_degraded_when_a_binary_listing_fails(tmp_path: Path) -> None:
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    responses = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '/opt/blast/scripts\n',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '',
+    }
+
+    result = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+
+    assert result.degraded_image_paths == frozenset({str(image)})
+
+
+def test_should_mark_an_image_degraded_when_a_manpage_listing_or_read_fails(
+    tmp_path: Path,
+) -> None:
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    listing_fails = {
+        (str(image), ('sh', '-c', 'echo $PATH')): '',
+        (str(image), ('sh', '-c', 'echo $MANPATH')): '/usr/share/man\n',
+    }
+    read_fails = {
+        **listing_fails,
+        (str(image), ('find', '/usr/share/man', '-type', 'f')): '/usr/share/man/man1/blastn.1\n',
+    }
+
+    for responses in (listing_fails, read_fails):
+        result = scan_container_root(tmp_path, FakeContainerRuntime(responses))
+        assert result.degraded_image_paths == frozenset({str(image)})
+
+
+def test_should_report_a_clean_scan_with_no_degraded_images(tmp_path: Path) -> None:
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+
+    result = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(image)))
+
+    assert result.degraded_image_paths == frozenset()
+    assert result.cacheable_packages() == result.packages
+
+
+def test_should_drop_only_the_degraded_version_from_the_cacheable_packages(
+    tmp_path: Path,
+) -> None:
+    """One flaky version must not cost its siblings their digest-skip."""
+    broken = _write_image(tmp_path / 'blast' / '1.0.sif', b'broken')
+    healthy = _write_image(tmp_path / 'blast' / '2.15.0.sif', b'healthy')
+
+    result = scan_container_root(tmp_path, FakeContainerRuntime(_env_probes(healthy)))
+
+    assert [version.version for version in result.packages[0].versions] == ['1.0', '2.15.0']
+    assert result.degraded_image_paths == frozenset({str(broken)})
+    (cacheable,) = result.cacheable_packages()
+    assert [version.version for version in cacheable.versions] == ['2.15.0']
+
+
+def test_should_reuse_the_cached_payload_when_an_image_cannot_be_hashed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient read blip must not become a catalogue removal.
+
+    Full-snapshot semantics turn a dropped version into a REMOVED event on
+    the server — losing the package, its binaries and its rendered man pages
+    — even though the last scan's complete payload is sitting in the cache.
+    Reusing it keeps the catalogue stable; the next scan re-hashes.
+    """
+    image = _write_image(tmp_path / 'blast' / '2.15.0.sif')
+    cached = VersionPayload(
+        version='2.15.0',
+        image_path=str(image),
+        image_digest='sha256:previously-uploaded',
+        env={'PATH': ['/opt/blast/bin']},
+    )
+
+    def _hash_fails(image_path: Path) -> str:
+        raise OSError(f'stale NFS handle: {image_path}')
+
+    monkeypatch.setattr('ilifu_collector.containers._compute_digest', _hash_fails)
+
+    with caplog.at_level(logging.WARNING):
+        result = scan_container_root(
+            tmp_path, FakeContainerRuntime({}), previous_versions={str(image): cached}
+        )
+
+    assert result.packages[0].versions == [cached]
+    assert result.degraded_image_paths == frozenset()
+    assert 'reusing its last uploaded scan' in caplog.text
+
+
+def test_should_propagate_an_unavailable_runtime_instead_of_skipping_every_image(
+    tmp_path: Path,
+) -> None:
+    """A runtime that cannot exec anything is a scan-level failure.
+
+    Treating it like a per-image `OSError` skip would upload an empty
+    snapshot and report success on a node that cannot scan at all.
+    """
+    _write_image(tmp_path / 'blast' / '2.15.0.sif')
+
+    class _UnavailableRuntime:
+        def exec_capture(self, image_path: Path, command: tuple[str, ...]) -> str:
+            raise ApptainerNotAvailableError('cannot run apptainer: not on PATH')
+
+    with pytest.raises(ApptainerNotAvailableError, match='cannot run apptainer'):
+        scan_container_root(tmp_path, _UnavailableRuntime())

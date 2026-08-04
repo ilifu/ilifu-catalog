@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from ilifu_collector.snapshot_cache import (
+    CACHE_FORMAT,
     cache_file_for,
     load_previous_versions,
     save_scan,
@@ -90,7 +91,7 @@ def test_should_warn_and_return_nothing_when_the_cache_has_the_wrong_shape(
 ) -> None:
     cache_file = cache_file_for(Path('/software/containers'), 'container', tmp_path)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
-    cache_file.write_text('{"format": 2, "packages": [{"unexpected": true}]}')
+    cache_file.write_text(f'{{"format": {CACHE_FORMAT}, "packages": [{{"unexpected": true}}]}}')
 
     with caplog.at_level(logging.WARNING):
         previous = load_previous_versions(
