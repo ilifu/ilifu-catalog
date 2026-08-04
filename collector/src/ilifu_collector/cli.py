@@ -28,7 +28,11 @@ from ilifu_collector.client import (
     SnapshotUploadError,
     require_a_safe_base_url,
 )
-from ilifu_collector.containers import ContainerScanResult, scan_container_root
+from ilifu_collector.containers import (
+    ContainerScanResult,
+    UntrustworthyImageScanError,
+    scan_container_root,
+)
 from ilifu_collector.lmod import (
     LmodNotAvailableError,
     LmodRuntime,
@@ -107,11 +111,21 @@ def run_scan(
     Container scans read the last uploaded scan from `snapshot_cache` (so
     unchanged images skip their apptainer execs) and write it back only
     after the server accepts the upload — module scans have no such input
-    and touch no cache. Only *cleanly* scanned payloads are written back:
-    a degraded payload in the cache would satisfy the digest-skip forever,
-    so the image it blanked could never heal. A scan that found nothing
+    and touch no cache. What is held back is a payload the scan *built*
+    around a known gap: it carries the image's real digest, so it would
+    satisfy the digest-skip forever and the gap could never heal. A payload
+    *reused* from an earlier scan goes back in, carrying that scan's own
+    digest — it is what the next failure falls back to in turn, and dropping
+    it turned two consecutive failures on one image into a refusal that cost
+    the whole root its upload. A scan that found nothing
     writes nothing back at all, because the server accepts such a snapshot
     and only refuses it later. `cache_dir=None` means the XDG default.
+
+    A container scan can also raise `UntrustworthyImageScanError`, when an
+    image still on disk could neither be scanned nor recovered from the
+    cache. Note where that happens: before the client is built, so the
+    refusal costs the run rather than uploading a snapshot whose omissions
+    the server would apply as deletions.
     """
     container_result: ContainerScanResult | None = None
     if kind == 'module':
@@ -223,6 +237,16 @@ def scan(
         # machine, and the fix (run it on a node that has the tool) is a
         # sentence.
         raise typer.BadParameter(str(error)) from error
+    except UntrustworthyImageScanError as error:
+        # Deliberately not a `BadParameter`: every argument was right, and
+        # the root is where it should be — one image on it could not be
+        # described truthfully, so `scan_container_root` refused to build a
+        # snapshot and nothing was uploaded. Echoed and exited non-zero so a
+        # systemd timer marks the unit failed instead of recording a
+        # successful pass that changed nothing, and so the remedy (which is
+        # a sentence, in the error itself) is not buried in a traceback.
+        typer.echo(f'Error: {error}', err=True)
+        raise typer.Exit(code=1) from error
     typer.echo(f'snapshot {acceptance.snapshot_id} {acceptance.status}')
 
 
@@ -270,13 +294,17 @@ def _watch_loop(
 ) -> None:
     """Poll `handler` for a settled debounce window, forever unless `iterations` is given.
 
-    A rescan that raises is logged and the loop continues. Everything
+    A rescan that raises is logged and the loop continues. Most of what
     `run_scan` can fail with is transient by nature — a `spider` timeout, an
     upload the API refused, a directory that vanished mid-deploy — and a
     watcher exists to survive between events. Letting one escape ends the
     daemon, which under the `Restart=on-failure` unit `ANSIBLE_DEPLOY.md`
     recommends turns a persistent condition into a crash loop instead of a
-    logged problem nobody has to guess at.
+    logged problem nobody has to guess at. That covers the one failure that
+    is *not* transient, an image the scan refuses to misreport
+    (`UntrustworthyImageScanError`), and deliberately so: a broken image can
+    sit on a root for days, the catalogue is unharmed meanwhile, and the
+    scan timer beside this daemon is what reports it as a failed unit.
 
     `Exception`, not `BaseException`: `KeyboardInterrupt` must still stop a
     `watch` running in a terminal.

@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ilifu_collector.cli import _DebouncedRescanHandler, _watch_loop, app, run_scan
-from ilifu_collector.containers import ContainerScanResult
+from ilifu_collector.containers import ContainerScanResult, UntrustworthyImageScanError
 from ilifu_collector.lmod import LmodNotAvailableError
 from ilifu_collector.runtime import ApptainerNotAvailableError
 from ilifu_contracts.snapshot import PackagePayload, SnapshotAccepted
@@ -439,6 +439,40 @@ class TestRunScan:
 
         fake_client.close.assert_called_once()
 
+    def test_should_upload_nothing_when_a_container_scan_refuses_to_misreport_an_image(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The refusal is only worth anything if it reaches the operator unsent.
+
+        `scan_container_root` stops rather than build a snapshot that would
+        delete an image still on disk; if `run_scan` swallowed that, or built
+        the client before the scan, the half-built snapshot would go up anyway
+        — so this pins that no client is even constructed.
+        """
+        built_clients = []
+
+        def _refuse(root: Path, runtime: object, previous_versions: object = None) -> object:
+            raise UntrustworthyImageScanError('cannot scan container image /images/blast/2.sif')
+
+        monkeypatch.setattr('ilifu_collector.cli.scan_container_root', _refuse)
+
+        def _build_client() -> Mock:
+            client = Mock()
+            built_clients.append(client)
+            return client
+
+        with pytest.raises(UntrustworthyImageScanError, match='cannot scan container image'):
+            run_scan(
+                tmp_path,
+                'container',
+                'https://api.test',
+                'token',
+                50,
+                client_factory=_build_client,
+            )
+
+        assert built_clients == []
+
 
 class TestScanCommand:
     def test_should_print_the_result_when_the_scan_succeeds(
@@ -662,6 +696,46 @@ class TestScanCommand:
         assert scanned == []
         assert 'apptainer was not found' in invocation.output
 
+    def test_should_report_a_refused_container_scan_as_an_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A scan that refused to misreport an image is a failed run.
+
+        Non-zero so a systemd timer marks the unit failed instead of
+        reporting a successful pass that uploaded nothing, and the message
+        rather than a traceback because the remedy — delete the image if it
+        is gone, rebuild it if it is broken — is a sentence. Deliberately not
+        a `BadParameter`: every argument was correct.
+        """
+
+        def _refuse(*args: object, **kwargs: object) -> SnapshotAccepted:
+            raise UntrustworthyImageScanError(
+                'cannot scan container image /images/blast/2.15.0.sif: ...; '
+                'nothing was uploaded and the catalogue is unchanged'
+            )
+
+        monkeypatch.setattr('ilifu_collector.cli.find_apptainer', lambda: '/usr/bin/apptainer')
+        monkeypatch.setattr('ilifu_collector.cli.run_scan', _refuse)
+
+        invocation = runner.invoke(
+            app,
+            [
+                'scan',
+                '--root',
+                str(tmp_path),
+                '--kind',
+                'container',
+                '--api-base-url',
+                'https://api.test',
+                '--token',
+                'secret',
+            ],
+        )
+
+        assert invocation.exit_code != 0
+        assert 'the catalogue is unchanged' in invocation.output
+        assert 'Traceback' not in invocation.output
+
     def test_should_scan_a_module_root_without_apptainer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -774,6 +848,27 @@ class TestWatchLoop:
 
         assert handler.maybe_rescan.call_count == 3
         assert 'storage went away' in caplog.text
+
+    def test_should_keep_watching_when_a_rescan_refuses_to_misreport_an_image(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A refused container scan stops that rescan, not the watcher.
+
+        `scan_container_root` now raises rather than blank or drop an image
+        it cannot scan truthfully, and a broken image can sit on a root for
+        days. The nightly timer is the backstop that reports the failure
+        visibly; the daemon logs it and stays up for the event that fixes it.
+        """
+        handler = Mock()
+        handler.maybe_rescan.side_effect = [
+            UntrustworthyImageScanError('cannot scan container image /images/blast/2.sif'),
+            True,
+        ]
+
+        _watch_loop(handler, poll_interval=0.5, sleep=Mock(), iterations=2)
+
+        assert handler.maybe_rescan.call_count == 2
+        assert 'cannot scan container image' in caplog.text
 
     def test_should_let_a_keyboard_interrupt_stop_the_loop(self) -> None:
         # Ctrl-C is how someone stops `watch` in a terminal, and swallowing it
