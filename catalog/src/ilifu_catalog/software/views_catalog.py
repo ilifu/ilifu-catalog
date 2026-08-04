@@ -1129,7 +1129,12 @@ def _detail_pane(state: CatalogState, *, is_admin: bool) -> DetailPane | None:
     if package is None or version is None:
         return None
 
-    versions = list(package.versions.all())
+    # `deffile` deferred because this list exists only to draw the version
+    # pills, which read `.version` — without the defer, every version's whole
+    # definition file rides along on every detail render, for every tab. The
+    # *selected* version comes from `_resolve_version`'s own query and keeps
+    # its full row, which is what the provenance panel reads.
+    versions = list(package.versions.defer('deffile'))
     manpage_count = ManPage.objects.filter(version=version).count()
     binaries = list(version.binaries.all())
     library_count = version.libraries.count()

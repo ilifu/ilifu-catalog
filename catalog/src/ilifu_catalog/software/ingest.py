@@ -107,7 +107,10 @@ _MANPAGE_DISCOVERY_METHOD: dict[str, str] = {
 #: `Version` fields copied straight across from the payload, where a `None`
 #: on the wire means "empty" in the database. `image_digest` is deliberately
 #: absent: a change to it also stamps `digest_changed_at`, so it is handled
-#: on its own below.
+#: on its own below. `deffile` is absent for the opposite reason: this
+#: group's `None -> ''` coercion is exactly what must not happen to it —
+#: `None` means "not collected, keep what is stored", `''` means "collected,
+#: the image records none" — so it too is handled on its own.
 _COPIED_LOCATION_FIELDS = ('prefix', 'modulefile', 'image_path')
 
 #: How much of a package name `package_slug` keeps verbatim. `Package.slug`
@@ -437,6 +440,9 @@ class _SnapshotApplication:
             modulefile=payload.modulefile or '',
             image_path=payload.image_path or '',
             image_digest=payload.image_digest or '',
+            # Deliberately not `or ''`, unlike the location fields above:
+            # None is a value here (never collected), not an absent string.
+            deffile=payload.deffile,
             record_type=self.kind,
             binaries_discovered_via=_BINARY_DISCOVERY_METHOD[self.kind],
             manpages_discovered_via=_MANPAGE_DISCOVERY_METHOD[self.kind],
@@ -460,10 +466,29 @@ class _SnapshotApplication:
             changes.append('paths')
 
         incoming_digest = payload.image_digest or ''
-        if version.image_digest != incoming_digest:
+        digest_changed = version.image_digest != incoming_digest
+        if digest_changed:
             version.image_digest = incoming_digest
             version.digest_changed_at = self.clock()
             changes.append('image digest')
+
+        # A payload that carries no definition file is not a payload that
+        # says there is none: an older collector, or a scan whose inspect
+        # failed, sends None, and erasing a stored def file on that would
+        # lose it on the first bad night and never recover it — as long as
+        # the stored text still describes the image on disk, i.e. the digest
+        # is unchanged, so no later scan re-reads it. '' is the different,
+        # and deliberate, claim that the image records none. When the digest
+        # *did* change in this same update, that guarantee is gone: the
+        # stored def file describes a replaced image, so a failed inspect on
+        # the new one must clear it rather than keep showing stale text as
+        # this image's provenance.
+        if payload.deffile is not None and version.deffile != payload.deffile:
+            version.deffile = payload.deffile
+            changes.append('definition file')
+        elif payload.deffile is None and digest_changed and version.deffile is not None:
+            version.deffile = None
+            changes.append('definition file')
 
         version.last_scanned = self.declaration.scanned_at
         version.save()

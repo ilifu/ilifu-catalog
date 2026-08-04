@@ -357,6 +357,40 @@ def test_should_accept_a_well_formed_container_version_on_clean() -> None:
     version.clean()  # must not raise
 
 
+def test_should_default_the_definition_file_to_null_when_a_version_is_created() -> None:
+    """NULL means "no scan has ever recorded one" — distinct from '', which
+    means a scan looked and the image records none."""
+    domain = _make_domain()
+    package = _make_package(domain, source=SoftwareKind.CONTAINER)
+    scan_root = _make_scan_root(kind=SoftwareKind.CONTAINER, path='/containers')
+
+    version = _make_container_version(package, scan_root, '1.0.0')
+
+    assert version.deffile is None
+
+
+def test_should_accept_a_container_version_carrying_a_definition_file_on_clean() -> None:
+    domain = _make_domain()
+    package = _make_package(domain, source=SoftwareKind.CONTAINER)
+    scan_root = _make_scan_root(kind=SoftwareKind.CONTAINER, path='/containers')
+    version = _make_container_version(
+        package, scan_root, '1.0.0', deffile='Bootstrap: docker\nFrom: ubuntu:22.04'
+    )
+
+    version.clean()  # must not raise
+
+
+def test_should_reject_a_module_version_carrying_a_definition_file_on_clean() -> None:
+    domain = _make_domain()
+    package = _make_package(domain)
+    scan_root = _make_scan_root()
+    version = _make_module_version(package, scan_root, '6.10.0')
+    version.deffile = ''
+
+    with pytest.raises(ValidationError, match='definition file'):
+        version.clean()
+
+
 def test_should_reject_a_version_with_neither_module_nor_container_fields_set() -> None:
     domain = _make_domain()
     package = _make_package(domain)

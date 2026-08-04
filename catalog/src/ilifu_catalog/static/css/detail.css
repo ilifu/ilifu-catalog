@@ -393,6 +393,21 @@
   white-space: pre-wrap;
 }
 
+/* The definition file is a whole file, not a snippet: it wraps like the
+   sbatch block and additionally caps its height, because a 200-line conda
+   recipe would otherwise push the report line — the only action on this
+   tab — below the fold. It scrolls inside its own box rather than clipping,
+   so everything the image was built from stays reachable. */
+.detail-code--deffile {
+  display: block;
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---- Key/value grids: environment variables and provenance ------------- */
 
 .detail-kv {

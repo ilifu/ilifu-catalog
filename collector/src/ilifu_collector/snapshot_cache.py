@@ -17,7 +17,10 @@ Every read or write error is a warning and an empty answer — a lost cache
 costs one full rescan; an unwritable one costs the *next* scan its skip —
 and the scan itself never fails on it. Saving happens only after the
 server accepts the upload, so a refused snapshot cannot poison the next
-scan's previous-versions with payloads the server never received.
+scan's previous-versions with payloads the server never received — and
+acceptance is not application, so `cli.run_scan` additionally declines to
+save a scan that found nothing, which the server accepts up front and
+refuses later, in the background apply this collector never observes.
 """
 
 from __future__ import annotations
@@ -27,12 +30,28 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Final
 
 from pydantic import ValidationError
 
 from ilifu_contracts.snapshot import PackagePayload, VersionPayload
 
 logger = logging.getLogger(__name__)
+
+#: Bumped whenever the scanner records something older payloads lack, so the
+#: digest-skip cannot reuse them. A cached payload from an older collector
+#: validates perfectly — that is exactly the trap: when library scanning
+#: landed, every pre-upgrade payload carried `libraries=[]`, and without this
+#: marker an unchanged image would have reused it forever, producing nothing
+#: on exactly the roots the feature was built for, with no error anywhere.
+#: The cost of a bump is one full rescan per container root. (1 = the
+#: unmarked, pre-library-scan file; 2 = before degraded payloads were kept
+#: out of the cache, so a 2 file may hold empty probe-failure payloads the
+#: digest-skip would replay forever; 3 = before the definition file was
+#: recorded, so its payloads carry none and the digest-skip would replay that
+#: absence forever.)
+CACHE_FORMAT: Final = 4
+_FORMAT_KEY: Final = 'format'
 
 
 def default_cache_dir() -> Path:
@@ -65,6 +84,23 @@ def load_previous_versions(
     cache_file = cache_file_for(root, kind, cache_dir)
     try:
         raw = json.loads(cache_file.read_text())
+        if not isinstance(raw, dict):
+            # An explicit check rather than letting `.get` raise
+            # `AttributeError`: widening the except tuple to cover that would
+            # also silence a genuine collector bug (an `AttributeError` out
+            # of payload construction) as "unreadable cache" — a permanent
+            # full-rescan-per-scan with nothing to debug from.
+            raise ValueError(f'cache root is a JSON {type(raw).__name__}, not an object')
+        if raw.get(_FORMAT_KEY) != CACHE_FORMAT:
+            # INFO, not WARNING: this is the expected event once per
+            # collector upgrade, and the cost is one full rescan.
+            logger.info(
+                'ignoring scan cache %s: cache format %r, this collector writes %r',
+                cache_file,
+                raw.get(_FORMAT_KEY),
+                CACHE_FORMAT,
+            )
+            return {}
         packages = [PackagePayload.model_validate(entry) for entry in raw['packages']]
     except FileNotFoundError:
         return {}
@@ -90,6 +126,7 @@ def save_scan(
     """
     cache_file = cache_file_for(root, kind, cache_dir)
     payload = {
+        _FORMAT_KEY: CACHE_FORMAT,
         'root': str(root),
         'kind': kind,
         'packages': [package.model_dump(mode='json') for package in packages],

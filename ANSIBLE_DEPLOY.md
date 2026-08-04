@@ -293,7 +293,10 @@ Prerequisites on the chosen node:
   both `scan --kind module` and `watch --kind module` refuse to start and say so — `watch`
   checks up front rather than at the first filesystem event, because its loop deliberately
   swallows rescan errors and would otherwise run forever without ever scanning anything;
-- `apptainer` on `PATH` for container roots;
+- **`apptainer` on `PATH`, for container roots** — held to the same standard as lmod:
+  `scan --kind container` fails with a sentence if the binary cannot run, and
+  `watch --kind container` checks up front, because a node that cannot exec any image
+  would otherwise report a successful scan of nothing;
 - `$ILIFU_COLLECTOR_TOKEN` set to the plaintext from §6.3, and network reach to the site.
 
 ### Installing it
@@ -306,6 +309,14 @@ git clone https://github.com/ilifu/ilifu-catalog /opt/ilifu-catalog
 cd /opt/ilifu-catalog && git checkout <git-sha>
 uv sync --frozen --package ilifu-catalog-collector
 ```
+
+**On a release that changes the ingest contract, deploy the web stack first.** The
+contract is `extra='forbid'`: a collector checked out ahead of the server sends fields the
+server doesn't recognise yet, and every upload 422s until the web stack catches up. Deploy
+and migrate the web stack, restart `worker` and `beat`, *then* check out the new SHA here
+— pinning both sides to the same SHA (above) only works if the web side got there first.
+The failure is loud and recoverable (the systemd unit fails, nothing is applied), never
+silent data loss, but there is no reason to hit it.
 
 `--package ilifu-catalog-collector` installs the collector and its dependencies only — no
 Django, no Postgres driver — from the workspace lockfile. Keep the flag on `uv run` too: a
@@ -328,6 +339,17 @@ Two modes, which compose:
 - **`scan` under a timer** — a periodic full scan. This is the recommended baseline: it is
   stateless, a failure is a visibly failed unit, and it is what eventually answers the
   admin screen's "rescan all" flag.
+
+  On a container root, one image can fail the unit. A snapshot replaces the root
+  wholesale, so an image the scan cannot list would be uploaded as a deletion of its
+  binaries, libraries and man pages; the collector falls back to the last scan of that
+  image that succeeded — and keeps that fallback cached, so a repeat failure falls back
+  again — and refuses to upload only when there is no such scan at all. The unit then
+  fails having changed nothing, and the message names the image: delete it if it is gone,
+  rebuild it if it is broken. An image that has genuinely gone from disk, including one a
+  deploy removes or replaces between the walk and the hash, is left out instead and
+  retires normally — that does not fail the unit. A root that stops updating for days is
+  the symptom of ignoring this.
 - **`watch` as a long-running service** — a debounced rescan on filesystem change, for
   freshness between timer runs. Its loop deliberately swallows rescan errors (a transient
   upload failure must not kill the watcher), so treat it as an *addition* to the timer,
@@ -353,6 +375,9 @@ LMOD_DIR=/usr/share/lmod/lmod/libexec
 # Container roots only. The digest-skip cache defaults to the service
 # user's XDG cache dir; a system account with no usable $HOME needs it
 # pointed somewhere writable, or every rescan re-execs every image.
+# The first container scan after a collector upgrade may ignore the
+# cache (its format marker changed) and re-enter every image — expect
+# one long run per container root after a deploy, then normal speed.
 #ILIFU_COLLECTOR_CACHE_DIR=/var/cache/ilifu-collector
 # Seconds before one hung `apptainer exec` is abandoned (default 60).
 #ILIFU_COLLECTOR_EXEC_TIMEOUT=60

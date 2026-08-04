@@ -8,6 +8,15 @@
   provenance tab: it invites trust it has not earned. See the module
   docstring of `software.detail_panels`.
 
+  A container version additionally shows the image's own definition file
+  (`apptainer inspect --deffile`), the build recipe stored inside the SIF.
+  The block has three states, `Version.deffile`'s three values: the text
+  itself, "the image records none" (a collected fact), and "not collected
+  yet" (an admission) — and a module version gets no block at all. The text
+  is display-only, deliberately unsearchable, and rendered through Django's
+  autoescape like every other stored value: it is arbitrary text off cluster
+  storage, never markup.
+
   The report link is a real mailto to the support address with the package
   and version already in the subject, so "report a problem with this entry"
   reports this entry rather than opening an empty form.
@@ -22,6 +31,16 @@
             </div>
         {% endfor %}
     </div>
+    {% if panel.definition %}
+        <section class="detail-block" data-prov-deffile>
+            <h2 class="detail-block__label u-label">DEFINITION FILE</h2>
+            {% if panel.definition.text %}
+                <pre class="detail-code detail-code--deffile">{{ panel.definition.text }}</pre>
+            {% else %}
+                <p class="detail-intro u-prose">{{ panel.definition.note }}</p>
+            {% endif %}
+        </section>
+    {% endif %}
     <p class="detail-report">
         <span>Something wrong here?</span>
         <a href="{{ panel.report_url }}">report a problem with this entry</a>

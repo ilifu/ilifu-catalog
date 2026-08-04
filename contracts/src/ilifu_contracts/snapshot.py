@@ -143,6 +143,16 @@ class VersionPayload(SnapshotPayload):
     modulefile: str | None = None
     image_path: str | None = None
     image_digest: str | None = None
+    #: The image's Apptainer definition file, three-valued on purpose:
+    #:
+    #: - ``None`` — not collected: an older collector, or an inspect that
+    #:   failed this scan. The server must leave whatever it stored alone.
+    #: - ``''`` — collected, and the image records none. `apptainer inspect
+    #:   --deffile` answers exit 0 with empty stdout for an image built
+    #:   without a def file, so absence is a fact, not a failure, and the
+    #:   catalogue says so explicitly.
+    #: - text — the definition file, whitespace-stripped by the collector.
+    deffile: str | None = None
     env: dict[str, list[str]] = Field(default_factory=dict)
     binaries: list[BinaryPayload] = Field(default_factory=list)
     manpages: list[ManPagePayload] = Field(default_factory=list)
@@ -177,6 +187,21 @@ class VersionPayload(SnapshotPayload):
             raise ValueError(
                 'a version must set exactly one of {prefix, modulefile} (module) or '
                 '{image_path, image_digest} (container); got neither, or a partial set'
+            )
+        return self
+
+    @model_validator(mode='after')
+    def _reject_deffile_on_a_module_version(self) -> Self:
+        # A module has no image to inspect, so a def file on one — even an
+        # empty one, which would claim "inspected, none found" — is a
+        # collector bug rather than an unusual module. `image_path` is the
+        # same shape test `ingest._require_payload_matches_kind` uses, and the
+        # xor validator above has already settled that the payload is one
+        # shape or the other.
+        if self.deffile is not None and self.image_path is None:
+            raise ValueError(
+                'a definition file belongs to a container version; module version '
+                f'{self.version!r} must not carry one'
             )
         return self
 

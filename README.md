@@ -10,7 +10,7 @@ R libraries and Python distributions installed alongside them.
 
 That last one is why searching for `ggplot2` or `numpy` works. Nothing on the cluster is
 *named* either — they live inside `R/4.4.1` and `python/3.13.2` — so they are first-class
-search results that tell you which module provides them.
+search results that tell you which module or container provides them.
 
 Signed-in users get search, version detail, man pages and a software-request form. Anonymous
 visitors get a names-only public list. Administrators configure which filesystem roots are
@@ -105,7 +105,24 @@ snapshot's id. A token scoped to nothing can ingest nothing.
 **4. Scan.** On a cluster node that mounts the trees being scanned (usually a login node)
 — not in the container, which cannot see cluster storage. Module roots additionally need **lmod** on that node (`$LMOD_CMD`/`$LMOD_DIR`, or
 `lmod` on `PATH`): the collector reads modulefiles through `module show` rather than parsing
-Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`.
+Lua itself, and says so plainly if it cannot find it. Container roots need `apptainer`, and
+say so just as plainly — a missing binary is refused up front rather than scanned around,
+because every image failing its exec looks identical to an empty root.
+
+A container scan can also stop on a single image, and this is deliberate. A snapshot is a
+full replacement, so an image uploaded with empty listings loses every binary, library and
+man page it had, and an image left out loses its version outright — both are deletions. An
+image the collector cannot list is therefore represented by the last scan of it that
+succeeded — a fallback that stays in the cache after it is used, so a second bad night
+falls back again rather than escalating. A scanned image also contributes its own
+definition file (`apptainer inspect --deffile`), shown on the catalogue's provenance tab
+as the build recipe; an image built without one says so there explicitly, rather than
+showing nothing. Only with no such scan at all does the run refuse:
+it uploads nothing, names the image, and leaves the catalogue untouched. Delete the image
+if it is gone, or rebuild it if it is broken. Two cases never refuse: a pre-SIF legacy
+image, skipped at discovery, and an image that has actually gone from disk — including one
+a deploy removes or replaces mid-scan. Both are simply left out, and the catalogue retires
+them.
 
 ```bash
 uv tool install ./collector
@@ -155,11 +172,14 @@ dependencies of its own, so a bare `uv sync` installs nothing at all.
 
 **Coverage is gated twice in CI.** The project as a whole must stay above 95%. A second,
 narrower gate requires **100%** on the modules where a bug is silent rather than loud — the
-ingest diff engine, the man renderer, search, the category mapper, the OIDC claim mapping,
-the request-body middleware, and the collector's parsers (`ingest.py`, `manpages.py`,
-`search.py`, `categories.py`, `claims.py`, `middleware.py`, `modules.py`, `containers.py`,
-`lmod.py`, `libraries.py`). Reaching that number with assertion-free tests defeats the point;
-the gate exists to make those modules trustworthy, not to produce a badge.
+ingest diff engine, the man renderer, search, the category mapper, the OIDC claim mapping
+and auth backends, the request-body middleware, the collector's parsers, shared directory
+walker and scan cache, the collector's transport (the code that carries the bearer token),
+and the async tasks that apply an ingest or notify support (`ingest.py`, `manpages.py`,
+`search.py`, `categories.py`, `claims.py`, `backends.py`, `permissions.py`, `middleware.py`,
+`modules.py`, `containers.py`, `lmod.py`, `libraries.py`, `walking.py`, `snapshot_cache.py`,
+`client.py`, `cli.py`, `tasks.py`). Reaching that number with assertion-free tests defeats
+the point; the gate exists to make those modules trustworthy, not to produce a badge.
 
 The suite needs a real Postgres — SQLite cannot run the FTS or trigram code — and
 `settings/test.py` deliberately hardcodes `localhost:5432` so an exported `DATABASE_URL`
@@ -320,18 +340,12 @@ rather than overlooked.
    duration, failed jobs, job count, and live watcher liveness. Each is shown as
    `not measured` or replaced with something real rather than estimated. Closing them means
    the collector reporting durations and outcomes, so both sides of `contracts/` move.
-4. **Container roots are not scanned for libraries.** A module scan reads the R and Python
-   libraries installed in its prefix; the RStudio and python-ml *containers* report none,
-   because reading them means listing paths inside the image. Their wrapper modulefiles
-   point `PATH` at a directory of shell scripts, so the derived prefix is correctly not an
-   install prefix and the scan finds nothing rather than erroring. Closing it is
-   `libraries.py`'s logic again, expressed through `ContainerRuntime`.
-5. **A library never counts as "already installed" on the request form.** `check_name_exists`
+4. **A library never counts as "already installed" on the request form.** `check_name_exists`
    matches packages and binaries only, so requesting `pandas` is not told it is vendored
    inside one Python install. That is sometimes exactly the useful answer and sometimes a
    way to suppress a legitimate request for a standalone module; it needs an ops decision,
    not a code change.
-6. **Unreadable directories are skipped without a count.** A directory the collector cannot
+5. **Unreadable directories are skipped without a count.** A directory the collector cannot
    read costs only its own subtree — `walking.py` is shared by `libraries.py`, `modules.py`
    and `containers.py`, so all three log and continue — but the admin screen has nowhere to
    say "47 directories were unreadable", so a permissions problem narrows the catalogue more
@@ -340,8 +354,9 @@ rather than overlooked.
    engaged. All three are closed: each exec is bounded by `--exec-timeout` (60s default),
    applies serialise on the `ScanRoot` row lock so a `/complete` retry's duplicate apply
    blocks and then no-ops, and the collector caches its last uploaded scan per root to feed
-   the digest-skip.)
-7. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
+   the digest-skip — clean payloads only, so an image that scanned degraded is re-probed
+   on the next scan rather than replayed from the cache forever.)
+6. **A staged snapshot can still be lost if the worker is down for over an hour.** Staging
    lives in Redis with a TTL (`COMPLETED_SNAPSHOT_RETENTION_SECONDS`), so a snapshot whose
    apply never gets picked up inside that window is gone, and the collector has already been
    told 202. `tasks.py` logs it at ERROR so it is visible rather than silent, and the next
