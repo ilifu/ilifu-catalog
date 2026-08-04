@@ -171,6 +171,27 @@ def test_should_ignore_the_cache_when_it_carries_no_format_marker(
     assert 'cache format' in caplog.text
 
 
+def test_should_ignore_a_cache_written_before_definition_files_were_recorded(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A format-3 payload validates perfectly and carries `deffile=None` —
+    which the digest-skip would replay forever, leaving the provenance tab
+    saying "not collected yet" about images scanned nightly."""
+    cache_file = cache_file_for(Path('/software/containers'), 'container', tmp_path)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(
+        '{"format": 3, "root": "/software/containers", "kind": "container", "packages": []}'
+    )
+
+    with caplog.at_level(logging.INFO):
+        previous = load_previous_versions(
+            Path('/software/containers'), 'container', cache_dir=tmp_path
+        )
+
+    assert previous == {}
+    assert 'cache format' in caplog.text
+
+
 def test_should_ignore_the_cache_when_it_was_written_by_a_newer_format(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -47,8 +47,10 @@ logger = logging.getLogger(__name__)
 #: The cost of a bump is one full rescan per container root. (1 = the
 #: unmarked, pre-library-scan file; 2 = before degraded payloads were kept
 #: out of the cache, so a 2 file may hold empty probe-failure payloads the
-#: digest-skip would replay forever.)
-CACHE_FORMAT: Final = 3
+#: digest-skip would replay forever; 3 = before the definition file was
+#: recorded, so its payloads carry none and the digest-skip would replay that
+#: absence forever.)
+CACHE_FORMAT: Final = 4
 _FORMAT_KEY: Final = 'format'
 
 
